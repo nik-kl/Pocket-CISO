@@ -4,7 +4,8 @@
     engine/.venv/bin/python eval/eval.py                      # company comp_1 (dev1), modes ollama,noollama,node
     engine/.venv/bin/python eval/eval.py --company comp_2 --modes ollama --passes 1
     engine/.venv/bin/python eval/eval.py --modes noollama --passes 1 --ids W-1,X-4
-    engine/.venv/bin/python eval/eval.py --holdout PATH [--corpus DIR]   # holdout: aggregate metrics only
+    engine/.venv/bin/python eval/eval.py --holdout PATH [--corpus DIR]   # holdout: aggregate metrics only; doc_roles.json and
+                                                                         # forbidden_markers.txt next to DIR are used
 
 Test data lives in dummy-data/<company>/ (fictitious companies): docs/ (documents), questions.jsonl, overview.md, optional
 doc_roles.json (file name → minRole), dev_only.txt (documents left out of --holdout runs on that corpus) and
@@ -786,15 +787,17 @@ def main() -> None:
     corpus = str(Path(args.corpus).resolve()) if args.corpus else ""
     if corpus and not Path(corpus).is_dir():
         raise SystemExit(f"corpus directory not found: {corpus}")
-    # company corpus: docs/ with optional doc_roles.json; dev-only documents are left out of holdout runs; --corpus: plain dir
-    roles_file, dev_only = company / "doc_roles.json", company / "dev_only.txt"
+    # company corpus: docs/ with optional doc_roles.json; dev-only documents are left out of holdout runs; --corpus DIR: the
+    # optional doc_roles.json / forbidden_markers.txt sit next to DIR (a company folder laid out like dummy-data/<company>/)
+    base = Path(corpus).parent if corpus else company
+    roles_file, dev_only = base / "doc_roles.json", company / "dev_only.txt"
     spec = {"corpus": corpus or str(company / "docs"),
-            "roles": json.loads(roles_file.read_text(encoding="utf-8")) if not corpus and roles_file.exists() else {},
+            "roles": json.loads(roles_file.read_text(encoding="utf-8")) if roles_file.exists() else {},
             "exclude": [ln.strip() for ln in dev_only.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")]
             if holdout and not corpus and dev_only.exists() else []}
-    markers_file = company / "forbidden_markers.txt"
+    markers_file = base / "forbidden_markers.txt"
     markers = [ln.strip() for ln in markers_file.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")] \
-        if not corpus and markers_file.exists() else []
+        if markers_file.exists() else []
     modes = [m for m in args.modes.split(",") if m]
     print(f"{len(questions)} questions from {qpath.name if not holdout else '<holdout>'} · modes {modes} · results {resdir}", flush=True)
 
