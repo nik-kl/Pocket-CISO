@@ -61,6 +61,7 @@ export interface Conflict {
   ticketId: string | null;
   ticketResolved?: boolean;
   verifiedBy?: "llm" | "rules" | "llm+rules";
+  kind?: "draft"; // document marked as not released: only an override with a reason releases it
 }
 
 export interface DiffHunk {

@@ -64,6 +64,27 @@ class Approval(unittest.TestCase):
         rag.approve_diff(token("L3"), out["diff"]["id"])
         self.assertEqual(self.sections(), ["§1 Zweck", "§2 Fristen"])
 
+    def test_document_marked_as_not_released_never_replaces_the_series(self) -> None:
+        text = "## §1 Zweck\nDiese Richtlinie regelt Backups.\n\n## §2 Fristen\nBackups werden stündlich erstellt.\n"
+        for name, body in (("Backup_Richtlinie_Entwurf.md", text), ("Backup_Richtlinie_v3.md", "Status: in Abstimmung\n\n" + text),
+                           ("Backup_Richtlinie_v4.md", "# Backup-Richtlinie – Draft for review\n\n" + text)):
+            diff = rag.stage_document(token("L2"), doc_name=name, text=body, min_role="L2")["diff"]
+            self.assertEqual((diff["replacesDoc"], diff["removedChunkIds"]), (None, []), name)  # nothing aligned or removed
+            self.assertEqual(diff["conflicts"][0]["kind"], "draft")
+        with self.assertRaises(rag.ApiError) as ctx:  # never approved without an override reason
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="Entwurf bewusst vorab veröffentlicht")
+        self.assertIn("§3 Aufbewahrung", self.sections())  # the released version stays live
+
+    def test_release_status_is_read_from_name_title_and_cover_only(self) -> None:
+        from engine.staging import release_status
+        self.assertIsNone(release_status("Backup_Richtlinie_final.md", "Backup-Richtlinie", "Freigegeben am 1.3.\n\nEntwürfe werden nicht archiviert."))
+        self.assertIsNone(release_status("Review-Prozess.md", "Review-Prozess", "Dieser Prozess regelt Code-Reviews."))
+        self.assertIsNone(release_status("A.md", "A", "x " * 400 + "\nENTWURF"))  # past the cover
+        self.assertEqual(release_status("A.md", "A", "Dokumentstatus: noch nicht freigegeben, Version 0.9\n"), "Deckblatt: Dokumentstatus: noch nicht freigegeben, Version 0.9")
+        self.assertTrue(release_status("Policy_WIP.docx", "Policy", ""))
+
     def test_approval_requires_l3(self) -> None:
         out = rag.stage_text(token("L2"), title="Fristen neu", target_doc="Backup_Richtlinie.md", new_text="## §2 Fristen\nBackups werden wöchentlich erstellt.", min_role="L2")
         with self.assertRaises(rag.ApiError) as ctx:

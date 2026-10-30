@@ -14,7 +14,7 @@ from .ingest.chunk import chunk_document
 from .llm import EMBEDDER, OLLAMA, engine_label
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
-from .search.normalize import numbers_of
+from .search.normalize import fold, numbers_of
 from .store import VECTORS, append_audit, authorize, ensure_vectors, file_lock, locked_db, read_db, write_db
 
 
@@ -30,6 +30,26 @@ def series_tokens(name: str) -> set[str]:
 def same_series(a: str, b: str) -> bool:
     sa, sb = series_tokens(a), series_tokens(b)
     return bool(sa and sb) and len(sa & sb) / len(sa | sb) >= 0.5
+
+
+# Document status: the lifecycle values that mean "not released" (draft, under review / awaiting approval, explicitly not
+# released), DE/EN, derived once from the status principle — not from examples. Folded text, whole words.
+NOT_RELEASED = re.compile(r"\b(?:entwurf|draft|vorabversion|vorabfassung|arbeitsversion|arbeitsfassung|preliminary|work in progress|wip"
+                          r"|in abstimmung|zur abstimmung|in prufung|zur prufung|zur freigabe|zur kommentierung|in review|under review"
+                          r"|for review|pending approval|nicht freigegeben|not approved|unapproved|not released)\b")
+
+
+def release_status(doc_name: str, title: str, text: str) -> str | None:
+    """Where a document says it is not released: its file name, its title, or its cover (a short line of the first 600
+    characters, or a line with a status label). None = no such marking."""
+    for where, s in (("Dateiname", re.sub(r"[_.\-]+", " ", doc_name)), ("Titel", title)):
+        if NOT_RELEASED.search(fold(s)):
+            return f"{where}: {s.strip()[:80]}"
+    for line in text[:600].splitlines():
+        f = fold(line)
+        if NOT_RELEASED.search(f) and (len(f.split()) <= 8 or re.search(r"\bstatus\b", f)):
+            return f"Deckblatt: {line.strip()[:80]}"
+    return None
 
 
 def bump_version(name: str) -> str:
@@ -156,13 +176,14 @@ def stage_document(
     db = read_db()
     live = db["live_chunks"]
     visible = [c for c in live if ROLE_RANK[c["minRole"]] <= ROLE_RANK[actor["role"]]]
+    draft = release_status(doc_name, title or doc_title or "", text)
 
     if replaces:
         series_docs = {c["docName"] for c in visible if c["docName"].lower() == replaces.lower()}
         if not series_docs:
             raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
-    else:
-        series_docs = {c["docName"] for c in visible if same_series(c["docName"], doc_name)}
+    else:  # a document marked as not released is never proposed as the new version of a released series
+        series_docs = set() if draft else {c["docName"] for c in visible if same_series(c["docName"], doc_name)}
     series = [c for c in visible if c["docName"] in series_docs]
 
     t = time.perf_counter()
@@ -254,6 +275,11 @@ def stage_document(
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by,
                 }
     conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:6]
+    if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
+            "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Es ersetzt keine freigegebene Fassung; Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     lat["conflictScan"] = int((time.perf_counter() - t) * 1000)
 
     lat["total"] = int((time.perf_counter() - t_all) * 1000)
@@ -340,7 +366,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
         open_conflicts = []
         for conflict in diff["conflicts"]:
-            if conflict["status"] == "open":
+            if conflict["status"] == "open" or conflict.get("kind") == "draft":
                 open_conflicts.append(conflict)
                 continue
             ticket = next((t for t in db["tickets"] if t["id"] == conflict.get("ticketId")), None)

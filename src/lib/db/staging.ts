@@ -82,6 +82,19 @@ function seriesTokens(name: string): Set<string> {
   return new Set(stem.split(/[^a-z0-9äöüß]+/).filter((t) => t && !/^v?\d+(\.\d+)*$/.test(t) && !["final", "draft", "entwurf"].includes(t) && !GENERIC_NAME_WORDS.has(t)));
 }
 
+// Document status (mirrors engine/staging.py NOT_RELEASED / release_status): lifecycle values meaning "not released".
+const NOT_RELEASED = /\b(?:entwurf|draft|vorabversion|vorabfassung|arbeitsversion|arbeitsfassung|preliminary|work in progress|wip|in abstimmung|zur abstimmung|in prufung|zur prufung|zur freigabe|zur kommentierung|in review|under review|for review|pending approval|nicht freigegeben|not approved|unapproved|not released)\b/;
+
+function releaseStatus(docName: string, title: string, text: string): string | null {
+  for (const [where, s] of [["Dateiname", docName.replace(/[_.\-]+/g, " ")], ["Titel", title]])
+    if (NOT_RELEASED.test(norm(s))) return `${where}: ${s.trim().slice(0, 80)}`;
+  for (const line of text.slice(0, 600).split("\n")) {
+    const f = norm(line);
+    if (NOT_RELEASED.test(f) && (f.split(/\s+/).filter(Boolean).length <= 8 || /\bstatus\b/.test(f))) return `Deckblatt: ${line.trim().slice(0, 80)}`;
+  }
+  return null;
+}
+
 function sameSeries(a: string, b: string): boolean {
   const sa = seriesTokens(a);
   const sb = seriesTokens(b);
@@ -127,8 +140,9 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const picked = chunks.slice(0, 200);
 
   const visible = db.live_chunks.filter((c) => ROLE_RANK[c.minRole] <= ROLE_RANK[a.role]);
-  const seriesDocs = new Set(
-    p.replaces ? visible.filter((c) => c.docName.toLowerCase() === p.replaces!.toLowerCase()).map((c) => c.docName) : visible.filter((c) => sameSeries(c.docName, p.docName)).map((c) => c.docName)
+  const draft = releaseStatus(p.docName, p.title || docTitle || "", p.text);
+  const seriesDocs = new Set( // a document marked as not released never replaces a released series
+    p.replaces ? visible.filter((c) => c.docName.toLowerCase() === p.replaces!.toLowerCase()).map((c) => c.docName) : draft ? [] : visible.filter((c) => sameSeries(c.docName, p.docName)).map((c) => c.docName)
   );
   if (p.replaces && !seriesDocs.size) return fail(404, "REPLACES_NOT_FOUND", `Zieldokument „${p.replaces}“ ist nicht in der Live-DB.`);
   const series = visible.filter((c) => seriesDocs.has(c.docName));
@@ -169,6 +183,11 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), seriesDocs, docFamily(p.docName), ROLE_RANK[a.role]))
       if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, c);
   const conflicts = [...merged.values()].sort((x, y) => y.similarity - x.similarity).slice(0, 6);
+  if (draft)
+    conflicts.unshift({
+      id: uid("cf"), kind: "draft", chunkId: "", docName: p.docName, section: "Dokumentstatus", quote: draft, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
+      message: `Dokument ist als nicht freigegeben gekennzeichnet (${draft}). Es ersetzt keine freigegebene Fassung; Freigabe nur per Override mit Begründung.`,
+    });
 
   const replacesDoc = match.size ? [...match.values()].map((j) => series[j].docName).sort((x, y) => [...match.values()].filter((v) => series[v].docName === y).length - [...match.values()].filter((v) => series[v].docName === x).length)[0] : null;
   const diff: StagedDiff = {
@@ -230,7 +249,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }
     const open = diff.conflicts.filter((c) => {
-      if (c.status === "open") return true;
+      if (c.status === "open" || c.kind === "draft") return true;
       const ticket = c.ticketId ? db.tickets.find((t) => t.id === c.ticketId) : null;
       return !ticket || ticket.status !== "resolved";
     });

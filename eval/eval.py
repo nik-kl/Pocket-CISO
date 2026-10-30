@@ -12,7 +12,7 @@ doc_roles.json (file name → minRole), dev_only.txt (documents left out of --ho
 forbidden_markers.txt (strings no response may show, checked for every question = injection error). Every mode builds
 its corpus in a fresh temp data dir: documents go through the watched-inbox connector (minRole L2, product default);
 documents listed in doc_roles.json through stage_document with that minRole; every diff is approved through the real
-approval path (override with a reason where conflicts block the merge). Python modes run in-process in a worker
+approval path (override with a reason where conflicts block the merge; documents marked as not released stay pending). Python modes run in-process in a worker
 subprocess (no HTTP); the node mode and one smoke test go through the Next.js gateway. Results: /tmp/pocket-ciso-rag/.
 
 Question format (one JSON object per line): id, role, question, expect (answer|abstain), facts (regexes that must all
@@ -189,6 +189,9 @@ def init_db(rag: Any) -> None:
 def approve_pending(rag: Any, say: Any) -> None:
     l3 = sign_token("L3")
     for d in [d for d in rag.read_db()["staged_diffs"] if d["status"] == "pending"]:
+        if any(c.get("kind") == "draft" for c in d["conflicts"]):  # the CISO does not release a document marked as a draft
+            say(f"not approved (marked as not released): {d['docName']}")
+            continue
         override = bool(d["conflicts"])
         out = rag.approve_diff(l3, d["id"], override=override, override_reason=OVERRIDE_REASON if override else "")
         say(f"approved {d['docName']}: {out['merged']} chunk(s), {len(d['conflicts'])} conflict(s){' (override)' if override else ''}")
