@@ -7,7 +7,7 @@ from typing import Any
 
 from .verify import entities, numeric_terms
 from ..search.lexical import KeyTerm, QueryTerms, RoleView, coverage
-from ..search.normalize import FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold, norm
+from ..search.normalize import FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold
 
 
 NO_ANSWER = "Keine belegbare Antwort im freigegebenen Bestand."
@@ -74,16 +74,13 @@ class Part:
     windows: list[list[tuple[int, int]]]
     lexical_ok: bool = False
     capped_only: bool = False
-    pooled: bool = False  # judged against the windows of the answered parts
     dense_ok: bool = False
     ranked: list[int] = field(default_factory=list)
     dense_of: dict[int, float] = field(default_factory=dict)  # dense cosine of the ranked chunks (stage-1 details)
     features: dict[str, Any] | None = None
     contradiction: list[tuple[list[tuple[int, int]], dict[str, set[float]]]] | None = None
     coverage: float = 0.0
-    answered: bool = False
     flag_text: str = ""  # folded question with function-word typos fixed (question-type rules)
-    shown: list[list[tuple[int, int]]] = field(default_factory=list)  # spans shown per window (answered parts)
     reason: str = ""
 
 
@@ -249,46 +246,3 @@ def select_windows(idx: "LexIndex", view: RoleView, part: Part, ranked: list[int
             got = got | window_terms(idx, w)
     part.windows = chosen
     part.coverage = max(base, coverage(part.qt, got, idx.ctx_terms[first[-1][0]]))
-
-
-# Abbreviation definitions ("Langform (X)", "X (Langform)", glossary table rows): moved to the glossary builder in step 4.
-
-
-def _spells(long_form: str, term: str) -> bool:
-    """An abbreviation's letters occur in order in the long form, starting at the first letter of one of its last words
-    ('Recovery Time Objective' → RTO, 'Informationssicherheitsmanagementsystem' → ISMS); other terms: any long form."""
-    letters = [ch for ch in fold(term) if ch.isalnum()]
-    if sum(ch.isupper() for ch in term) < 2:
-        return True
-    words = long_form.split()
-    for start in range(len(words) - 1, -1, -1):
-        cand, pos = fold(" ".join(words[start:])), 0
-        if not cand.startswith(letters[0]):
-            continue
-        for ch in letters:
-            pos = cand.find(ch, pos) + 1
-            if not pos:
-                break
-        else:
-            return True
-    return False
-
-
-def defines(span: str, term: str) -> bool:
-    """Does the span spell out `term`? 'Recovery Time Objective (RTO)', 'RTO (Recovery Time Objective)', or a table row
-    'Kürzel: RTO | Bedeutung: Recovery Time Objective'."""
-    t = re.escape(term)
-    long_form = r"([A-Za-zÄÖÜäöüß][\w&-]*(?:[ -][\w&-]+){0,7})"
-    for m in re.finditer(long_form + r"\s*\(\s*" + t + r"\s*\)", span):
-        if _spells(m.group(1), term):
-            return True
-    for m in re.finditer(r"\b" + t + r"\s*\(\s*" + long_form + r"\s*\)", span):
-        if len(m.group(1)) >= 6 and _spells(m.group(1), term):
-            return True
-    if span.startswith("Tabelle ["):
-        cells = [c.split(": ", 1)[-1].strip(" .") for c in span.split(": ", 1)[-1].split(" | ")]
-        return any(fold(c) == fold(term) for c in cells) and any(len(c.split()) >= 2 and fold(term) not in fold(c) for c in cells)
-    return False
-
-
-GLOSSARY_SECTION = re.compile(r"glossar|begriff|abkurzung|definition|glossary|abbreviation|terms|terminolog")

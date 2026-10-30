@@ -43,7 +43,6 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-EVAL = ROOT / "eval"
 DUMMY = ROOT / "dummy-data"
 DEFAULT_COMPANY = "comp_1"
 SCRATCH = Path("/tmp/pocket-ciso-rag")

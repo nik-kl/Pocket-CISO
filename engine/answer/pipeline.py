@@ -22,7 +22,7 @@ from ..config import ApiError, ROLE_RANK
 from ..llm import OLLAMA, engine_label
 from ..search.dense import dense_scores, diversify, fuse
 from ..search.facts import values_in
-from ..search.lexical import coverage, doc_title, key_terms, lexical_index, section_title
+from ..search.lexical import coverage, doc_title, key_terms, lexical_index
 from ..search.normalize import GENERIC_WORDS, fold
 from ..store import actor_for, append_denial, cached_db, locked_db
 

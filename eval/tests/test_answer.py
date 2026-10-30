@@ -39,16 +39,6 @@ class ValueAnswers(unittest.TestCase):
         self.assertTrue(hv("count", "Es dürfen zwölf Gäste hinein."))
         self.assertFalse(hv("count", "Die Führung beginnt am Eingang."))
 
-class Definitions(unittest.TestCase):
-    """Abbreviation definitions spelled out in a span (invented examples)."""
-
-    def test_span_spelling_out_the_term(self) -> None:
-        self.assertTrue(rag.defines("Fundstücke gehen an die Zentrale Fundsachen-Annahme (ZFA).", "ZFA"))
-        self.assertTrue(rag.defines("Die ZFA (Zentrale Fundsachen-Annahme) öffnet um 8 Uhr.", "ZFA"))
-        self.assertTrue(rag.defines("Tabelle [§1 Begriffe]: Kürzel: ZFA | Bedeutung: Zentrale Fundsachen-Annahme.", "ZFA"))
-        self.assertFalse(rag.defines("Die Leitstelle (ZFA) ist besetzt.", "ZFA"))  # letters do not spell ZFA
-        self.assertFalse(rag.defines("Die ZFA (siehe §3) ist besetzt.", "ZFA"))
-
 class StableOrder(unittest.TestCase):
     """Answers must not depend on the random chunk ids of an import: two builds of the same corpus with other ids and
     another list order give the same answers, citations (document, section) and search hits (invented corpus)."""
