@@ -16,8 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
-
 _TMP = tempfile.mkdtemp(prefix="pocket-ciso-test-")
 os.environ.update({
     "POCKET_CISO_DATA_DIR": str(Path(_TMP) / "data"),
@@ -65,10 +63,9 @@ def fresh_db(chunks: list[dict]) -> None:
     rag.write_db(db)
 
 
-def same_subject(sim: float | None = 1.0) -> mock._patch:
-    """Stand-in for the bge-m3 call of the subject guarantee: every passage has cosine `sim` with the sub-question (None =
-    no embedding)."""
-    return mock.patch.object(rag.OLLAMA, "embed", side_effect=lambda texts: None if sim is None else np.array([[1.0, 0.0]] + [[sim, (1 - sim * sim) ** 0.5]] * (len(texts) - 1)))
+def same_subject(ok: bool = True) -> mock._patch:
+    """Stand-in for the subject check call (structured.same_subject): every quote is about the asked subject, or none."""
+    return mock.patch("engine.answer.structured.same_subject", return_value=ok)
 
 
 @contextmanager

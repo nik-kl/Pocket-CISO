@@ -17,7 +17,6 @@ from ..search.normalize import analyze
 STATUSES = ("answered", "partial", "not_found")
 TYPES = ("value", "role", "norm", "definition", "list", "yesno", "other")
 MAX_PARTS = 4
-SUBJECT_SIM = 0.40  # bge-m3 cosine sub-question ↔ path + passage; lowest correct part on the comp_1 + comp_2 v2 runs: 0.43
 # Ollama emits the keys in alphabetical order (answer, question, quotes, status, type), whatever the order here
 SCHEMA = {
     "type": "object", "required": ["parts"],
@@ -102,11 +101,12 @@ def ask(question: str, context: list[str], pack: str) -> list[dict[str, Any]] | 
     return [p for p in parts if isinstance(p, dict)][:MAX_PARTS] or None
 
 
-def on_subject(question: str, passages: list[str]) -> bool | None:
-    """Does at least one passage (outline path + sentences) treat the sub-question's subject? Embedding similarity, so
-    it holds across languages; None = no embedding."""
-    v = OLLAMA.embed([question, *passages])
-    return None if v is None else bool(max(v[1:] @ v[0]) >= SUBJECT_SIM)
+def same_subject(question: str, passages: list[str]) -> bool:
+    """Separate check call (temp 0, seed 7, ≤ 3 tokens): do the quoted passages (outline path + sentences) speak about the
+    sub-question's subject, not only a similar topic? Only GLEICH passes; no reply = different."""
+    out = OLLAMA.chat("", f"Frage: {question}\nZitat: {chr(10).join(passages)}\nSpricht das Zitat über denselben Gegenstand wie "
+                      "die Frage (nicht nur ein ähnliches Thema)? Antworte nur GLEICH oder VERSCHIEDEN.", max_tokens=3)
+    return bool(re.match(r"\s*GLEICH", out or "", re.I))
 
 
 def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], asked: str, view: RoleView | None = None,
@@ -117,12 +117,12 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
     for a frequency, count, duration or deadline (value_dim) needs a value of that kind in its passages (has_value),
     else it is not_found: the passages then answer another question. A quote counts only as the complete
     source sentences it points into, within the span it names (one of `allowed`: the document the question names); an
-    answered part needs one, and one of them must treat the sub-question's subject (on_subject; no embedding = not
-    checkable = not_found): a verbatim quote about another subject must not answer for the asked one. The answer must pass answer_problems against them: what it adds — a number, a role, a
+    answered part needs one. The answer must pass answer_problems against them: what it adds — a number, a role, a
     negation they lack — makes the part not_found; what it drops or distorts — their negation, their modality — makes the
     whole cited spans the answer instead of the phrasing, but only when they cover the sub-question's key terms
     (coverage ≥ GATE_COVERAGE, as the retrieval floor): without the phrasing, an off-topic span would answer another
-    question. A leading Ja/Nein/Yes/No is a verdict drawn by the model, never shown."""
+    question. A leading Ja/Nein/Yes/No is a verdict drawn by the model, never shown. Last, the passages shown must pass
+    same_subject: a verbatim quote about another subject must not answer for the asked one."""
     status = part.get("status") if part.get("status") in STATUSES else "not_found"
     question = str(part.get("question") or "")
     if not locate(question, asked):
@@ -139,9 +139,6 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
             found.append((n, text))
     if not found:
         return "not_found", [], "", "kein wörtliches Zitat"
-    subject = on_subject(question, [f"{paths[n]}\n{t}" for n, t in found])
-    if not subject:
-        return "not_found", [], "", "Gegenstand nicht prüfbar" if subject is None else "Zitat zu einem anderen Gegenstand"
     dim = value_dim(question)  # a sub-question asking how often / how many / how long / by when
     if dim != "value" and not has_value(dim, " ".join(t for _, t in found)):
         return "not_found", [], "", f"kein Wert der gefragten Art ({dim})"
@@ -154,5 +151,9 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         whole = [(n, " ".join(entries[n])) for n in dict.fromkeys(n for n, _ in found)]
         if view and coverage(key_terms(question, view), frozenset(analyze(" ".join(t for _, t in whole), vocab))) < GATE_COVERAGE:
             return "not_found", [], "", "Formulierung verworfen, Stelle ohne die Begriffe der Teilfrage"
-        return status, whole, "", "Formulierung verworfen: " + "; ".join(problems)
-    return status, found, answer[:1].upper() + answer[1:], ""
+        found, answer, why = whole, "", "Formulierung verworfen: " + "; ".join(problems)
+    else:
+        answer, why = answer[:1].upper() + answer[1:], ""
+    if not same_subject(question, [f"{paths[n]}\n{t}" for n, t in found]):
+        return "not_found", [], "", "Zitat zu einem anderen Gegenstand"
+    return status, found, answer, why
