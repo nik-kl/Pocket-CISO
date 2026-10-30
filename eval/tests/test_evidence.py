@@ -107,6 +107,7 @@ class StructuredAnswer(unittest.TestCase):
         res = ask_v2([part("Dürfen sie privat ins Ausland?", "Private Auslandsfahrten sind erlaubt.", "Private Fahrten ins Ausland sind nicht erlaubt")])
         self.assertEqual(res["answer"], DOC[0][3])  # the whole cited span, not the distorted phrasing
         self.assertIn("Verneinung", res["result"]["trace"]["answerParts"][0]["reason"])
+        self.assertEqual(res["result"]["trace"]["sentences"][0]["verified"], False)  # the dropped phrasing, traced with its reason
 
     def test_quote_is_located_by_its_words_and_shown_as_whole_sentences(self) -> None:
         src = "Gäste (auch externe Prüfer) melden sich am Empfang an."
@@ -158,6 +159,14 @@ class StructuredAnswer(unittest.TestCase):
                 res = run_query(token("L2"), "Wie werden Dienstwagen laut Reiseordnung reserviert?")
             shown = res["answer"] if res["result"]["kind"] == "answer" else ""
             self.assertNotIn("Buchungsportal", shown)  # never quoted from the document the question does not name
+
+    def test_shared_quote_is_shown_once_and_every_sentence_is_traced(self) -> None:
+        q = "Wie werden Dienstwagen reserviert und wo bucht man sie?"
+        where = part("wo bucht man sie?", "Im Buchungsportal.", "Dienstwagen werden über das Buchungsportal reserviert")
+        r = ask_v2([self.RESERVE, where], question=q)["result"]
+        self.assertEqual([s["text"] for s in r["segments"] if s["type"] == "text"].count("Dienstwagen werden über das Buchungsportal reserviert. "), 1)
+        self.assertEqual(len({s["spanId"] for s in r["segments"] if s["type"] == "cite"}), 1)  # cited twice, one span
+        self.assertEqual([(s["source"], s["verified"]) for s in r["trace"]["sentences"]], [("verbatim", True), ("llm", True)])
 
     def test_quote_about_another_subject_is_not_found(self) -> None:
         q = "Wie werden Ladesäulen für Dienstwagen reserviert?"  # quote is about the cars, not the charging posts

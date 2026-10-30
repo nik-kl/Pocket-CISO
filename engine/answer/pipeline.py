@@ -234,6 +234,8 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
     trace["answerParts"] = [{"question": str(mp.get("question") or ""), "status": mp.get("status"), "type": mp.get("type"), "checked": st, "reason": why,
                              "modelAnswer": str(mp.get("answer") or "")}
                             for mp, st, _, _, why in results]
+    # detail card "Verifier je Satz": rejected model phrasings with their reason, then every shown sentence
+    trace["sentences"] = [{"text": str(mp.get("answer")), "source": "llm", "verified": False, "problems": [why]} for mp, _, _, _, why in results if why and mp.get("answer")]
     if pack and model is None:
         trace["answerBy"] = "llm: keine gültige Antwort"
     answered = [r for r in results if r[1] == "answered"]
@@ -256,11 +258,16 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
     for mp, _, quotes, answer, _ in answered:
         if answer and not any(answer.rstrip(".").lower() in t.lower() for _, t in quotes):  # the quote alone says it
             segments.append({"type": "text", "text": (" " if segments else "") + answer + " "})
+            trace["sentences"].append({"text": answer, "source": "llm", "verified": True, "problems": []})
         for n, text in quotes:  # the source sentences, verbatim (table rows as "Spalte: Wert; …")
-            cid = idx.chunks[pack[n].chunk]["id"]
-            sid = f"{cid}:q{len(spans_out)}"
-            spans_out[sid] = {"chunkId": cid, "text": text.replace(" | ", "; ")}
-            segments += [{"type": "text", "text": spans_out[sid]["text"] + " "}, {"type": "cite", "chunkId": cid, "spanId": sid}]
+            span = {"chunkId": idx.chunks[pack[n].chunk]["id"], "text": text.replace(" | ", "; ")}
+            sid = next((k for k, v in spans_out.items() if v == span), None)  # quoted by two sub-questions: shown once, cited again
+            if sid is None:
+                sid = f"{span['chunkId']}:q{len(spans_out)}"
+                spans_out[sid] = span
+                segments.append({"type": "text", "text": span["text"] + " "})
+                trace["sentences"].append({"text": span["text"], "source": "verbatim", "verified": True, "problems": []})
+            segments.append({"type": "cite", "chunkId": span["chunkId"], "spanId": sid})
     for mp, status, _, _, _ in results:
         if status == "not_found":
             segments.append({"type": "note", "text": f"Zu „{mp.get('question') or q}“ wurde keine Aussage als Antwort bestätigt."})
