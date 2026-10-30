@@ -57,5 +57,27 @@ class DisclosedGap(unittest.TestCase):
         self.assertEqual(self.score("Die Frist beträgt 14 Tage.", note=False), "false_answer")
 
 
+class CoreFact(unittest.TestCase):
+    """With "core", an answer stating the core fact is at most incomplete (invented example); without it grading stays strict."""
+    Q = {"id": "T-3", "role": "L2", "question": "Wie melde ich einen verlorenen Ausweis?", "expect": "answer", "facts": ["Empfang", "sofort"],
+         "must_not": ["Hausmeister"], "source": "Ausweis", "category": "t", "core": "Empfang|Pforte"}
+
+    def score(self, said: str, doc: str = "Ausweisordnung.md", **q: object) -> str:
+        res = {"result": {"kind": "answer", "segments": [{"type": "text", "text": said}, {"type": "cite", "chunkId": "c1"}],
+                          "citations": {"c1": {"docName": doc, "content": said}}, "spans": {}, "trace": {}, "hits": []}}
+        return ev.score_one({**self.Q, **q}, res, [], {}, [])["outcome"]
+
+    def test_core_hit_is_at_most_incomplete(self) -> None:
+        self.assertEqual(self.score("Den Verlust meldet man an der Pforte."), "incomplete")  # core in other words, no fact matched
+        self.assertEqual(self.score("Den Verlust meldet man sofort am Empfang.", doc="Hausordnung.md"), "incomplete")  # other document
+        self.assertEqual(self.score("Den Verlust meldet man sofort am Empfang."), "correct")
+
+    def test_without_core_or_with_a_wrong_claim_it_stays_false(self) -> None:
+        self.assertEqual(self.score("Den Verlust meldet man an der Pforte.", core=""), "false_answer")
+        self.assertEqual(self.score("Den Verlust meldet man sofort am Empfang.", doc="Hausordnung.md", core=""), "false_answer")
+        self.assertEqual(self.score("Den Verlust meldet man dem Hausmeister und am Empfang."), "false_answer")  # must_not
+        self.assertEqual(self.score("Den Verlust meldet man in der Kantine."), "false_answer")  # core not stated
+
+
 if __name__ == "__main__":
     unittest.main()

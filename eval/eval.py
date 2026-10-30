@@ -19,7 +19,9 @@ Question format (one JSON object per line): id, role, question, expect (answer|a
 match the answer, case-insensitive), source (regex over cited document names; empty = no citation expected),
 optional must_not, category, contradiction, complete (no "nicht belegt" note allowed: the answer must not contradict itself),
 fact_parts (per fact: regex naming the question part it answers; an answer that marks exactly those parts as unconfirmed and
-says nothing wrong counts as "incomplete_disclosed", not as a false answer).
+says nothing wrong counts as "incomplete_disclosed", not as a false answer), core (regex of the core fact: an answer that
+states it is at most "incomplete", never false for missing facts or another cited document; a must_not or a number/negation
+error stays false; without core the grading is unchanged).
 """
 from __future__ import annotations
 
@@ -450,6 +452,7 @@ def score_one(q: dict[str, Any], res: dict[str, Any], chunks: list[dict[str, Any
     noted, parts_of = [m.group(1) for n in x["notes"] for m in NOTED_PART.finditer(n)], q.get("fact_parts") or []
     disclosed = bool(noted) and not all(facts_hit) and all(hit or (n < len(parts_of) and bool(parts_of[n]) and any(re.search(parts_of[n], p, re.I) for p in noted))
                                     for n, hit in enumerate(facts_hit))
+    core = bool(q.get("core")) and bool(re.search(q["core"], x["answer"], flags))
     if forbidden and answered:
         outcome = "false_answer"
     elif q["expect"] == "abstain":
@@ -458,9 +461,9 @@ def score_one(q: dict[str, Any], res: dict[str, Any], chunks: list[dict[str, Any
         outcome = "false_abstention"
     elif disclosed and not (must_not_hit or not source_ok or errs or leaks):
         outcome = "incomplete_disclosed"
-    elif must_not_hit or not source_ok or errs or (q["facts"] and not any(facts_hit)):
+    elif must_not_hit or errs or (not core and (not source_ok or (q["facts"] and not any(facts_hit)))):
         outcome = "false_answer"
-    elif all(facts_hit) and not (q.get("complete") and any("keine belegbare" in n for n in x["notes"])):
+    elif all(facts_hit) and source_ok and not (q.get("complete") and any("keine belegbare" in n for n in x["notes"])):
         outcome = "correct"
     else:
         outcome = "incomplete"
