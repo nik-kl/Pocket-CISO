@@ -6,10 +6,10 @@ import json
 import unittest
 from unittest import mock
 
-from helpers import fresh_db, rag, token
+from helpers import fresh_db, rag, same_subject, split_sentences, token
 from engine.answer.evidence import entry_text, evidence_pack, pack_prompt
 from engine.answer.pipeline import retrieve, run_query
-from engine.answer.structured import locate, passage
+from engine.answer.structured import checked, locate, passage
 from engine.answer.verify import answer_problems
 from engine.search import lexical
 
@@ -58,12 +58,12 @@ DOC = [("Fuhrpark.md", "§2 Dienstwagen", "L2", "Dienstwagen werden über das Bu
         "Die Rückgabe erfolgt spätestens nach drei Tagen. Private Fahrten ins Ausland sind nicht erlaubt.")]
 
 
-def ask_v2(reply: object, question: str = "Wie werden Dienstwagen reserviert und dürfen sie privat ins Ausland?") -> dict:
+def ask_v2(reply: object, question: str = "Wie werden Dienstwagen reserviert und dürfen sie privat ins Ausland?", sim: float | None = 1.0) -> dict:
     fresh_db(DOC)
     lexical._LEX_CACHE = None
     rag.reset_query_caches()
     out = reply if isinstance(reply, str) or reply is None else json.dumps({"parts": reply}, ensure_ascii=False)
-    with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", return_value=out) as chat:
+    with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", return_value=out) as chat, same_subject(sim):
         res = run_query(token("L2"), question)
     res["sent"] = chat.call_args
     return res
@@ -154,10 +154,23 @@ class StructuredAnswer(unittest.TestCase):
         rag.reset_query_caches()
         for span in ("S1", "S2"):
             reply = json.dumps({"parts": [part("Wie werden Dienstwagen laut Reiseordnung reserviert?", "", "Dienstwagen werden über das", span=span)]})
-            with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", return_value=reply):
+            with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", return_value=reply), same_subject():
                 res = run_query(token("L2"), "Wie werden Dienstwagen laut Reiseordnung reserviert?")
             shown = res["answer"] if res["result"]["kind"] == "answer" else ""
             self.assertNotIn("Buchungsportal", shown)  # never quoted from the document the question does not name
+
+    def test_quote_about_another_subject_is_not_found(self) -> None:
+        q = "Wie werden Ladesäulen für Dienstwagen reserviert?"  # quote is about the cars, not the charging posts
+        swap = [part(q, "Über das Buchungsportal.", "Dienstwagen werden über das Buchungsportal reserviert")]
+        res = ask_v2(swap, question=q, sim=0.3)
+        self.assertNotEqual(res["result"]["kind"], "answer")
+        self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat zu einem anderen Gegenstand")
+        self.assertEqual(ask_v2(swap, question=q, sim=None)["result"]["trace"]["answerParts"][0]["reason"], "Gegenstand nicht prüfbar")
+        en = "How are company cars booked?"  # language switch: no shared word, the similarity decides
+        with same_subject(0.6):
+            got = checked(part(en, "Via the booking portal.", "Dienstwagen werden über das Buchungsportal"), [split_sentences(DOC[0][3])],
+                          ["Fuhrpark › Dienstwagen"], en)
+        self.assertEqual(got[:2], ("answered", [(0, "Dienstwagen werden über das Buchungsportal reserviert.")]))
 
     def test_answer_problems(self) -> None:
         self.assertEqual(answer_problems("Innerhalb von 24 Stunden.", ["muss innerhalb von 24 Stunden gemeldet werden"]), [])

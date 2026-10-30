@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 _TMP = tempfile.mkdtemp(prefix="pocket-ciso-test-")
 os.environ.update({
     "POCKET_CISO_DATA_DIR": str(Path(_TMP) / "data"),
@@ -63,6 +65,12 @@ def fresh_db(chunks: list[dict]) -> None:
     rag.write_db(db)
 
 
+def same_subject(sim: float | None = 1.0) -> mock._patch:
+    """Stand-in for the bge-m3 call of the subject guarantee: every passage has cosine `sim` with the sub-question (None =
+    no embedding)."""
+    return mock.patch.object(rag.OLLAMA, "embed", side_effect=lambda texts: None if sim is None else np.array([[1.0, 0.0]] + [[sim, (1 - sim * sim) ** 0.5]] * (len(texts) - 1)))
+
+
 @contextmanager
 def stub_llm(judge: str | None = "JA"):
     """Deterministic stand-in for Ollama's structured answer call: "JA" answers the whole question with no phrasing,
@@ -77,5 +85,5 @@ def stub_llm(judge: str | None = "JA"):
         part = {"question": q, "quotes": [{"span": "S1", "text": quote}], "status": "answered" if judge == "JA" else "not_found",
                 "answer": "", "type": "other"}
         return json.dumps({"parts": [part]}, ensure_ascii=False)
-    with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=chat):
+    with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=chat), same_subject():
         yield

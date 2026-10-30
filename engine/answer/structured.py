@@ -17,6 +17,7 @@ from ..search.normalize import analyze
 STATUSES = ("answered", "partial", "not_found")
 TYPES = ("value", "role", "norm", "definition", "list", "yesno", "other")
 MAX_PARTS = 4
+SUBJECT_SIM = 0.40  # bge-m3 cosine sub-question ↔ path + passage; lowest correct part on the comp_1 + comp_2 v2 runs: 0.43
 # Ollama emits the keys in alphabetical order (answer, question, quotes, status, type), whatever the order here
 SCHEMA = {
     "type": "object", "required": ["parts"],
@@ -102,7 +103,14 @@ def ask(question: str, context: list[str], pack: str) -> list[dict[str, Any]] | 
     return [p for p in parts if isinstance(p, dict)][:MAX_PARTS] or None
 
 
-def checked(part: dict[str, Any], entries: list[list[str]], asked: str, view: RoleView | None = None,
+def on_subject(question: str, passages: list[str]) -> bool | None:
+    """Does at least one passage (outline path + sentences) treat the sub-question's subject? Embedding similarity, so
+    it holds across languages; None = no embedding."""
+    v = OLLAMA.embed([question, *passages])
+    return None if v is None else bool(max(v[1:] @ v[0]) >= SUBJECT_SIM)
+
+
+def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], asked: str, view: RoleView | None = None,
             allowed: set[int] | None = None) -> tuple[str, list[tuple[int, str]], str, str]:
     """Deterministic guarantees on one model part → (status, passages [(pack index, source sentences)], answer, problem).
     The sub-question must be copied from the asked text (`locate`), else the part is "unasked" (dropped: the user did not
@@ -110,7 +118,8 @@ def checked(part: dict[str, Any], entries: list[list[str]], asked: str, view: Ro
     for a frequency, count, duration or deadline (value_dim) needs a value of that kind in its passages (has_value),
     else it is not_found: the passages then answer another question. A quote counts only as the complete
     source sentences it points into, within the span it names (one of `allowed`: the document the question names); an
-    answered part needs one. The answer must pass answer_problems against them: what it adds — a number, a role, a
+    answered part needs one, and one of them must treat the sub-question's subject (on_subject; no embedding = not
+    checkable = not_found): a verbatim quote about another subject must not answer for the asked one. The answer must pass answer_problems against them: what it adds — a number, a role, a
     negation they lack — makes the part not_found; what it drops or distorts — their negation, their modality — makes the
     whole cited spans the answer instead of the phrasing, but only when they cover the sub-question's key terms
     (coverage ≥ GATE_COVERAGE, as the retrieval floor): without the phrasing, an off-topic span would answer another
@@ -131,6 +140,9 @@ def checked(part: dict[str, Any], entries: list[list[str]], asked: str, view: Ro
             found.append((n, text))
     if not found:
         return "not_found", [], "", "kein wörtliches Zitat"
+    subject = on_subject(question, [f"{paths[n]}\n{t}" for n, t in found])
+    if not subject:
+        return "not_found", [], "", "Gegenstand nicht prüfbar" if subject is None else "Zitat zu einem anderen Gegenstand"
     dim = value_dim(question)  # a sub-question asking how often / how many / how long / by when
     if dim != "value" and not has_value(dim, " ".join(t for _, t in found)):
         return "not_found", [], "", f"kein Wert der gefragten Art ({dim})"
