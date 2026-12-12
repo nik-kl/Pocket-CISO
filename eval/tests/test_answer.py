@@ -393,14 +393,14 @@ class OpenAIBackend(unittest.TestCase):
             return httpx.Response(status, text=text, request=self.URL)
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]}, request=self.URL)
 
-    def run_chats(self, client: llm.OllamaClient, replies: list[httpx.Response], n: int = 1) -> tuple[list, list[dict]]:
+    def run_chats(self, client: llm.OllamaClient, replies: list[httpx.Response], n: int = 1, schema: dict | None = None) -> tuple[list, list[dict]]:
         sent: list[dict] = []
         def post(url: str, **kw: object) -> httpx.Response:
             sent.append(dict(kw["json"]))  # copy: the client drops rejected keys from the same payload
             return replies.pop(0)
         with mock.patch.object(llm, "OPENAI", True), mock.patch.object(client, "judge_model", return_value="m"), \
                 mock.patch.object(llm.httpx, "post", side_effect=post):
-            return [client.chat("s", "u", max_tokens=3, judge=True) for _ in range(n)], sent
+            return [client.chat("s", "u", max_tokens=3, judge=True, schema=schema) for _ in range(n)], sent
 
     def test_determinism_parameters_are_sent(self) -> None:
         out, sent = self.run_chats(llm.OllamaClient(), [self.reply()])
@@ -421,3 +421,32 @@ class OpenAIBackend(unittest.TestCase):
         self.assertEqual(out, ["JA", "JA"])
         self.assertEqual(["reasoning_effort" in s for s in sent], [True, False, False])
         self.assertEqual(len(logs.records), 1)
+
+    def test_json_schema_is_sent_as_response_format_and_dropped_once_when_rejected(self) -> None:
+        client = llm.OllamaClient()
+        _, sent = self.run_chats(client, [self.reply()])
+        self.assertNotIn("response_format", sent[0])  # check calls carry no schema
+        replies = [self.reply(status=422, text="json_schema is not supported by this server"), self.reply('{"parts": []}'), self.reply('{"parts": []}')]
+        with self.assertLogs(llm.log, "WARNING") as logs:
+            out, sent = self.run_chats(client, replies, n=2, schema=structured.SCHEMA)
+        self.assertEqual(sent[0]["response_format"], {"type": "json_schema", "json_schema": {"name": "answer", "schema": structured.SCHEMA}})
+        self.assertEqual((out, ["response_format" in s for s in sent], len(logs.records)), (['{"parts": []}'] * 2, [True, False, False], 1))
+
+    def test_embeddings_use_their_own_server(self) -> None:
+        got: list[str] = []
+
+        def get(url: str, **kw: object) -> httpx.Response:
+            got.append(url)
+            return httpx.Response(200, json={"models": [{"name": "bge-m3:latest"}]}, request=httpx.Request("GET", url))
+
+        def post(url: str, **kw: object) -> httpx.Response:
+            got.append(url)
+            return httpx.Response(200, json={"embeddings": [[3.0, 4.0]]}, request=httpx.Request("POST", url))
+
+        with mock.patch.object(llm, "EMBED_BASE_URL", "http://embed.test"), mock.patch.object(llm.httpx, "get", side_effect=get), \
+                mock.patch.object(llm.httpx, "post", side_effect=post):
+            client = llm.OllamaClient()
+            vec = client.embed(["Besucher melden sich am Empfang."])
+            client.llm_model()  # the chat model is still looked up on the chat server
+        self.assertEqual(got, ["http://embed.test/api/tags", "http://embed.test/api/embed", f"{llm.OLLAMA_BASE_URL}/api/tags"])
+        self.assertAlmostEqual(float(vec[0][0]), 0.6, places=5)

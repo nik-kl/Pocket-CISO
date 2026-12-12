@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 from .config import (
-    EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
+    EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
     LLM_NUM_CTX, LLM_TIMEOUT, OLLAMA_BASE_URL,
 )
 
@@ -23,6 +23,7 @@ HEADERS = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
 # not part of the OpenAI API; a server that rejects one gets it dropped (one warning) instead of every call failing (= NEIN)
 OPENAI_OPTIONAL = {"reasoning_effort": "none",  # thinking models would spend the 3-token judge budget on reasoning
                    "num_ctx": LLM_NUM_CTX}
+REJECTION_NAMES = {"response_format": ("response_format", "json_schema")}  # how a server's error text may name a parameter
 log = logging.getLogger(__name__)
 
 
@@ -31,32 +32,31 @@ class OllamaClient:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._tags: list[str] | None = None
-        self._tags_at = 0.0
+        self._tags: dict[str, tuple[list[str] | None, float]] = {}  # per server (chat, embeddings): model names, time of the probe
         self._dropped: set[str] = set()  # OPENAI_OPTIONAL parameters the server rejected
 
-    def tags(self, force: bool = False) -> list[str] | None:
+    def tags(self, force: bool = False, base: str = OLLAMA_BASE_URL) -> list[str] | None:
         with self._lock:
-            ttl = 8.0 if self._tags is not None else 2.0
-            if not force and time.monotonic() - self._tags_at < ttl:
-                return self._tags
+            names, at = self._tags.get(base, (None, 0.0))
+            if not force and time.monotonic() - at < (8.0 if names is not None else 2.0):
+                return names
             try:
                 if OPENAI:
-                    r = httpx.get(f"{OLLAMA_BASE_URL}/models", headers=HEADERS, timeout=2.0)
+                    r = httpx.get(f"{base}/models", headers=HEADERS, timeout=2.0)
                     r.raise_for_status()
-                    self._tags = [m["id"] for m in r.json().get("data", [])]
+                    names = [m["id"] for m in r.json().get("data", [])]
                 else:
-                    r = httpx.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2.0)
+                    r = httpx.get(f"{base}/api/tags", timeout=2.0)
                     r.raise_for_status()
-                    self._tags = [m["name"] for m in r.json().get("models", [])]
+                    names = [m["name"] for m in r.json().get("models", [])]
             except Exception:
-                self._tags = None
-            self._tags_at = time.monotonic()
-            return self._tags
+                names = None
+            self._tags[base] = (names, time.monotonic())
+            return names
 
-    def mark_down(self) -> None:
+    def mark_down(self, base: str = OLLAMA_BASE_URL) -> None:
         with self._lock:
-            self._tags, self._tags_at = None, time.monotonic()
+            self._tags[base] = (None, time.monotonic())
 
     @staticmethod
     def _match(names: list[str], wanted: str) -> str | None:
@@ -78,7 +78,7 @@ class OllamaClient:
         return self._match(names, JUDGE_MODEL) or self.llm_model()
 
     def embed_model(self) -> str | None:
-        names = self.tags()
+        names = self.tags(base=EMBED_BASE_URL)
         if not names:
             return None
         return self._match(names, EMBED_MODEL) or next((n for n in names if "embed" in n.lower()), None)
@@ -95,14 +95,14 @@ class OllamaClient:
                     raise TimeoutError("embedding budget exceeded")
                 batch = texts[i : i + 16]
                 if OPENAI:
-                    r = httpx.post(f"{OLLAMA_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                    r = httpx.post(f"{EMBED_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
                     r.raise_for_status()
                     out.extend(d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"]))
                     continue
-                r = httpx.post(f"{OLLAMA_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                r = httpx.post(f"{EMBED_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
                 if r.status_code == 404:  # older Ollama: single-prompt endpoint
                     for t in batch:
-                        r1 = httpx.post(f"{OLLAMA_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT)
+                        r1 = httpx.post(f"{EMBED_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT)
                         r1.raise_for_status()
                         out.append(r1.json()["embedding"])
                     continue
@@ -113,7 +113,7 @@ class OllamaClient:
                 return None
             return arr / np.maximum(np.linalg.norm(arr, axis=1, keepdims=True), 1e-9)
         except Exception:
-            self.mark_down()
+            self.mark_down(EMBED_BASE_URL)
             return None
 
     def chat(self, system: str, user: str, *, json_mode: bool = False, schema: dict[str, Any] | None = None, timeout: float = LLM_TIMEOUT,
@@ -123,7 +123,7 @@ class OllamaClient:
         if not model:
             return None
         if OPENAI:
-            return self._chat_openai(model, system, user, timeout, max_tokens)
+            return self._chat_openai(model, system, user, timeout, max_tokens, schema)
         payload: dict[str, Any] = {
             "model": model,
             "stream": False,
@@ -145,16 +145,18 @@ class OllamaClient:
         except Exception:
             return None  # timeout / bad response: caller falls back to rules, Ollama stays "connected"
 
-    def _chat_openai(self, model: str, system: str, user: str, timeout: float, max_tokens: int) -> str | None:
-        # no response_format: servers disagree on json_object/json_schema support; callers parse JSON from plain text
-        # (shortcut: the structured answer call is then unconstrained, invalid JSON = not_found; send json_schema once servers agree)
+    def _chat_openai(self, model: str, system: str, user: str, timeout: float, max_tokens: int, schema: dict[str, Any] | None = None) -> str | None:
+        # the structured call sends its JSON schema as response_format; a server that rejects it gets it dropped like the other
+        # optional parameters (one warning) — the reply is then unconstrained and the caller parses it (invalid JSON = not_found).
+        # json_mode without a schema (staging conflict verdict) stays plain text: servers disagree on json_object
+        optional = {**OPENAI_OPTIONAL, **({"response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}} if schema else {})}
         payload = {"model": model, "stream": False, "temperature": 0.0, "seed": 7, "max_tokens": max_tokens,
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                   **{k: v for k, v in OPENAI_OPTIONAL.items() if k not in self._dropped}}
+                   **{k: v for k, v in optional.items() if k not in self._dropped}}
         try:
             while True:
                 r = httpx.post(f"{OLLAMA_BASE_URL}/chat/completions", headers=HEADERS, json=payload, timeout=timeout)
-                rejected = [k for k in OPENAI_OPTIONAL if k in payload and k in r.text] if r.status_code in (400, 422) else []
+                rejected = [k for k in optional if k in payload and any(n in r.text for n in REJECTION_NAMES.get(k, (k,)))] if r.status_code in (400, 422) else []
                 if not rejected:
                     break
                 log.warning("LLM server rejected %s; sending without it from now on", ", ".join(rejected))

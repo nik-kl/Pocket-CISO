@@ -16,6 +16,9 @@ IS_PRODUCTION = os.getenv("NODE_ENV") == "production" or os.getenv("POCKET_CISO_
 DEMO_MODE = not IS_PRODUCTION and (os.getenv("POCKET_CISO_DEMO") == "1" or os.getenv("POCKET_CISO_DEMO_MODE") == "1")
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+# embeddings may come from another server than the chat model (a chat server that serves no embedding model)
+# shortcut: that server speaks LLM_API too; add an EMBED_API switch when chat (OpenAI API) and embeddings (Ollama API) must differ
+EMBED_BASE_URL = os.getenv("EMBED_BASE_URL", OLLAMA_BASE_URL).rstrip("/")
 # "openai" = any OpenAI-compatible server (LM Studio, vLLM, llama.cpp); OLLAMA_BASE_URL then ends in /v1
 LLM_API = os.getenv("LLM_API", "ollama").lower()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
