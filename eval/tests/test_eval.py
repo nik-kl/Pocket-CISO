@@ -164,6 +164,31 @@ class Report(unittest.TestCase):
         self.assertIn("false answers 1 → 0 · new 0 · fixed 1 (Q2)", md)
 
 
+class Preflight(unittest.TestCase):
+    """Mode ollama stops before the first run when the server lacks a configured model or is not reachable."""
+
+    def run_with(self, names: list[str] | None) -> None:
+        import io
+        from unittest import mock
+
+        def urlopen(req: object, timeout: float = 0) -> io.BytesIO:
+            if names is None:
+                raise OSError("connection refused")
+            return io.BytesIO(ev.json.dumps({"models": [{"name": n} for n in names]}).encode())
+
+        with mock.patch.object(ev.urllib.request, "urlopen", side_effect=urlopen):
+            ev.preflight()
+
+    def test_missing_model_or_server_aborts(self) -> None:
+        from engine import config
+        for names, message in ((["llama3.2:3b", "bge-m3:latest"], f"LLM_MODEL={config.LLM_MODEL} is not installed"),
+                               ([config.LLM_MODEL], "EMBED_MODEL="), (None, "no LLM server")):
+            with self.assertRaises(SystemExit) as e:
+                self.run_with(names)
+            self.assertIn(message, str(e.exception))
+        self.run_with([config.LLM_MODEL, "bge-m3:latest"])  # everything installed: no abort
+
+
 class LintQuestions(unittest.TestCase):
     def test_shared_three_word_sequences_are_reported_without_the_question(self) -> None:
         import contextlib

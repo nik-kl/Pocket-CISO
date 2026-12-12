@@ -167,8 +167,9 @@ async function viaPython(path: string, init: RequestInit, timeoutMs: number, ret
   if (r.state === "timeout") {
     return retryLocal ? null : reply({ ok: false, status: 504, code: "PYTHON_TIMEOUT", error: "Das Python-Backend antwortet nicht rechtzeitig. Bitte Status prüfen und erneut versuchen." }, "python");
   }
-  if (r.status >= 500 && retryLocal) return null;
   const body = r.body as Json | null;
+  // a model configuration error is authoritative: the local engine must not hide it behind search hits
+  if (r.status >= 500 && retryLocal && body?.code !== "MODEL_NOT_INSTALLED") return null;
   if (!body || typeof body.ok !== "boolean") return reply({ ok: false, status: 502, code: "PYTHON_BAD_RESPONSE", error: "Ungültige Antwort des Python-Backends." }, "python");
   return reply({ ...(body as { ok: boolean }), status: r.status } as { ok: boolean; status: number }, "python");
 }

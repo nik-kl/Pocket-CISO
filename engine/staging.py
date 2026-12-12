@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, ROLE_RANK, now_iso, params_for, sha256
 from .ingest.chunk import chunk_document
-from .llm import EMBEDDER, OLLAMA, engine_label
+from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
 from .search.normalize import fold, numbers_of, split_sentences
@@ -195,6 +195,7 @@ def stage_document(
         raise ApiError(400, "BAD_ROLE", "Ungültige Min-Role.")
     if ROLE_RANK[min_role] > ROLE_RANK[actor["role"]]:
         raise ApiError(403, "FORBIDDEN", f"Min-Role {min_role} übersteigt Ihre Clearance ({actor['role']}).")
+    require_models()  # never import without the configured judge (conflict scan, injection stage 2) or embedding model
 
     t = time.perf_counter()
     doc_title, chunks = chunk_document(text)

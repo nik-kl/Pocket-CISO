@@ -23,7 +23,7 @@ EMBED_BASE_URL = os.getenv("EMBED_BASE_URL", OLLAMA_BASE_URL).rstrip("/")
 LLM_API = os.getenv("LLM_API", "ollama").lower()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 # answering model: 30B MoE on the target box (Mac Mini 32 GB, 18.7 GB with bge-m3); fallback profile LLM_MODEL=qwen2.5:7b
-# (4.8 GB); a missing model falls back to any installed chat model (OllamaClient.llm_model)
+# (4.8 GB); a model the server does not have is a configuration error (llm.require_models), never replaced by another one
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:30b-a3b-instruct-2507-q4_K_M")
 # staging conflict pairs; may be a larger model than the answering one, falls back to LLM_MODEL
 JUDGE_MODEL = os.getenv("JUDGE_MODEL") or LLM_MODEL

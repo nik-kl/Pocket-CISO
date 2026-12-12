@@ -459,3 +459,42 @@ class OpenAIBackend(unittest.TestCase):
             client.llm_model()  # the chat model is still looked up on the chat server
         self.assertEqual(got, ["http://embed.test/api/tags", "http://embed.test/api/embed", f"{llm.OLLAMA_BASE_URL}/api/tags"])
         self.assertAlmostEqual(float(vec[0][0]), 0.6, places=5)
+
+
+class MissingModel(unittest.TestCase):
+    """A configured model the reachable server does not have fails loudly: no other installed model answers, queries and
+    imports get a configuration error, /health names it. A server that is down stays the offline mode (search hits)."""
+
+    DOC = [("Kantine.md", "§1 Zeiten", "L2", "Die Kantine öffnet um 11 Uhr.")]
+
+    def served(self, names: list[str] | None):
+        return mock.patch.object(rag.OLLAMA, "tags", side_effect=lambda force=False, base=None: names)
+
+    def test_no_other_model_is_used_and_requests_fail_with_a_configuration_error(self) -> None:
+        from engine import api
+        fresh_db(self.DOC)
+        wanted = [f"LLM_MODEL={llm.LLM_MODEL}", f"EMBED_MODEL={llm.EMBED_MODEL}"]
+        with self.served(["llama3.2:3b", "nomic-embed-text:latest"]):  # a chat and an embedding model, but not the configured ones
+            self.assertEqual((rag.OLLAMA.llm_model(), rag.OLLAMA.judge_model(), rag.OLLAMA.embed_model()), (None, None, None))
+            self.assertEqual(rag.OLLAMA.missing(), wanted)
+            for call in (lambda: rag.run_query(token("L2"), "Wann öffnet die Kantine?"), lambda: rag.run_fast(token("L2"), "Wann öffnet die Kantine?"),
+                         lambda: rag.stage_text(token("L2"), title="Neu", target_doc="Neu.md", new_text="# Neu\n\nGäste melden sich am Empfang.")):
+                with self.assertRaises(rag.ApiError) as e:
+                    call()
+                self.assertEqual((e.exception.status, e.exception.code), (503, "MODEL_NOT_INSTALLED"))
+                self.assertIn(wanted[0], e.exception.error)
+            health = api.service_status()
+            self.assertEqual((health["status"], health["ollama"]["llmModel"], health["ollama"]["missingModels"]), ("config_error", None, wanted))
+            self.assertIn("nicht installiert", health["error"])
+            self.assertIn("Konfigurationsfehler", health["engineMode"])
+
+    def test_installed_models_and_an_offline_server_are_no_error(self) -> None:
+        from engine import api
+        with self.served([llm.LLM_MODEL, "bge-m3:latest"]):
+            self.assertEqual((rag.OLLAMA.missing(), rag.OLLAMA.llm_model(), rag.OLLAMA.embed_model()), ([], llm.LLM_MODEL, "bge-m3:latest"))
+            self.assertEqual(api.service_status()["status"], "ok")
+        fresh_db(self.DOC)
+        lexical._LEX_CACHE = None
+        with self.served(None):
+            self.assertEqual(rag.OLLAMA.missing(), [])
+            self.assertEqual(rag.run_query(token("L2"), "Wann öffnet die Kantine?")["result"]["kind"], "search")

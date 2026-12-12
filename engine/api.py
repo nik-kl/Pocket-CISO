@@ -90,14 +90,17 @@ MAX_REQUEST_BYTES = rag.MAX_UPLOAD_BYTES + 256 * 1024
 def service_status() -> dict:
     """GET /health payload: Ollama models, DB readiness, vector and chunk counts."""
     names = rag.OLLAMA.tags()
+    missing = rag.OLLAMA.missing()  # configured but not installed: queries answer 503 MODEL_NOT_INSTALLED until this is fixed
     try:
         db: dict | None = rag.read_db()
     except rag.ApiError:
         db = None
     return {
-        "ok": True, "status": "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
+        "ok": True, "status": "config_error" if missing else "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
+        **({"error": f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert."} if missing else {}),
         "dbReady": db is not None,
-        "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or []},
+        "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or [],
+                   "missingModels": missing},
         "engineMode": rag.engine_label(), "vectorCount": rag.VECTORS.count(), "vectorEngine": rag.VECTORS.engine,
         "autoSync": AUTO_SYNC, "autoSyncSeconds": AUTO_SYNC_SECONDS if AUTO_SYNC else None,
         "liveChunks": len(db["live_chunks"]) if db else 0, "pendingDiffs": sum(1 for d in db["staged_diffs"] if d["status"] == "pending") if db else 0,

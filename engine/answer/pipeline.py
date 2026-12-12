@@ -19,7 +19,7 @@ from .gate import (
 from .keysentence import key_sentence, question_kind
 from .structured import ask, checked
 from ..config import ApiError, ROLE_RANK
-from ..llm import OLLAMA, engine_label
+from ..llm import OLLAMA, engine_label, require_models
 from ..search.dense import dense_scores, diversify, fuse
 from ..search.facts import values_in
 from ..search.lexical import coverage, doc_title, key_terms, lexical_index
@@ -75,6 +75,7 @@ def _check_question(question: str) -> str:
     q = (question or "").translate(INVISIBLE).strip()
     if not 3 <= len(q) <= 500:
         raise ApiError(400, "BAD_QUESTION", "Die Frage muss zwischen 3 und 500 Zeichen lang sein.")
+    require_models()
     return q
 
 

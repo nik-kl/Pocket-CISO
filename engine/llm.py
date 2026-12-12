@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 from .config import (
-    EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
+    ApiError, EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
     LLM_NUM_CTX, LLM_TIMEOUT, OLLAMA_BASE_URL,
 )
 
@@ -65,23 +65,23 @@ class OllamaClient:
                 return n
         return None
 
+    # The configured model as the server names it, or None (server down or model not installed) — never another installed
+    # model: a run that silently answers with a different model looks like a result of the configured one.
     def llm_model(self) -> str | None:
-        names = self.tags()
-        if not names:
-            return None
-        return self._match(names, LLM_MODEL) or next((n for n in names if not any(k in n.lower() for k in ("embed", "bge"))), None)
+        return self._match(self.tags() or [], LLM_MODEL)
 
     def judge_model(self) -> str | None:
-        names = self.tags()
-        if not names:
-            return None
-        return self._match(names, JUDGE_MODEL) or self.llm_model()
+        return self._match(self.tags() or [], JUDGE_MODEL)
 
     def embed_model(self) -> str | None:
-        names = self.tags(base=EMBED_BASE_URL)
-        if not names:
-            return None
-        return self._match(names, EMBED_MODEL) or next((n for n in names if "embed" in n.lower()), None)
+        return self._match(self.tags(base=EMBED_BASE_URL) or [], EMBED_MODEL)
+
+    def missing(self) -> list[str]:
+        """Configured models a reachable server does not have (a server that is down is the offline mode, not an error)."""
+        chat, emb = self.tags(), self.tags(base=EMBED_BASE_URL)
+        wanted = [("LLM_MODEL", LLM_MODEL, chat), ("JUDGE_MODEL", JUDGE_MODEL, chat), ("EMBED_MODEL", EMBED_MODEL, emb)]
+        return list(dict.fromkeys(f"{var}={model}" for var, model, names in wanted
+                                  if names is not None and not self._match(names, model) and (var != "JUDGE_MODEL" or model != LLM_MODEL)))
 
     def embed(self, texts: list[str]) -> np.ndarray | None:
         model = self.embed_model()
@@ -174,6 +174,14 @@ class OllamaClient:
 
 OLLAMA = OllamaClient()
 
+
+def require_models() -> None:
+    """Queries fail with a configuration error instead of answering without the configured model or with another one."""
+    missing = OLLAMA.missing()
+    if missing:
+        raise ApiError(503, "MODEL_NOT_INSTALLED", f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert "
+                                                   "(Modellnamen prüfen oder das Modell laden).")
+
 HASH_DIM = 1024
 
 
@@ -217,6 +225,9 @@ EMBEDDER = Embedder()
 
 
 def engine_label(engine_id: str | None = None) -> str:
+    missing = OLLAMA.missing()
+    if missing:
+        return f"Konfigurationsfehler: {', '.join(missing)} nicht installiert"
     llm = OLLAMA.llm_model()
     eid = engine_id or EMBEDDER.engine_id()
     emb = eid.split(":", 1)[1] if eid.startswith("ollama:") else "Hash-Ngram"

@@ -40,6 +40,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -822,12 +823,13 @@ def sh(cmd: str) -> str:
 def run_header(ms: list[dict[str, Any]]) -> str:
     """What a run depends on besides code and data: commit, hardware, the Ollama server's parallel slots, models with digest."""
     mem = sh("sysctl -n hw.memsize")
-    server = re.search(r"OLLAMA_NUM_PARALLEL=(\S+)", sh("ps eww -o command= -p \"$(pgrep -f 'ollama serve' | head -1)\""))
-    par = server.group(1) if server else os.environ.get("OLLAMA_NUM_PARALLEL")
+    base = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")  # the server this run talks to, found by its port
+    pid = sh(f"lsof -ti tcp:{urllib.parse.urlsplit(base).port or 11434} -sTCP:LISTEN | head -1")
+    server = re.search(r"OLLAMA_NUM_PARALLEL=(\S+)", sh(f"ps eww -o command= -p {pid}")) if pid.isdigit() else None
+    par = server.group(1) if server else None
     md = (f"## Run\n- commit {sh('git rev-parse --short HEAD') or '?'}{' (+ uncommitted changes)' if sh('git status --porcelain') else ''} · "
           f"hardware {sh('sysctl -n machdep.cpu.brand_string') or sh('uname -mps')}{f', {int(mem) // 2 ** 30} GB' if mem.isdigit() else ''} · "
-          f"OLLAMA_NUM_PARALLEL of the running server: {par or 'not set'} (launchctl: {sh('launchctl getenv OLLAMA_NUM_PARALLEL') or 'not set'})"
-          f"{'' if par == '1' else ' ⚠ must be 1 (determinism)'}\n")
+          f"LLM server {base}: OLLAMA_NUM_PARALLEL {par or 'not set'}{'' if par == '1' else ' ⚠ must be 1 (determinism)'}\n")
     for m in ms:
         e = m.get("env") or {}
         if e:
@@ -853,6 +855,25 @@ def compare(a: str, b: str, modes: list[str]) -> str:
                f"- false answers {sum(1 for i in ids if sa[i] == 'false_answer')} → {sum(1 for i in ids if sb[i] == 'false_answer')}"
                f" · new {show(new_false)} · fixed {show(fixed)}\n")
     return md
+
+
+def preflight() -> None:
+    """Mode ollama measures the configured models: stop before the first run when the server is unreachable or lacks one
+    (checked here, not in the engine, so it also holds for older engine commits that would answer with another model)."""
+    sys.path.insert(0, str(ROOT))
+    from engine import config as cfg
+    for var, model, base in (("LLM_MODEL", cfg.LLM_MODEL, cfg.OLLAMA_BASE_URL), ("JUDGE_MODEL", cfg.JUDGE_MODEL, cfg.OLLAMA_BASE_URL),
+                             ("EMBED_MODEL", cfg.EMBED_MODEL, getattr(cfg, "EMBED_BASE_URL", cfg.OLLAMA_BASE_URL))):
+        req = urllib.request.Request(base + ("/models" if cfg.LLM_API == "openai" else "/api/tags"),
+                                     headers={"Authorization": f"Bearer {cfg.LLM_API_KEY}"} if cfg.LLM_API_KEY else {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                data = json.loads(r.read())
+        except Exception:
+            raise SystemExit(f"eval: no LLM server at {base} — mode ollama needs it (a run without: --modes noollama); nothing was run")
+        names = [m.get("id") or m.get("name") or "" for m in data.get("data") or data.get("models") or []]
+        if not any(n == model or (":" not in model and n.split(":")[0] == model) for n in names):
+            raise SystemExit(f"eval: {var}={model} is not installed on {base} (installed: {', '.join(names) or 'none'}); nothing was run")
 
 
 # ───────────────────────── orchestration ─────────────────────────
@@ -930,6 +951,8 @@ def main() -> None:
         (SCRATCH / "results" / args.compare[1] / f"compare-{args.compare[0]}.md").write_text(md, encoding="utf-8")
         print(md)
         return
+    if "ollama" in args.modes.split(","):
+        preflight()
     holdout = args.holdout is not None
     found = sorted(p for p in DUMMY.iterdir() if p.is_dir() and (p.name == args.company or p.name.startswith(args.company + "_")))
     if len(found) != 1:
