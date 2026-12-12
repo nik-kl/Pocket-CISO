@@ -64,8 +64,8 @@ def fresh_db(chunks: list[dict]) -> None:
 
 
 def same_subject(ok: bool = True) -> mock._patch:
-    """Stand-in for the subject check call (structured.same_subject): every quote is about the asked subject, or none."""
-    return mock.patch("engine.answer.structured.same_subject", return_value=ok)
+    """Stand-in for the check call (structured.quote_answers): every quote answers its sub-question, or none does."""
+    return mock.patch("engine.answer.structured.quote_answers", return_value=ok)
 
 
 @contextmanager

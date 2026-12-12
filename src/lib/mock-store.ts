@@ -37,6 +37,7 @@ export interface LiveChunk {
   // Exact facts extracted by the Python engine at approval time (table cells, value sentences); absent for Node-side approvals.
   facts?: ChunkFact[];
   factsVersion?: number;
+  instr?: string[]; // sentences the Python engine's judge model classified as instructions to an AI system at import: never shown
 }
 
 export interface ChunkFact {
@@ -73,6 +74,7 @@ export interface DiffHunk {
   oldSection: string | null;
   oldContent: string | null;
   newContent: string;
+  instr?: string[]; // see LiveChunk.instr (set by the Python engine at staging)
 }
 
 export interface StagedDiff {

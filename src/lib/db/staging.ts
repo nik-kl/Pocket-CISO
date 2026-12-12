@@ -269,7 +269,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
         db.live_chunks = db.live_chunks.filter((c) => c.id !== h.oldChunkId);
         superseded += before - db.live_chunks.length;
       }
-      db.live_chunks.push({ id: uid("chk"), docName: diff.docName, section: h.section, minRole: h.minRole, content: h.newContent, updatedAt: ts, sha256: sha256(`${diff.docName}|${h.section}|${h.newContent}`), approvedBy: a.email });
+      db.live_chunks.push({ id: uid("chk"), docName: diff.docName, section: h.section, minRole: h.minRole, content: h.newContent, updatedAt: ts, sha256: sha256(`${diff.docName}|${h.section}|${h.newContent}`), approvedBy: a.email, ...(h.instr ? { instr: h.instr } : {}) });
     }
     if (removed.size) {
       const before = db.live_chunks.length;

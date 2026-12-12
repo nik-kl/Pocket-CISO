@@ -151,7 +151,9 @@ class AnswerGate(unittest.TestCase):
         with self._dense(rag.DENSE_GATE + 0.05), stub_llm("NEIN"):
             self.assertEqual(rag.run_query(token("L2"), q)["result"]["kind"], "search")  # not_found → never an answer
         with self._dense(rag.DENSE_GATE - 0.05), stub_llm("JA"):
-            self.assertEqual(rag.run_query(token("L2"), q)["result"]["kind"], "fallback")  # below the dense gate: model not asked
+            self.assertEqual(rag.run_query(token("L2"), q)["result"]["kind"], "answer")  # fused rank only: the model gets the pack
+        with self._dense(rag.DENSE_GATE - 0.05), stub_llm("NEIN"):
+            self.assertEqual(rag.run_query(token("L2"), q)["result"]["kind"], "fallback")  # below the dense gate the model decides; no hits
         with self._dense(rag.DENSE_GATE + 0.05), stub_llm("JA"):
             self.assertEqual(rag.run_query(token("L1"), q)["result"]["kind"], "fallback")  # RBAC: L1 sees no L2 chunk
 

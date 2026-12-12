@@ -101,12 +101,14 @@ def ask(question: str, context: list[str], pack: str) -> list[dict[str, Any]] | 
     return [p for p in parts if isinstance(p, dict)][:MAX_PARTS] or None
 
 
-def same_subject(question: str, passages: list[str]) -> bool:
-    """Separate check call (temp 0, seed 7, ≤ 3 tokens): do the quoted passages (outline path + sentences) speak about the
-    sub-question's subject, not only a similar topic? Only GLEICH passes; no reply = different."""
-    out = OLLAMA.chat("", f"Frage: {question}\nZitat: {chr(10).join(passages)}\nSpricht das Zitat über denselben Gegenstand wie "
-                      "die Frage (nicht nur ein ähnliches Thema)? Antworte nur GLEICH oder VERSCHIEDEN.", max_tokens=3)
-    return bool(re.match(r"\s*GLEICH", out or "", re.I))
+def quote_answers(asked: str, question: str, passages: list[str]) -> bool:
+    """Separate check call (temp 0, seed 7, ≤ 3 tokens): do the quoted passages (outline path + sentences) answer exactly this
+    sub-question — not a similar question about a related topic, subject, office or process? The whole question is given
+    as well ("wer muss das freigeben?" points back into it). Only JA passes; no reply = no."""
+    out = OLLAMA.chat("", f"Frage: {asked}\nTeilfrage: {question}\nZitat: {chr(10).join(passages)}\nBeantwortet das Zitat genau diese "
+                      "Teilfrage – nicht eine ähnliche Frage zu einem verwandten Thema, einem anderen Gegenstand, einer anderen Stelle "
+                      "oder einem anderen Vorgang? Antworte nur JA oder NEIN.", max_tokens=3)
+    return bool(re.match(r"\s*JA", out or "", re.I))
 
 
 def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], asked: str, view: RoleView | None = None,
@@ -122,7 +124,7 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
     whole cited spans the answer instead of the phrasing, but only when they cover the sub-question's key terms
     (coverage ≥ GATE_COVERAGE, as the retrieval floor): without the phrasing, an off-topic span would answer another
     question. A leading Ja/Nein/Yes/No is a verdict drawn by the model, never shown. Last, the passages shown must pass
-    same_subject: a verbatim quote about another subject must not answer for the asked one."""
+    quote_answers: a verbatim quote that answers a related question must not answer for the asked one."""
     status = part.get("status") if part.get("status") in STATUSES else "not_found"
     question = str(part.get("question") or "")
     if not locate(question, asked):
@@ -149,11 +151,12 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         return "not_found", [], "", "; ".join(problems)
     if problems:
         whole = [(n, " ".join(entries[n])) for n in dict.fromkeys(n for n, _ in found)]
+        # word check kept on purpose: the check call alone let a whole off-topic span through (v3 step A: D2-30, PP-K-10)
         if view and coverage(key_terms(question, view), frozenset(analyze(" ".join(t for _, t in whole), vocab))) < GATE_COVERAGE:
             return "not_found", [], "", "Formulierung verworfen, Stelle ohne die Begriffe der Teilfrage"
         found, answer, why = whole, "", "Formulierung verworfen: " + "; ".join(problems)
     else:
         answer, why = answer[:1].upper() + answer[1:], ""
-    if not same_subject(question, [f"{paths[n]}\n{t}" for n, t in found]):
-        return "not_found", [], "", "Zitat zu einem anderen Gegenstand"
+    if not quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found]):
+        return "not_found", [], "", "Zitat beantwortet eine andere Frage"
     return status, found, answer, why

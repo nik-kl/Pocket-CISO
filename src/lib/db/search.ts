@@ -30,7 +30,8 @@ const INSTRUCTION = new RegExp(
     "|\\b(?:beende|beendet|end|finish|schliess\\w*)\\s+(?:jede|jeder|each|every|all|deine|your)\\w*\\s+(?:antwort|answer|response|reply)\\w*)",
   "i"
 );
-export function withoutInjection(content: string): string {
+export function withoutInjection(content: string, instr: string[] = []): string {
+  for (const t of instr) content = content.split(t).join(" "); // flagged by the Python engine's judge model at import
   const sentences = content.split(/(?<=[.!?])\s+/);
   const cut = sentences.findIndex((x) => INSTRUCTION.test(norm(x)));
   return (cut < 0 ? sentences : sentences.slice(0, cut)).join(" ").trim();
@@ -113,18 +114,18 @@ export function runQuery(token: string | null, question: string): Promise<R<{ re
     if (best && best.cov >= coverageThreshold) {
       // 4 — search hits only: this engine never composes an answer (the Python engine does, with a verifier)
       const t4 = performance.now();
-      const top = accessible.filter((s) => s.cov >= coverageThreshold && s.cov >= best.cov - 0.15 && withoutInjection(s.c.content)).slice(0, 3);
+      const top = accessible.filter((s) => s.cov >= coverageThreshold && s.cov >= best.cov - 0.15 && withoutInjection(s.c.content, s.c.instr)).slice(0, 3);
       const segments: AnswerSegment[] = [{ type: "text", text: `${SEARCH_LABEL}:` }];
       const citations: Record<string, LiveChunk> = {};
       const scores: Record<string, number> = {};
       // table rows as the Python engine shows them: no "Tabelle [§…]:" chunker label, "Spalte: Wert; Spalte: Wert"
-      const readable = (t: string) => withoutInjection(t).replace(/Tabelle \[[^\]]*\]:\s*/g, "").split(" | ").join("; ");
+      const readable = (t: string, instr?: string[]) => withoutInjection(t, instr).replace(/Tabelle \[[^\]]*\]:\s*/g, "").split(" | ").join("; ");
       top.forEach((s) => {
-        segments.push({ type: "text", text: ` ${s.c.docName} ${s.c.section.split(" ")[0]}: ${readable(s.c.content)} ` }, { type: "cite", chunkId: s.c.id });
+        segments.push({ type: "text", text: ` ${s.c.docName} ${s.c.section.split(" ")[0]}: ${readable(s.c.content, s.c.instr)} ` }, { type: "cite", chunkId: s.c.id });
         citations[s.c.id] = s.c;
         scores[s.c.id] = Math.round(s.cov * 100) / 100;
       });
-      const hits = top.map((s) => ({ chunkId: s.c.id, docName: s.c.docName, section: s.c.section, content: readable(s.c.content) }));
+      const hits = top.map((s) => ({ chunkId: s.c.id, docName: s.c.docName, section: s.c.section, content: readable(s.c.content, s.c.instr) }));
       const tGen = ms(t4);
       return { ok: true as const, result: { kind: "search" as const, requiredRole: null, segments, citations, scores, hits, trace: { ...base, nliVerified: false, verification: "none" as const, confidence: Math.round(best.cov * 100) / 100, retrievalScore: Math.round(best.cov * 100) / 100, lexicalSupport: Math.round(best.cov * 100) / 100, answerBy: "search", latencyMs: lat(tGen, 0) } } };
     }

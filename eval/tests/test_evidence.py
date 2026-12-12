@@ -10,7 +10,7 @@ from helpers import fresh_db, rag, token
 from helpers import same_subject as subject_ok
 from engine.answer.evidence import entry_text, evidence_pack, pack_prompt
 from engine.answer.pipeline import retrieve, run_query
-from engine.answer.structured import locate, passage, same_subject
+from engine.answer.structured import locate, passage, quote_answers
 from engine.answer.verify import answer_problems
 from engine.search import lexical
 
@@ -139,16 +139,11 @@ class StructuredAnswer(unittest.TestCase):
         right = part("bis wann erfolgt die Rückgabe?", "Nach drei Tagen.", "Die Rückgabe erfolgt spätestens nach drei Tagen")
         self.assertEqual([p["checked"] for p in ask_v2([self.RESERVE, right], question=q)["result"]["trace"]["answerParts"]], ["answered", "answered"])
 
-    def test_shown_span_without_the_phrasing_must_cover_the_sub_question(self) -> None:
-        fresh_db(DOC + [("Fuhrpark.md", "§3 Freigaben", "L2", "Die Werkstatt erteilt fachliche Freigaben ihrer Geräte.")])
-        lexical._LEX_CACHE = None
-        rag.reset_query_caches()
-        q = "Wie werden Dienstwagen reserviert und wer muss Dienstwagen für Auslandsfahrten freigeben?"
-        off = part("wer muss Dienstwagen für Auslandsfahrten freigeben?", "Die Werkstatt muss das freigeben.", "Die Werkstatt erteilt fachliche Freigaben")
-        for n in (1, 2, 3):  # whichever span the Werkstatt sentence got, the distorted phrasing (added "muss") is dropped
-            off["quotes"][0]["span"] = f"S{n}"
-            parts = ask_v2([self.RESERVE, off], question=q)["result"]["trace"]["answerParts"]
-            self.assertNotEqual(parts[1]["checked"], "answered")  # the span alone answers another question
+    def test_shown_span_without_the_phrasing_must_pass_the_check_call(self) -> None:
+        flipped = [part("Dürfen sie privat ins Ausland?", "Private Auslandsfahrten sind erlaubt.", "Private Fahrten ins Ausland sind nicht erlaubt")]
+        res = ask_v2(flipped, same=False)  # the whole span would replace the distorted phrasing, but it answers another question
+        self.assertNotEqual(res["result"]["kind"], "answer")
+        self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat beantwortet eine andere Frage")
 
     def test_document_named_in_the_question_is_the_only_source(self) -> None:
         fresh_db(DOC + [("Reiseordnung.md", "§1 Dienstwagen", "L2", "Dienstwagen werden über das Sekretariat reserviert.")])
@@ -174,12 +169,12 @@ class StructuredAnswer(unittest.TestCase):
         swap = [part(q, "Über das Buchungsportal.", "Dienstwagen werden über das Buchungsportal reserviert")]
         res = ask_v2(swap, question=q, same=False)
         self.assertNotEqual(res["result"]["kind"], "answer")
-        self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat zu einem anderen Gegenstand")
-        en = "How are company cars booked?"  # language switch: the check sees the question and the German passage with its path
-        for reply, ok in (("GLEICH", True), ("VERSCHIEDEN", False), (None, False)):  # no reply = different
+        self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat beantwortet eine andere Frage")
+        en = "We need a car abroad. How are company cars booked?"  # language switch; the whole question is context of the part
+        for reply, ok in (("JA", True), ("NEIN", False), (None, False)):  # no reply = no
             with mock.patch.object(rag.OLLAMA, "chat", return_value=reply) as chat:
-                self.assertEqual(same_subject(en, ["Fuhrpark › Dienstwagen\nDienstwagen werden über das Buchungsportal reserviert."]), ok)
-        self.assertIn(f"Frage: {en}\nZitat: Fuhrpark › Dienstwagen\n", chat.call_args.args[1])
+                self.assertEqual(quote_answers(en, "How are company cars booked?", ["Fuhrpark › Dienstwagen\nDienstwagen werden über das Buchungsportal reserviert."]), ok)
+        self.assertIn(f"Frage: {en}\nTeilfrage: How are company cars booked?\nZitat: Fuhrpark › Dienstwagen\n", chat.call_args.args[1])
         self.assertEqual(chat.call_args.kwargs["max_tokens"], 3)
 
     def test_answer_problems(self) -> None:
