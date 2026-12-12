@@ -312,7 +312,8 @@ def wait_http(url: str, timeout: float = 90.0) -> None:
         try:
             urllib.request.urlopen(url, timeout=3).read()
             return
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as e:
+            e.close()
             return
         except Exception:
             time.sleep(0.5)
@@ -320,8 +321,8 @@ def wait_http(url: str, timeout: float = 90.0) -> None:
 
 
 def start(cmd: list[str], env: dict[str, str], cwd: Path, logfile: Path) -> subprocess.Popen:
-    fh = open(logfile, "w", encoding="utf-8")
-    return subprocess.Popen(cmd, env=env, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    with open(logfile, "w", encoding="utf-8") as fh:  # the child keeps its own copy of the handle
+        return subprocess.Popen(cmd, env=env, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def stop(proc: subprocess.Popen | None) -> None:
