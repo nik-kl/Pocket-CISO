@@ -23,7 +23,7 @@ from ..llm import OLLAMA, engine_label
 from ..search.dense import dense_scores, diversify, fuse
 from ..search.facts import values_in
 from ..search.lexical import coverage, doc_title, key_terms, lexical_index
-from ..search.normalize import GENERIC_WORDS, fold
+from ..search.normalize import GENERIC_WORDS, INVISIBLE, fold
 from ..store import actor_for, append_denial, cached_db, locked_db
 
 
@@ -72,7 +72,7 @@ def reset_retrieval_cache() -> None:
 
 
 def _check_question(question: str) -> str:
-    q = (question or "").strip()
+    q = (question or "").translate(INVISIBLE).strip()
     if not 3 <= len(q) <= 500:
         raise ApiError(400, "BAD_QUESTION", "Die Frage muss zwischen 3 und 500 Zeichen lang sein.")
     return q

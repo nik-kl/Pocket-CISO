@@ -125,7 +125,7 @@ function sectionParagraphs(lines: string[], label: string): string[] {
 }
 
 export function chunkDocument(raw: string): { title: string | null; chunks: DocChunk[] } {
-  const text = raw.replace(/\r\n?/g, "\n").replace(/\0/g, "");
+  const text = raw.replace(/\r\n?/g, "\n").replace(/\0/g, "").replace(/\p{Cf}/gu, ""); // invisible format characters, as the Python engine
   let title: string | null = null;
   const sections: { number: string; title: string; lines: string[] }[] = [];
   let cur: (typeof sections)[number] | null = null;

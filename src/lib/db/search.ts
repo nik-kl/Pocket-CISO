@@ -9,7 +9,7 @@ import { R, fail } from "./types";
 /* ───────────────────────── Pipeline B: stateless retrieval ───────────────────────── */
 
 export const norm = (s: string) =>
-  s.toLowerCase().replace(/ä/g, "a").replace(/ö/g, "o").replace(/ü/g, "u").replace(/ß/g, "ss");
+  s.replace(/\p{Cf}/gu, "").toLowerCase().replace(/ä/g, "a").replace(/ö/g, "o").replace(/ü/g, "u").replace(/ß/g, "ss");
 export const tokenize = (s: string) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 export const STOP = new Set(

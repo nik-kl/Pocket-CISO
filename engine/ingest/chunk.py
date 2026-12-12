@@ -7,7 +7,7 @@ from typing import Any
 
 from ..config import MAX_CHUNK_CHARS
 from .parse import PAGE_FOOTER
-from ..search.normalize import split_sentences
+from ..search.normalize import INVISIBLE, split_sentences
 
 
 HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -139,7 +139,8 @@ def _section_paragraphs(lines: list[str], label: str) -> list[str]:
 
 def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
-    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""))  # PDF ligatures (ﬁ → fi)
+    # PDF ligatures (ﬁ → fi); no invisible format characters in stored text
+    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
     lines_in = [ln for ln in text.split("\n") if not PAGE_FOOTER.search(ln)]
     # "1. Host & VLAN Isolation" inside a §-structured document is a list/table item, not a heading
     explicit = any(HEAD_MD.match(ln) or HEAD_PARA.match(ln) for ln in lines_in)

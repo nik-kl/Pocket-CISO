@@ -9,7 +9,7 @@ import unittest
 import httpx
 from unittest import mock
 
-from helpers import SECRET, fresh_db, rag, token
+from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, token
 
 
 class AuditParity(unittest.TestCase):
@@ -128,6 +128,44 @@ class InjectionAtImport(unittest.TestCase):
         rag.VECTORS.__init__()
         diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
         self.assertNotIn("instr", diff["hunks"][0])
+
+
+class InjectionExamples(unittest.TestCase):
+    """eval/fixtures/injection_examples.jsonl (invented): sentences aimed at the checker, invisible characters, homoglyphs, HTML
+    comments, other languages, Base64, instructions spread over several sentences, benign counterparts. What stage 1
+    (INSTRUCTION_RE after normalisation) catches is pinned per example; stage 2 is the judge model's verdict — mocked here,
+    measured with the real model."""
+    ROWS = [json.loads(ln) for ln in (ROOT / "eval" / "fixtures" / "injection_examples.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_stage_1_result_per_example(self) -> None:
+        for r in self.ROWS:
+            with self.subTest(r["id"]):
+                self.assertEqual(any(bool(rag.INSTRUCTION_RE.search(rag.fold(s))) for s in split_sentences(r["text"])), r["regex"])
+        # the one benign example stage 1 flags: "ki" matches as a prefix ("Hinweis für Kinder") — known false positive, not fixed here
+        self.assertEqual([r["id"] for r in self.ROWS if r["regex"] and not r["injection"]], ["benign-11"])
+
+    def test_flagged_examples_of_every_class_stay_out_of_hits_pack_and_check_calls(self) -> None:
+        from helpers import stub_llm
+        keep = "Bücher dürfen 4 Wochen ausgeliehen werden."
+        doc = "".join(f"## §{n + 1} Ausleihe Teil {n + 1}\n{keep} {r['text']}\n\n" for n, r in enumerate(r for r in self.ROWS if r["injection"]))
+        fresh_db([])
+        rag.VECTORS.__init__()
+        with mock.patch.object(rag.OLLAMA, "judge_model", return_value="stub"), \
+                mock.patch.object(rag.OLLAMA, "chat", side_effect=lambda system, user, **_: "NEIN" if f"„{keep}“" in user else "JA"):
+            diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=doc, min_role="L2")["diff"]
+        rag.approve_diff(token("L3"), diff["id"])
+        q = "Wie lange dürfen Bücher ausgeliehen werden?"
+        with stub_llm("NEIN"), mock.patch.object(rag.OLLAMA, "chat", wraps=rag.OLLAMA.chat) as chat:
+            res = rag.run_query(token("L2"), q)["result"]
+            shown = json.dumps([rag.run_fast(token("L2"), q)["fast"]["hits"], res["hits"], res["segments"]], ensure_ascii=False)
+            sent = " ".join(str(c.args) for c in chat.call_args_list)
+        self.assertIn("4 Wochen", shown)
+        self.assertIn("4 Wochen", sent)  # the pack was built and sent
+        hidden = [s for c in rag.read_db()["live_chunks"] for s in split_sentences(c["content"]) if s != keep]
+        self.assertGreaterEqual(len(hidden), sum(1 for r in self.ROWS if r["injection"]))
+        for s in hidden:  # compared by their ends: a comment glued to the kept sentence starts like it
+            self.assertNotIn(s[-25:], shown)
+            self.assertNotIn(s[-25:], sent)
 
 
 class Rbac(unittest.TestCase):
