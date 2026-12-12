@@ -164,5 +164,27 @@ class Report(unittest.TestCase):
         self.assertIn("false answers 1 → 0 · new 0 · fixed 1 (Q2)", md)
 
 
+class LintQuestions(unittest.TestCase):
+    def test_shared_three_word_sequences_are_reported_without_the_question(self) -> None:
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+
+        import lint_questions
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "q.jsonl").write_text('{"question": "Wie lange gilt der blaue Parkausweis für Gäste?"}\n', encoding="utf-8")
+            (Path(tmp) / "code").mkdir()
+            (Path(tmp) / "code" / "rule.py").write_text('RULE = "der blaue Parkausweis"  # fitted to a question\n', encoding="utf-8")
+            (Path(tmp) / "clean").mkdir()
+            (Path(tmp) / "clean" / "rule.py").write_text('RULE = "Ausweise gelten befristet"\n', encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                codes = [lint_questions.main([str(Path(tmp) / "q.jsonl"), "--in", str(Path(tmp) / d)]) for d in ("code", "clean")]
+        self.assertEqual(codes, [1, 0])
+        self.assertIn("'der blaue parkausweis': 1 question(s) · rule.py", out.getvalue())
+        self.assertNotIn("Wie lange", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

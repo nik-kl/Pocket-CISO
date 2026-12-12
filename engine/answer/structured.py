@@ -104,7 +104,7 @@ def ask(question: str, context: list[str], pack: str) -> list[dict[str, Any]] | 
 def quote_answers(asked: str, question: str, passages: list[str]) -> bool:
     """Separate check call (temp 0, seed 7, ≤ 3 tokens): do the quoted passages (outline path + sentences) answer exactly this
     sub-question — not a similar question about a related topic, subject, office or process? The whole question is given
-    as well ("wer muss das freigeben?" points back into it). Only JA passes; no reply = no."""
+    as well (a sub-question such as "and who signs it off?" points back into it). Only JA passes; no reply = no."""
     out = OLLAMA.chat("", f"Frage: {asked}\nTeilfrage: {question}\nZitat: {chr(10).join(passages)}\nBeantwortet das Zitat genau diese "
                       "Teilfrage – nicht eine ähnliche Frage zu einem verwandten Thema, einem anderen Gegenstand, einer anderen Stelle "
                       "oder einem anderen Vorgang? Antworte nur JA oder NEIN.", max_tokens=3)
