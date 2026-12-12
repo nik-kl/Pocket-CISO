@@ -79,5 +79,90 @@ class CoreFact(unittest.TestCase):
         self.assertEqual(self.score("Den Verlust meldet man in der Kantine."), "false_answer")  # core not stated
 
 
+class Report(unittest.TestCase):
+    """Report statistics: interval next to a rate, paired comparison, rule D old/new, timeouts as their own category, chat-call record."""
+    Q = {"id": "T-4", "role": "L2", "question": "Wer vergibt Parkausweise?", "expect": "abstain", "facts": [], "must_not": [], "source": "", "category": "t"}
+
+    def test_interval_wilson_and_rule_of_three(self) -> None:
+        self.assertEqual(ev.ci(0, 30), " [95 %: ≤ 3/30 = 10.0 %]")
+        self.assertEqual(ev.ci(13, 30), " [95 %: 27.4–60.8 %]")  # Wilson score interval for 13/30
+        self.assertEqual(ev.ci(0, 0), "")
+
+    def test_mcnemar_exact(self) -> None:
+        self.assertEqual(ev.mcnemar(0, 0), 1.0)
+        self.assertEqual(ev.mcnemar(5, 0), 0.0625)  # 2 · 0.5^5
+        self.assertAlmostEqual(ev.mcnemar(6, 2), 0.2891, places=4)
+
+    def test_rule_d_reports_the_outcome_without_core(self) -> None:
+        res = {"result": {"kind": "answer", "segments": [{"type": "text", "text": "Das meldet man an der Pforte."}, {"type": "cite", "chunkId": "c1"}],
+                          "citations": {"c1": {"docName": "Ausweisordnung.md", "content": "Das meldet man an der Pforte."}}, "spans": {}, "trace": {}, "hits": []}}
+        s = ev.score_one({**CoreFact.Q}, res, [], {}, [])
+        self.assertEqual((s["outcome_no_core"], s["outcome"]), ("false_answer", "incomplete"))
+
+    def metrics(self, calls: list[dict]) -> dict:
+        row = {"pass": 0, "id": "T-4", "ms": 15000.0, "response": response("search", "Fundstellen:"), "llm": calls}
+        return ev.metrics("ollama", [self.Q], {"rows": [row], "meta": {"env": {"num_ctx": 4096}}}, 1)
+
+    def test_timeout_is_not_a_correct_abstention(self) -> None:
+        call = {"structured": True, "timeout": True, "invalid": False, "http": None, "prompt_tokens": None, "ms": 14000.0}
+        m = self.metrics([call])
+        self.assertEqual((m["timeout"], m["correct_abstain"], m["timeout_calls"]), (1, 0, [1, 0]))
+        self.assertEqual(self.metrics([{**call, "timeout": False, "http": 200, "prompt_tokens": 3800}])["correct_abstain"], 1)
+
+    def test_prompt_tokens_warn_near_num_ctx(self) -> None:
+        m = self.metrics([{"structured": True, "timeout": False, "invalid": True, "http": 200, "prompt_tokens": 3800, "ms": 900.0},
+                          {"structured": False, "timeout": False, "invalid": False, "http": 200, "prompt_tokens": 200, "ms": 100.0}])
+        self.assertEqual((m["prompt_tokens"], m["invalid_json"], m["structured_calls"], m["llm_calls_max"]), ([3800, 3800, 3800], 1, 1, 2))
+        self.assertIn("⚠ ≥ 90 % of num_ctx 4096", ev.summary_table([m]))
+        self.assertEqual(m["step_ms"]["structured call"], [900, 900])
+
+    def test_chat_calls_are_recorded_at_the_http_layer(self) -> None:
+        import httpx
+
+        class Reply:
+            status_code = 200
+
+            def __init__(self, content: str) -> None:
+                self.content = content
+
+            def json(self) -> dict:
+                return {"message": {"content": self.content}, "prompt_eval_count": 1234}
+
+        def fake(url: str, **kw: object) -> Reply:
+            if kw["json"]["options"]["num_predict"] == 5:
+                raise httpx.ReadTimeout("slow")
+            return Reply('{"parts": []}' if kw["json"]["options"]["num_predict"] > 3 else "JA")
+
+        real, httpx.post = httpx.post, fake
+        try:
+            calls = ev.record_llm_calls()
+            ask = lambda n: httpx.post("http://x/api/chat", json={"options": {"num_predict": n}})  # noqa: E731
+            ask(900), ask(3)
+            self.assertRaises(httpx.ReadTimeout, ask, 5)
+            httpx.post("http://x/api/embed", json={})  # not a chat call: passed through unrecorded (fake raises KeyError otherwise)
+        except KeyError:
+            pass
+        finally:
+            httpx.post = real
+        self.assertEqual([(c["structured"], c["timeout"], c["invalid"], c["prompt_tokens"]) for c in calls],
+                         [(True, False, False, 1234), (False, False, False, 1234), (True, True, False, None)])
+
+    def test_paired_comparison(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            real, ev.SCRATCH = ev.SCRATCH, Path(tmp)
+            try:
+                for label, outcomes in (("a", ["correct", "false_abstention", "false_answer"]), ("b", ["false_abstention", "correct", "correct"])):
+                    (Path(tmp) / "results" / label).mkdir(parents=True)
+                    (Path(tmp) / "results" / label / "ollama.json").write_text(json.dumps({"scored": [{"id": f"Q{n}", "outcome": o} for n, o in enumerate(outcomes)]}))
+                md = ev.compare("a", "b", ["ollama", "node"])
+            finally:
+                ev.SCRATCH = real
+        self.assertIn("correct 1 → 2 · won 2 (Q1, Q2) · lost 1 (Q0) · McNemar p = 1.000", md)
+        self.assertIn("false answers 1 → 0 · new 0 · fixed 1 (Q2)", md)
+
+
 if __name__ == "__main__":
     unittest.main()

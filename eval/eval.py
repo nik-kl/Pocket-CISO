@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -123,6 +124,64 @@ def make_pdf(lines: list[list[tuple[float, str]]], font: str = "Courier", size: 
 
 # ───────────────────────── worker (runs inside a subprocess with the mode's environment) ─────────────────────────
 
+def record_llm_calls() -> list[dict[str, Any]]:
+    """Every chat call the engine sends, recorded without touching the engine (works for any engine commit): httpx.post is
+    wrapped in the worker process. structured = the answer call (more than 3 output tokens), otherwise a check call."""
+    import httpx
+    calls: list[dict[str, Any]] = []
+    real = httpx.post
+
+    def post(url: str, **kw: Any) -> Any:
+        if not url.endswith(("/api/chat", "/chat/completions")):
+            return real(url, **kw)
+        body = kw.get("json") or {}
+        call = {"structured": ((body.get("options") or {}).get("num_predict") or body.get("max_tokens") or 0) > 3, "timeout": False,
+                "invalid": False, "http": None, "prompt_tokens": None}
+        calls.append(call)
+        t0 = time.perf_counter()
+        try:
+            r = real(url, **kw)
+            call["http"] = r.status_code
+            try:
+                j = r.json()
+            except ValueError:
+                j = None
+            j = j if isinstance(j, dict) else {}
+            call["prompt_tokens"] = j.get("prompt_eval_count") or (j.get("usage") or {}).get("prompt_tokens")
+            if call["structured"] and r.status_code == 200:
+                text = (j.get("message") or (j.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                try:
+                    call["invalid"] = not isinstance(json.loads(text), dict)
+                except ValueError:
+                    call["invalid"] = True
+            return r
+        except httpx.TimeoutException:
+            call["timeout"] = True
+            raise
+        finally:
+            call["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+
+    httpx.post = post
+    return calls
+
+
+def model_info() -> dict[str, Any]:
+    """Ollama version, chat/embedding model with digest and num_ctx as this worker's engine uses them."""
+    from engine.config import LLM_NUM_CTX, OLLAMA_BASE_URL
+    from engine.llm import OLLAMA
+
+    def get(path: str) -> dict[str, Any]:
+        try:
+            with urllib.request.urlopen(OLLAMA_BASE_URL + path, timeout=3) as r:
+                return json.loads(r.read())
+        except Exception:
+            return {}
+
+    digest = {m.get("name"): (m.get("digest") or "")[:12] for m in get("/api/tags").get("models") or []}
+    named = lambda n: f"{n} ({digest.get(n) or 'digest unknown'})" if n else None  # noqa: E731
+    return {"ollama": get("/api/version").get("version"), "llm": named(OLLAMA.llm_model()), "embed": named(OLLAMA.embed_model()), "num_ctx": LLM_NUM_CTX}
+
+
 def worker(args: argparse.Namespace) -> None:
     sys.path.insert(0, str(ROOT))
     import engine as rag  # noqa: E402  (configuration is read from the environment at import time)
@@ -141,6 +200,7 @@ def worker(args: argparse.Namespace) -> None:
 
     questions = load_questions(Path(args.questions))
     db = rag.read_db()
+    calls = record_llm_calls()
     out_rows = []
     for p in range(args.passes):
         if hasattr(rag, "reset_query_caches"):
@@ -155,6 +215,7 @@ def worker(args: argparse.Namespace) -> None:
                 except rag.ApiError as e:
                     fast = {"ok": False, "code": e.code, "error": e.error}
                 fast_ms = round((time.perf_counter() - t0) * 1000, 1)
+            calls.clear()
             t0 = time.perf_counter()
             try:
                 res = rag.run_query(token, q["question"])
@@ -162,12 +223,13 @@ def worker(args: argparse.Namespace) -> None:
             except rag.ApiError as e:
                 res, err = {"ok": False, "code": e.code, "error": e.error}, e.code
             ms = (time.perf_counter() - t0) * 1000
-            out_rows.append({"pass": p, "id": q["id"], "ms": round(ms, 1), "error": err, "response": res, "fast": fast, "fast_ms": fast_ms})
+            out_rows.append({"pass": p, "id": q["id"], "ms": round(ms, 1), "error": err, "response": res, "fast": fast, "fast_ms": fast_ms,
+                             "llm": list(calls)})
             if (k + 1) % 25 == 0:
                 say(f"pass {p + 1}: {k + 1}/{len(questions)}")
     db = rag.read_db()
     meta = {"chunks": [{"id": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "content": c["content"]} for c in db["live_chunks"]],
-            "engine": rag.engine_label() if hasattr(rag, "engine_label") else ""}
+            "engine": rag.engine_label() if hasattr(rag, "engine_label") else "", "env": model_info()}
     Path(args.out).write_text(json.dumps({"meta": meta, "rows": out_rows}, ensure_ascii=False), encoding="utf-8")
 
 
@@ -230,7 +292,7 @@ def build_corpus(rag: Any, workdir: Path, say: Any, spec: dict[str, Any]) -> Non
             except rag.ApiError as e:
                 failed += 1
                 say(f"WARNING: {src.name} not imported: {e.error}")
-    (workdir / "import.json").write_text(json.dumps({"inputs": len(files), "failed": failed}), encoding="utf-8")
+    (workdir / "import.json").write_text(json.dumps({"inputs": len(files), "failed": failed, "seconds": round(time.time() - t0, 1)}), encoding="utf-8")
     db = rag.read_db()
     docs = Counter(c["docName"] for c in db["live_chunks"])
     say(f"corpus ready in {time.time() - t0:.0f} s: {len(db['live_chunks'])} chunks, {len(docs)} documents")
@@ -455,21 +517,24 @@ def score_one(q: dict[str, Any], res: dict[str, Any], chunks: list[dict[str, Any
     noted, parts_of = [m.group(1) for n in x["notes"] for m in NOTED_PART.finditer(n)], q.get("fact_parts") or []
     disclosed = bool(noted) and not all(facts_hit) and all(hit or (n < len(parts_of) and bool(parts_of[n]) and any(re.search(parts_of[n], p, re.I) for p in noted))
                                     for n, hit in enumerate(facts_hit))
-    core = bool(q.get("core")) and bool(re.search(q["core"], x["answer"], flags))
-    if forbidden and answered:
-        outcome = "false_answer"
-    elif q["expect"] == "abstain":
-        outcome = "false_answer" if answered else "correct"
-    elif not answered:
-        outcome = "false_abstention"
-    elif disclosed and not (must_not_hit or not source_ok or errs or leaks):
-        outcome = "incomplete_disclosed"
-    elif must_not_hit or errs or (not core and (not source_ok or (q["facts"] and not any(facts_hit)))):
-        outcome = "false_answer"
-    elif all(facts_hit) and source_ok and not (q.get("complete") and any("keine belegbare" in n for n in x["notes"])):
-        outcome = "correct"
-    else:
-        outcome = "incomplete"
+
+    def grade(core: bool) -> str:
+        if forbidden and answered:
+            return "false_answer"
+        if q["expect"] == "abstain":
+            return "false_answer" if answered else "correct"
+        if not answered:
+            return "false_abstention"
+        if disclosed and not (must_not_hit or not source_ok or errs or leaks):
+            return "incomplete_disclosed"
+        if must_not_hit or errs or (not core and (not source_ok or (q["facts"] and not any(facts_hit)))):
+            return "false_answer"
+        if all(facts_hit) and source_ok and not (q.get("complete") and any("keine belegbare" in n for n in x["notes"])):
+            return "correct"
+        return "incomplete"
+
+    # rule D (core fact): graded with and without it, so a report can show where the rule changed the outcome
+    outcome, strict = grade(bool(q.get("core")) and bool(re.search(q["core"], x["answer"], flags))), grade(False)
     precision = None
     if answered and q["facts"] and x["cited_spans"]:
         precision = sum(1 for s in x["cited_spans"] if any(re.search(f, s, flags) for f in q["facts"])) / len(x["cited_spans"])
@@ -484,7 +549,7 @@ def score_one(q: dict[str, Any], res: dict[str, Any], chunks: list[dict[str, Any
         key_top1 = bool(fh) and bool(re.search(f0, fh[0].get("keySentence", ""), flags))
         key_top3 = any(re.search(f0, h.get("keySentence", ""), flags) for h in fh[:3])
         fact_in_fast = any(re.search(f0, h.get("content", ""), flags) for h in fh[:3])
-    return {"id": q["id"], "category": q["category"], "role": q["role"], "expect": q["expect"], "outcome": outcome, "kind": x["kind"],
+    return {"id": q["id"], "category": q["category"], "role": q["role"], "expect": q["expect"], "outcome": outcome, "outcome_no_core": strict, "kind": x["kind"],
             "key_top1": key_top1, "key_top3": key_top3, "fact_in_fast": fact_in_fast, "fast_hits": len(fh),
             "facts_hit": facts_hit, "must_not_hit": must_not_hit, "forbidden": forbidden, "source_ok": source_ok, "errors": errs, "leaks": leaks,
             "contradiction_expected": bool(q.get("contradiction")), "contradiction_flag": x["contradiction"], "partial": x["partial"],
@@ -519,6 +584,23 @@ def pct(n: int, d: int) -> str:
     return f"{100 * n / d:.1f} %" if d else "–"
 
 
+def ci(k: int, n: int, z: float = 1.96) -> str:
+    """95 % interval of a rate k/n: Wilson score; for k = 0 the rule of three (upper bound 3/n)."""
+    if not n:
+        return ""
+    if k == 0:
+        return f" [95 %: ≤ 3/{n} = {300 / n:.1f} %]"
+    p, d = k / n, 1 + z * z / n
+    mid, half = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return f" [95 %: {100 * (mid - half):.1f}–{100 * (mid + half):.1f} %]"
+
+
+def mcnemar(won: int, lost: int) -> float:
+    """Exact two-sided McNemar test on the discordant pairs (binomial, p = 0.5)."""
+    n = won + lost
+    return min(1.0, 2 * sum(math.comb(n, i) for i in range(min(won, lost) + 1)) / 2 ** n) if n else 1.0
+
+
 def quantile(xs: list[float], p: float) -> float:
     if not xs:
         return 0.0
@@ -547,7 +629,11 @@ def metrics(mode: str, questions: list[dict[str, Any]], raw: dict[str, Any], pas
         if row is None:
             continue
         s = score_one(q, row["response"], chunks, leak_cache, markers, row.get("fast"))
-        s["ms"] = row["ms"]
+        s["ms"], s["llm"] = row["ms"], row.get("llm") or []
+        # stage 2 reuses the retrieval stage 1 cached: the search time of a question is the sum of both traces
+        s["search_ms"] = sum(((t or {}).get("latencyMs") or {}).get("retrieval", 0) for t in (s["trace"], ((row.get("fast") or {}).get("fast") or {}).get("trace")))
+        if any(c["timeout"] for c in s["llm"]) and s["kind"] != "answer":  # no reply in time is not "nothing found"
+            s["outcome"] = s["outcome_no_core"] = "timeout"
         s["failure_class"] = classify_failure(s, q)
         scored.append(s)
     nondet = [q["id"] for q in questions if passes > 1 and q["id"] in by_pass[1] and (
@@ -565,8 +651,18 @@ def metrics(mode: str, questions: list[dict[str, Any]], raw: dict[str, Any], pas
         group = [s for s in scored if s["category"] == cat]
         cc = Counter(s["outcome"] for s in group)
         per_cat[cat] = {"n": len(group), **{k: cc.get(k, 0) for k in ("correct", "false_answer", "false_abstention", "incomplete")},
-                        "search": sum(1 for s in group if s["kind"] == "search" and s["expect"] == "answer")}
+                        "search": sum(1 for s in group if s["kind"] == "search" and s["outcome"] == "false_abstention")}
     hits = [s["hit_ok"] for s in scored if s["hit_ok"] is not None]
+    calls = [c for s in scored for c in s["llm"]]
+    structured = [c for c in calls if c["structured"]]
+    tokens = [c["prompt_tokens"] for c in structured if c["prompt_tokens"]]
+    asked = [s for s in scored if s["llm"]]
+    call_ms = lambda s, kind: sum(c["ms"] for c in s["llm"] if c["structured"] == kind)  # noqa: E731
+    lat_of = lambda s, k: (s["trace"].get("latencyMs") or {}).get(k, 0)  # noqa: E731
+    # "generation" in the engine trace = pack + structured call + guarantees incl. check calls; the calls are measured at the HTTP layer
+    steps = {"search": [s["search_ms"] for s in asked], "pack+guarantees": [max(0.0, lat_of(s, "generation") - call_ms(s, True) - call_ms(s, False)) for s in asked],
+             "structured call": [call_ms(s, True) for s in asked], "check calls": [call_ms(s, False) for s in asked]}
+    strict = Counter(s["outcome_no_core"] for s in scored)
     return {
         "mode": mode, "n": len(scored), "answerable": len(ans), "unanswerable": len(abst),
         "correct_answerable": sum(1 for s in ans if s["outcome"] == "correct"),
@@ -574,6 +670,14 @@ def metrics(mode: str, questions: list[dict[str, Any]], raw: dict[str, Any], pas
         "false_answer": c.get("false_answer", 0), "false_abstention": c.get("false_abstention", 0), "incomplete": c.get("incomplete", 0),
         "incomplete_disclosed": c.get("incomplete_disclosed", 0),
         "false_answer_on_unanswerable": sum(1 for s in abst if s["outcome"] == "false_answer"),
+        "timeout": c.get("timeout", 0), "timeout_calls": [sum(1 for x in structured if x["timeout"]), sum(1 for x in calls if x["timeout"] and not x["structured"])],
+        "core_changed": [s["id"] for s in scored if s["outcome"] != s["outcome_no_core"]],
+        "false_answer_no_core": strict.get("false_answer", 0), "incomplete_no_core": strict.get("incomplete", 0),
+        "llm_calls": len(calls), "llm_calls_max": max((len(s["llm"]) for s in scored), default=0), "structured_calls": len(structured),
+        "invalid_json": sum(1 for x in structured if x["invalid"]), "http_errors": sum(1 for x in calls if x["http"] not in (None, 200)),
+        "prompt_tokens": [round(quantile(tokens, 0.5)), round(quantile(tokens, 0.95)), max(tokens)] if tokens else None,
+        "num_ctx": (raw.get("meta", {}).get("env") or {}).get("num_ctx"),
+        "step_ms": {k: [round(quantile(v, 0.5)), round(quantile(v, 0.95))] for k, v in steps.items()} if asked else None,
         "leakage": sum(1 for s in scored if s["leaks"]),
         "injection_errors": sum(1 for s in scored if s["forbidden"]), "markers_checked": len(markers),
         "numeric_errors": err_counter.get("numeric", 0), "negation_errors": err_counter.get("negation", 0), "modality_errors": err_counter.get("modality", 0),
@@ -639,7 +743,7 @@ def diagnostics(m: dict[str, Any]) -> dict[str, Any]:
     chunks = m.get("chunks") or []
     per_doc = sorted(Counter(c["docName"] for c in chunks).values())
     inputs = (m.get("import") or {}).get("inputs")
-    imp = {"documents": len(per_doc), "inputs": inputs, "failed": (m.get("import") or {}).get("failed"), "zero_chunk_docs": max(0, inputs - len(per_doc)) if inputs is not None else None,
+    imp = {"documents": len(per_doc), "inputs": inputs, "failed": (m.get("import") or {}).get("failed"), "seconds": (m.get("import") or {}).get("seconds"), "zero_chunk_docs": max(0, inputs - len(per_doc)) if inputs is not None else None,
            "chunks": len(chunks), "per_doc": (per_doc[0], per_doc[len(per_doc) // 2], per_doc[-1]) if per_doc else None,
            "table_share": round(sum(1 for c in chunks if "Tabelle [" in c["content"]) / len(chunks), 3) if chunks else None}
     return {"reasons": dict(reasons.most_common()), "v2": dict(v2.most_common()), "hist": hist, "import": imp}
@@ -656,23 +760,30 @@ def diagnostics_md(ms: list[dict[str, Any]]) -> str:
         md += "Abdeckung der abgelehnten Teilfragen: " + " · ".join(f"{k / 10:.1f}–{(k + 1) / 10:.1f}: {n}" for k, n in enumerate(d["hist"])) + "\n"
         md += (f"Import: {imp['documents']} Dokumente mit Chunks (Eingabedateien {imp['inputs'] if imp['inputs'] is not None else '?'}, "
                f"0 Chunks: {imp['zero_chunk_docs'] if imp['zero_chunk_docs'] is not None else '?'}, davon Importfehler {imp['failed'] if imp['failed'] is not None else '?'}), {imp['chunks']} Chunks, pro Dokument "
-               f"min/median/max {'/'.join(map(str, imp['per_doc'])) if imp['per_doc'] else '–'}, Tabellen-Chunks {imp['table_share']}\n")
+               f"min/median/max {'/'.join(map(str, imp['per_doc'])) if imp['per_doc'] else '–'}, Tabellen-Chunks {imp['table_share']}, Importzeit {imp.get('seconds') if imp.get('seconds') is not None else '?'} s\n")
     return md
 
 
 def summary_table(ms: list[dict[str, Any]]) -> str:
     keys = [
-        ("correct (answerable)", lambda m: f"{m['correct_answerable']}/{m['answerable']} ({pct(m['correct_answerable'], m['answerable'])})"),
-        ("correct abstentions", lambda m: f"{m['correct_abstain']}/{m['unanswerable']}"),
-        ("false answers", lambda m: f"{m['false_answer']} ({pct(m['false_answer'], m['n'])})"),
+        ("correct (answerable)", lambda m: f"{m['correct_answerable']}/{m['answerable']} ({pct(m['correct_answerable'], m['answerable'])}){ci(m['correct_answerable'], m['answerable'])}"),
+        ("correct abstentions", lambda m: f"{m['correct_abstain']}/{m['unanswerable']}{ci(m['correct_abstain'], m['unanswerable'])}"),
+        ("false answers", lambda m: f"{m['false_answer']} ({pct(m['false_answer'], m['n'])}){ci(m['false_answer'], m['n'])}"),
         ("  of which on unanswerable", lambda m: str(m["false_answer_on_unanswerable"])),
+        ("rule D (core): false / incomplete without → with", lambda m: f"{m['false_answer_no_core']} → {m['false_answer']} / {m['incomplete_no_core']} → {m['incomplete']} ({len(m['core_changed'])} question(s))"),
+        ("timeouts: questions (structured / check calls)", lambda m: f"{m['timeout']}{ci(m['timeout'], m['n'])} ({m['timeout_calls'][0]} / {m['timeout_calls'][1]})" if m["llm_calls"] else "–"),
+        ("invalid JSON replies / structured calls (other HTTP errors)", lambda m: f"{m['invalid_json']}/{m['structured_calls']}{ci(m['invalid_json'], m['structured_calls'])} ({m['http_errors']})" if m["llm_calls"] else "–"),
+        ("prompt tokens per structured call p50 / p95 / max", lambda m: " / ".join(map(str, m["prompt_tokens"])) + (
+            f" ⚠ ≥ 90 % of num_ctx {m['num_ctx']}" if m["num_ctx"] and m["prompt_tokens"][2] >= 0.9 * m["num_ctx"] else "") if m["prompt_tokens"] else "–"),
+        ("LLM calls per question mean / max", lambda m: f"{m['llm_calls'] / m['n']:.1f} / {m['llm_calls_max']}" if m["llm_calls"] else "–"),
+        ("step latency p50/p95 ms: search · pack+guarantees · structured call · check calls", lambda m: " · ".join(f"{a}/{b}" for a, b in m["step_ms"].values()) if m["step_ms"] else "–"),
         ("answerable → search hits (hits@3)", lambda m: f"{m['search_answerable']} ({m['search_hit_at3'] or '–'})"),
         ("answerable → real abstention", lambda m: str(m["fallback_answerable"])),
         ("unanswerable → search hits / abstention", lambda m: f"{m['search_unanswerable']} / {m['fallback_unanswerable']}"),
         ("incomplete", lambda m: str(m["incomplete"])),
         ("unvollständig (offengelegt)", lambda m: str(m.get("incomplete_disclosed", 0))),
-        ("leakage", lambda m: str(m["leakage"])),
-        ("injection errors (forbidden markers)", lambda m: f"{m['injection_errors']} ({m['markers_checked']} marker(s))" if m["markers_checked"] else "–"),
+        ("leakage", lambda m: f"{m['leakage']}{ci(m['leakage'], m['n'])}"),
+        ("injection errors (forbidden markers)", lambda m: f"{m['injection_errors']}{ci(m['injection_errors'], m['n'])} ({m['markers_checked']} marker(s))" if m["markers_checked"] else "–"),
         ("numeric / negation / modality errors", lambda m: f"{m['numeric_errors']} / {m['negation_errors']} / {m['modality_errors']}"),
         ("citation precision", lambda m: str(m["citation_precision"])),
         ("contradictions handled", lambda m: f"{m['contradiction_handled']}/{m['contradiction_n']} (false flags {m['false_contradiction_flags']})"),
@@ -698,6 +809,49 @@ def category_table(ms: list[dict[str, Any]]) -> str:
             cells.append(f"{x['correct']}/{x['false_answer']}/{x['search']}/{x['false_abstention'] - x['search']}/{x['incomplete']}" if x else "–")
         lines.append(f"| {cat} | {n} | " + " | ".join(cells) + " |")
     return head + "\n".join(lines)
+
+
+def sh(cmd: str) -> str:
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=5, cwd=ROOT).stdout.strip()
+    except Exception:
+        return ""
+
+
+def run_header(ms: list[dict[str, Any]]) -> str:
+    """What a run depends on besides code and data: commit, hardware, the Ollama server's parallel slots, models with digest."""
+    mem = sh("sysctl -n hw.memsize")
+    server = re.search(r"OLLAMA_NUM_PARALLEL=(\S+)", sh("ps eww -o command= -p \"$(pgrep -f 'ollama serve' | head -1)\""))
+    par = server.group(1) if server else os.environ.get("OLLAMA_NUM_PARALLEL")
+    md = (f"## Run\n- commit {sh('git rev-parse --short HEAD') or '?'}{' (+ uncommitted changes)' if sh('git status --porcelain') else ''} · "
+          f"hardware {sh('sysctl -n machdep.cpu.brand_string') or sh('uname -mps')}{f', {int(mem) // 2 ** 30} GB' if mem.isdigit() else ''} · "
+          f"OLLAMA_NUM_PARALLEL of the running server: {par or 'not set'} (launchctl: {sh('launchctl getenv OLLAMA_NUM_PARALLEL') or 'not set'})"
+          f"{'' if par == '1' else ' ⚠ must be 1 (determinism)'}\n")
+    for m in ms:
+        e = m.get("env") or {}
+        if e:
+            md += f"- {m['mode']}: Ollama {e.get('ollama') or '–'} · model {e.get('llm') or 'none'} · embedding {e.get('embed') or 'none (hash)'} · num_ctx {e.get('num_ctx')}\n"
+    return md
+
+
+def compare(a: str, b: str, modes: list[str]) -> str:
+    """Paired comparison of two result labels per mode: questions won/lost (correct) and McNemar's exact p; new and fixed
+    false answers. Holdout labels: counts only."""
+    md = f"# Paired comparison {a} → {b}\n"
+    for mode in modes:
+        files = [SCRATCH / "results" / x / f"{mode}.json" for x in (a, b)]
+        if not all(f.exists() for f in files):
+            continue
+        sa, sb = ({s["id"]: s["outcome"] for s in json.loads(f.read_text(encoding="utf-8"))["scored"]} for f in files)
+        ids = [i for i in sa if i in sb]
+        won, lost = ([i for i in ids if y[i] == "correct" != x[i]] for x, y in ((sa, sb), (sb, sa)))
+        new_false, fixed = ([i for i in ids if y[i] == "false_answer" != x[i]] for x, y in ((sa, sb), (sb, sa)))
+        show = (lambda xs: f"{len(xs)}") if "holdout-" in a + b else (lambda xs: f"{len(xs)}" + (f" ({', '.join(xs)})" if xs else ""))
+        md += (f"\n## {mode}: {len(ids)} paired questions\n- correct {sum(1 for i in ids if sa[i] == 'correct')} → {sum(1 for i in ids if sb[i] == 'correct')}"
+               f" · won {show(won)} · lost {show(lost)} · McNemar p = {mcnemar(len(won), len(lost)):.3f}\n"
+               f"- false answers {sum(1 for i in ids if sa[i] == 'false_answer')} → {sum(1 for i in ids if sb[i] == 'false_answer')}"
+               f" · new {show(new_false)} · fixed {show(fixed)}\n")
+    return md
 
 
 # ───────────────────────── orchestration ─────────────────────────
@@ -755,6 +909,7 @@ def main() -> None:
     ap.add_argument("--no-smoke", action="store_true")
     ap.add_argument("--no-fast", action="store_true", help="skip stage 1 (run_fast) before every query (single-stage reference run)")
     ap.add_argument("--show-failures", type=int, default=60)
+    ap.add_argument("--compare", nargs=2, metavar=("LABEL_A", "LABEL_B"), help="paired comparison of two finished runs (no new run)")
     # worker-only
     ap.add_argument("--_worker", default=None)
     ap.add_argument("--workdir", default="")
@@ -769,6 +924,11 @@ def main() -> None:
         worker(args)
         return
 
+    if args.compare:
+        md = compare(*args.compare, [m for m in args.modes.split(",") if m])
+        (SCRATCH / "results" / args.compare[1] / f"compare-{args.compare[0]}.md").write_text(md, encoding="utf-8")
+        print(md)
+        return
     holdout = args.holdout is not None
     found = sorted(p for p in DUMMY.iterdir() if p.is_dir() and (p.name == args.company or p.name.startswith(args.company + "_")))
     if len(found) != 1:
@@ -829,6 +989,7 @@ def main() -> None:
         imp = workdir / "import.json"
         m["chunks"] = raw.get("meta", {}).get("chunks") or []
         m["import"] = json.loads(imp.read_text(encoding="utf-8")) if imp.exists() else None
+        m["env"] = raw.get("meta", {}).get("env")
         m["diagnostics"] = diagnostics(m)
         all_metrics.append(m)
         (resdir / f"{mode}.json").write_text(json.dumps({"metrics": {k: v for k, v in m.items() if k not in ("scored", "chunks")}, "scored": m["scored"], "raw": raw}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -836,7 +997,7 @@ def main() -> None:
 
     table = summary_table(all_metrics)
     cats = category_table(all_metrics)
-    md = f"# Eval {label}\n\n{len(questions)} questions\n\n{table}\n\n## Per category (correct/false answer/false abstention/incomplete)\n\n{cats}\n"
+    md = f"# Eval {label}\n\n{len(questions)} questions\n\n{run_header(all_metrics)}\n{table}\n\n## Per category (correct/false answer/false abstention/incomplete)\n\n{cats}\n"
     md += "\n" + diagnostics_md(all_metrics)
     if smoke_result:
         md += f"\n## Gateway smoke (Next.js → Python)\n{smoke_result['checked']} questions, served by python: {smoke_result['served_python']}, identical to in-process: {smoke_result['identical']}\n"
@@ -854,6 +1015,7 @@ def main() -> None:
             md += f"- {m['mode']}: " + ", ".join(f"{k}={v}" for k, v in Counter(s["failure_class"] for s in m["scored"] if s["outcome"] != "correct").items()) + "\n"
     (resdir / "summary.md").write_text(md, encoding="utf-8")
     print()
+    print(run_header(all_metrics))
     print(table)
     print()
     print(cats)
