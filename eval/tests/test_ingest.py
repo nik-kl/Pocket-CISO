@@ -7,6 +7,11 @@ from helpers import ROOT, fresh_db, make_pdf, rag, token
 
 
 class Chunker(unittest.TestCase):
+    def test_text_without_spaces_keeps_the_chunk_limit(self) -> None:  # audit 12: rfind −1 was taken as the cut
+        _, chunks = rag.chunk_document("§ 1 Anhang\n" + "A1b2" * 500 + "\n")
+        self.assertEqual("".join(c["content"] for c in chunks), "A1b2" * 500)
+        self.assertLessEqual(max(len(c["content"]) for c in chunks), 600)
+
     def test_kpi_line_is_content(self) -> None:
         _, chunks = rag.chunk_document("§ 1 Ziele\nDie Wiederanlaufzeit beträgt\n2 Stunden\nfür kritische Systeme.\n")
         self.assertEqual(len(chunks), 1)

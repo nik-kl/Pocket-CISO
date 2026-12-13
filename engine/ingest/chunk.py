@@ -34,7 +34,7 @@ def _pack(paragraphs: list[str]) -> list[str]:
         cur = ""
         for s in split_sentences(p) or [p]:
             while len(s) > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
-                cut = s.rfind(" ", 0, MAX_CHUNK_CHARS) or MAX_CHUNK_CHARS
+                cut = max(s.rfind(" ", 0, MAX_CHUNK_CHARS), 0) or MAX_CHUNK_CHARS  # no space (−1): cut at the limit
                 pieces.append(s[:cut].strip())
                 s = s[cut:].strip()
             if cur and len(cur) + 1 + len(s) > MAX_CHUNK_CHARS:
