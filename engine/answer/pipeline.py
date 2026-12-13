@@ -223,8 +223,9 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
         return done("search", segments, [h["chunkId"] for h in hits], hits=hits)
 
     t = time.perf_counter()
-    # relevance by fused rank only: the structured call decides, not the key-term floor (paraphrases share no words with the source)
-    pack = evidence_pack(idx, parts) if use_llm and any(p.ranked for p in parts) else []
+    # the model is asked only above the retrieval floor: below it the right passage is often missing from the pack and a
+    # related one answers (v3 step A asked on fused rank alone: +6 paraphrased answers with 30B, one false answer with 7B)
+    pack = evidence_pack(idx, parts) if use_llm and any(p.lexical_ok or p.dense_ok for p in parts) else []
     model = ask(" ".join(ret.texts), ret.context, pack_prompt(idx, pack)) if pack else None
     asked = " ".join(ret.texts + ret.context)  # the cleaned question: instruction sentences are never a sub-question
     # a document the question names ("laut BIA", "according to the playbook"; generic words aside) is the only source
