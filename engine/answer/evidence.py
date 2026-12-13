@@ -58,10 +58,12 @@ def evidence_pack(idx: "LexIndex", parts: list[Part], max_spans: int = PACK_SPAN
             if n >= len(anchors):
                 continue
             i, k = anchors[n]
+            if idx.span_instr[i][k]:
+                continue  # flagged sentences never enter the pack, neither as anchor nor as neighbour
             spans = idx.span_text[i]
             lo, hi = k, k
             if not TABLE_LABEL.match(spans[k]):
-                lo = k - 1 if k > 0 and not TABLE_LABEL.match(spans[k - 1]) else k
+                lo = k - 1 if k > 0 and not idx.span_instr[i][k - 1] and not TABLE_LABEL.match(spans[k - 1]) else k
                 hi = k + 1 if k + 1 < len(spans) and not idx.span_instr[i][k + 1] and not TABLE_LABEL.match(spans[k + 1]) else k
             near = next((e for e in pack if e.chunk == i and e.lo - 1 <= hi and lo <= e.hi + 1), None)
             if near:
