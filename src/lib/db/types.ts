@@ -20,6 +20,7 @@ export interface Meta {
   seededAt: string;
   ingestedFiles: Record<string, string>; // watched_inbox filename → SHA-256 of the last ingested content
   auditAnchor?: string; // HMAC(secret, count|headHash): makes truncating the audit tail detectable without the secret
+  anchorBroken?: string; // set when an append found anchor and head apart: the anchor is no longer re-signed
 }
 
 export interface Db {

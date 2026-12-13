@@ -19,6 +19,13 @@ export function appendAudit(
   e: { actor: string; role: AuditLog["role"]; action: string; target: string; status: AuditStatus; detail?: string },
   timestamp?: string
 ): AuditLog {
+  // The head anchor is re-signed only if it matched the head before (a fresh, empty log excepted); a cut or rewritten
+  // log stays visible: one ANCHOR_BROKEN entry, the anchor is left as it is (mirrors append_audit in engine/store.py).
+  const intact = db.meta.auditAnchor === anchorOf(db.audit_logs.length, db.audit_logs.at(-1)?.hash ?? GENESIS) || (!db.audit_logs.length && !db.meta.auditAnchor);
+  if (!intact && !db.meta.anchorBroken) {
+    db.meta.anchorBroken = nowIso();
+    appendAudit(db, { actor: "system@pocket-ciso", role: "SYSTEM", action: "ANCHOR_BROKEN", target: "audit_logs", status: "FAILED", detail: `Anker passt nicht zum Kettenkopf (${db.audit_logs.length} Einträge): nicht neu signiert` });
+  }
   const entry: AuditLog = {
     id: `AUD-${String(db.meta.nextAudit++).padStart(4, "0")}`,
     timestamp: timestamp ?? nowIso(),
@@ -27,7 +34,7 @@ export function appendAudit(
   };
   entry.hash = hashEntry(entry);
   db.audit_logs.push(entry);
-  db.meta.auditAnchor = anchorOf(db.audit_logs.length, entry.hash);
+  if (intact) db.meta.auditAnchor = anchorOf(db.audit_logs.length, entry.hash);
   return entry;
 }
 

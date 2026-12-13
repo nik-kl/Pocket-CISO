@@ -34,6 +34,20 @@ class AuditParity(unittest.TestCase):
         anchor = hmac.new(SECRET.encode(), f"audit-anchor|1|{e['hash']}".encode(), hashlib.sha256).hexdigest()
         self.assertEqual(db["meta"]["auditAnchor"], anchor)
 
+    def test_cut_tail_is_reported_not_re_signed(self) -> None:
+        db = {"meta": {"nextAudit": 1}, "audit_logs": []}
+        for n in range(4):
+            rag.append_audit(db, "ciso@company.at", "L3", "X", f"t{n}", "SUCCESS")
+        del db["audit_logs"][2:]  # cut the tail; the anchor still names 4 entries
+        anchor = db["meta"]["auditAnchor"]
+        rag.append_audit(db, "admin@company.at", "L2", "Y", "t", "SUCCESS")
+        rag.append_audit(db, "admin@company.at", "L2", "Z", "t", "SUCCESS")
+        self.assertEqual(db["meta"]["auditAnchor"], anchor)
+        self.assertEqual([e["action"] for e in db["audit_logs"]], ["X", "X", "ANCHOR_BROKEN", "Y", "Z"])  # reported once
+        del db["meta"]["auditAnchor"]  # deleting the anchor is no way around it either
+        rag.append_audit(db, "admin@company.at", "L2", "W", "t", "SUCCESS")
+        self.assertNotIn("auditAnchor", db["meta"])
+
 
 class Approval(unittest.TestCase):
     DOC = "## §1 Zweck\nDiese Richtlinie regelt Backups.\n\n## §2 Fristen\nBackups werden täglich erstellt.\n\n## §3 Aufbewahrung\nBackups werden 30 Tage aufbewahrt.\n"

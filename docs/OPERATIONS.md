@@ -130,6 +130,21 @@ Das Secret (`POCKET_CISO_SECRET`) steht nicht im Datenordner und muss getrennt v
 lässt sich der Audit-Anker nach einer Wiederherstellung nicht prüfen. Sicherungen enthalten Richtlinientexte aller
 Rollen und gehören nur an Orte, die für L3 freigegeben sind.
 
+Audit-Anker: Passt der Anker nicht zum Kopf der Audit-Kette (Ende abgeschnitten, Anker gelöscht, Sicherung mit anderem
+Secret, Datenbank aus der Zeit vor dem Anker), schreiben Gateway und Engine einmal `ANCHOR_BROKEN` ins Log und
+signieren den Anker nicht neu; der Integritätsbericht zeigt `brokenAt: "ANCHOR"`, bis jemand mit Zugriff auf Secret und
+Datenordner nach Prüfung bewusst neu verankert (Engine und Gateway gestoppt):
+
+```bash
+engine/.venv/bin/python - <<'PY'
+from engine.store import GENESIS, audit_anchor, locked_db
+with locked_db() as db:
+    logs = db["audit_logs"]
+    db["meta"]["auditAnchor"] = audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS)
+    db["meta"].pop("anchorBroken", None)
+PY
+```
+
 ## 9. Importdauer
 
 Beim Import prüft das Modell jeden Satz neuer oder geänderter Textstellen auf versteckte Anweisungen. Das kostet Zeit
