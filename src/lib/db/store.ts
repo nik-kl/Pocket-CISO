@@ -154,7 +154,13 @@ async function load(): Promise<Db> {
 async function persist(db: Db): Promise<void> {
   await fs.mkdir(path.dirname(DB_PATH), { recursive: true, mode: 0o700 });
   const tmp = `${DB_PATH}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(db, null, 2), { encoding: "utf8", mode: 0o600 }); // audit data: owner-only
+  const fh = await fs.open(tmp, "w", 0o600); // audit data: owner-only
+  try {
+    await fh.writeFile(JSON.stringify(db, null, 2), "utf8");
+    await fh.sync(); // on disk before the rename: a crash must not leave an empty file in place of the old one
+  } finally {
+    await fh.close();
+  }
   await fs.rename(tmp, DB_PATH);
 }
 

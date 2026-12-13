@@ -156,6 +156,8 @@ def _atomic_write(path: Path, payload: str) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # audit data: owner-only
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())  # on disk before the rename: a crash must not leave an empty file in place of the old one
     os.replace(tmp, path)
 
 

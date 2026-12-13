@@ -34,7 +34,8 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       diffs: visibleDiffs,
       audit: priv ? db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT) : null,
       auditTotal: priv ? db.audit_logs.length : null,
-      tickets: priv ? db.tickets : null,
+      // a sync ticket names its target document: shown only to roles that may read some part of it
+      tickets: priv ? db.tickets.filter((t) => a.role === "L3" || !t.targetDoc || db.live_chunks.some((c) => c.docName === t.targetDoc && ROLE_RANK[c.minRole] <= ROLE_RANK[a.role])) : null,
       integrity: priv ? verifyAudit(db) : null,
     };
   });

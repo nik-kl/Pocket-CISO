@@ -243,6 +243,15 @@ class TooLong(unittest.TestCase):
         self.assertEqual((e.exception.status, e.exception.code), (413, "PDF_TOO_LONG"))
 
 
+class DurableWrite(unittest.TestCase):
+    def test_database_is_on_disk_before_the_rename(self) -> None:
+        fresh_db([])
+        calls: list[str] = []
+        with mock.patch("os.fsync", side_effect=lambda fd: calls.append("fsync")), mock.patch("os.replace", side_effect=lambda a, b: calls.append("replace")):
+            rag.write_db(rag.read_db())
+        self.assertEqual(calls, ["fsync", "replace"])  # a crash right after the rename must not leave an empty database
+
+
 class LoneSurrogate(unittest.TestCase):
     """Half an emoji (a lone UTF-16 surrogate) as Node stores it: refused at the API, and one such record already in the
     database never blocks Python writes."""
@@ -271,6 +280,16 @@ class LoneSurrogate(unittest.TestCase):
 
 
 class Rbac(unittest.TestCase):
+    def test_expired_forged_and_role_swapped_tokens_are_refused(self) -> None:
+        from engine.store import verify_token
+        ok = token("L3")
+        role, exp, sig = ok.split(".")
+        self.assertEqual(verify_token(SECRET, ok), "L3")
+        expired = f"L3.{int(exp) - 7_200_000}"
+        expired = f"{expired}.{hmac.new(SECRET.encode(), expired.encode(), hashlib.sha256).hexdigest()}"
+        for bad in (expired, f"L3.{exp}.{'0' * 64}", f"L2.{exp}.{sig}", f"L3.{exp}.{sig}x", "L3.x.y"):
+            self.assertIsNone(verify_token(SECRET, bad), bad)
+
     def test_l1_gets_nothing_from_l2_documents(self) -> None:
         fresh_db([("Geheim_Policy.md", "§1 Fristen", "L2", "Kritische Systeme sind innerhalb von 2 Stunden wiederherzustellen.")])
         res = rag.run_query(token("L1"), "Innerhalb welcher Zeit sind kritische Systeme wiederherzustellen?")
