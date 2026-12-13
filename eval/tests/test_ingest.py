@@ -297,3 +297,26 @@ class DocumentNames(unittest.TestCase):
         self.assertEqual(out["diff"]["replacesDoc"], legacy)
         rag.approve_diff(token("L3"), out["diff"]["id"])
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
+
+
+class InboxFailures(unittest.TestCase):
+    def test_broken_file_is_parsed_once_and_audited_once(self) -> None:  # audit 14: was parsed again on every cycle, never reported
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        bad = inbox.INBOX_DIR / "kaputt.pdf"
+        bad.write_bytes(b"%PDF-1.4 kein PDF")
+        try:
+            with mock.patch.object(inbox, "parse_document", wraps=inbox.parse_document) as parse:
+                first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                self.assertEqual(parse.call_count, 1)
+                self.assertEqual(first, second)  # still listed as failed, with the same reason
+                self.assertEqual(first[0]["file"], "kaputt.pdf")
+                self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["kaputt.pdf"])
+                bad.write_bytes(b"%PDF-1.4 immer noch kein PDF")  # a changed file is tried again
+                rag.sync_watched_inbox(None, system=True)
+                self.assertEqual(parse.call_count, 2)
+        finally:
+            bad.unlink()

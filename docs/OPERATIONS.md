@@ -154,6 +154,9 @@ erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gate
 Engine danach noch, antwortet das Gateway mit 202 `STILL_RUNNING` statt mit einem Fehler; das Ergebnis erscheint in der
 Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check (`liveChunks`, `pendingDiffs`).
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift; Importzeit nicht neu gemessen).
+Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten), wird einmal
+verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
+im Sync-Bericht steht sie weiter unter „failed“. Ausfälle der Engine (5xx, etwa Ollama nicht erreichbar) zählen nicht dazu.
 
 ## 10. Aktualisierungen
 

@@ -12,7 +12,7 @@ from .config import (
 from .ingest.parse import ALLOWED_EXT, parse_document, safe_doc_name
 from .llm import engine_label
 from .staging import stage_document
-from .store import authorize, locked_db, read_db
+from .store import append_audit, authorize, locked_db, read_db
 
 
 INBOX_LOCK = threading.Lock()  # manual trigger and background thread must never stage the same file twice
@@ -46,6 +46,9 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         return "skipped", "unverändert seit dem letzten Sync"
     if any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
         return "skipped", "bereits in der Staging-Queue"
+    known = db["meta"].get("failedFiles", {}).get(name)
+    if known and known["sha256"] == digest:
+        return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
 
     try:
         text = parse_document(name, data)
@@ -55,6 +58,10 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
+            if e.status < 500:  # the file itself is the problem (a 5xx may pass: Ollama down); remembered and audited once
+                with locked_db() as dbw:
+                    dbw["meta"].setdefault("failedFiles", {})[name] = {"sha256": digest, "error": e.error}
+                    append_audit(dbw, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
             return "failed", e.error
         _remember_ingested(name, digest)
         return "skipped", "identisch mit der Live-Version"
