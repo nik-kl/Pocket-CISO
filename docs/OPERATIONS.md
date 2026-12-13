@@ -153,6 +153,11 @@ erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gate
 `POCKET_CISO_IMPORT_TIMEOUT_S` Sekunden (Standard 900, mehr als das Doppelte des gemessenen Erstimports). Arbeitet die
 Engine danach noch, antwortet das Gateway mit 202 `STILL_RUNNING` statt mit einem Fehler; das Ergebnis erscheint in der
 Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check (`liveChunks`, `pendingDiffs`).
+Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
+die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
+ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
+danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import, kein zweiter über den
+lokalen Ersatzpfad. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift; Importzeit nicht neu gemessen).
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten), wird einmal
 verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
