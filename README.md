@@ -220,7 +220,7 @@ Run the mandated static checks:
 ```bash
 rm -f tsconfig.tsbuildinfo && npx tsc --noEmit && npm run build
 engine/.venv/bin/python -m compileall -q engine eval
-npm run test:engine                      # 139 tests, no Ollama needed
+npm run test:engine                      # 140 tests, no Ollama needed
 engine/.venv/bin/python eval/eval.py --label X [--company comp_2] --modes ollama,noollama,node   # dev eval → /tmp/pocket-ciso-rag/results/X
 ```
 

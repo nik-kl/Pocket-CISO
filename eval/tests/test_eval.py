@@ -211,5 +211,30 @@ class LintQuestions(unittest.TestCase):
         self.assertNotIn("Wie lange", out.getvalue())
 
 
+class AuditCatalog(unittest.TestCase):
+    """eval/audit_catalog.py: one query result → belegt / widersprüchlich / nicht belegt with its evidence rows."""
+
+    def test_answer_contradiction_and_search_hits(self) -> None:
+        import audit_catalog
+        cite = {"docName": "Notfallhandbuch.md", "section": "§3 Übungen", "content": "ganzer Abschnitt"}
+        answer = {"result": {"kind": "answer", "trace": {"partial": True}, "hits": [], "citations": {"c1": cite},
+                             "spans": {"c1:q0": {"chunkId": "c1", "text": "Übungen finden jährlich statt."}},
+                             "segments": [{"type": "text", "text": "Jährlich."}, {"type": "cite", "chunkId": "c1", "spanId": "c1:q0"},
+                                          {"type": "note", "text": "Offen: wer teilnimmt."}]}}
+        got = audit_catalog.classify(answer)
+        self.assertEqual((got["status"], got["answer"]), ("belegt (teilweise)", "Jährlich."))
+        self.assertEqual(got["evidence"], [("Notfallhandbuch.md", "§3 Übungen", "Übungen finden jährlich statt.")])
+        conflict = {"result": {"kind": "search", "segments": [], "trace": {"contradiction": True, "contradictionValues": [{"values": {"h": [4.0]}}]},
+                               "hits": [{"docName": "A.md", "section": "§1", "content": "x", "values": ["4 Stunden"]},
+                                        {"docName": "B.md", "section": "§2", "content": "y", "values": ["8 Stunden"]}]}}
+        got = audit_catalog.classify(conflict)
+        self.assertEqual(got["status"], "widersprüchlich")
+        self.assertEqual(got["evidence"], [("A.md", "§1", "4 Stunden"), ("B.md", "§2", "8 Stunden")])
+        search = {"result": {"kind": "search", "segments": [{"type": "text", "text": "Fundstellen"}], "trace": {},
+                             "hits": [{"docName": "C.md", "section": "§4", "content": "verwandte Stelle"}]}}
+        self.assertEqual(audit_catalog.classify(search), {"status": "nicht belegt", "answer": "", "evidence": [("C.md", "§4", "verwandte Stelle")]})
+        self.assertEqual(audit_catalog.classify({"result": {"kind": "fallback", "segments": [], "hits": []}})["evidence"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

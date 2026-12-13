@@ -1,0 +1,15 @@
+{"id": "BCM-01", "question": "Wer ist für das Notfallmanagement verantwortlich?"}
+{"id": "BCM-02", "question": "Welche maximale Ausfallzeit ist für das Lagerverwaltungssystem festgelegt?"}
+{"id": "BCM-03", "question": "Wie viel Datenverlust wird beim Lagerverwaltungssystem höchstens hingenommen?"}
+{"id": "BCM-04", "question": "Wie oft werden Notfallübungen durchgeführt?"}
+{"id": "BCM-05", "question": "Wie oft wird die Wiederherstellung aus Backups getestet?"}
+{"id": "BCM-06", "question": "Wer beruft den Krisenstab ein?"}
+{"id": "BCM-07", "question": "Wie werden die Mitarbeiter im Notfall alarmiert?"}
+{"id": "BCM-08", "question": "Gibt es einen Ausweichstandort für den Betrieb?"}
+{"id": "BCM-09", "question": "Wie oft wird die Business-Impact-Analyse aktualisiert?"}
+{"id": "BCM-10", "question": "Innerhalb welcher Frist müssen Sicherheitsvorfälle an die Behörde gemeldet werden?"}
+{"id": "BCM-11", "question": "Werden Backups an einem getrennten Ort aufbewahrt?"}
+{"id": "BCM-12", "question": "Was ist beim Ausfall eines wichtigen Dienstleisters zu tun?"}
+{"id": "BCM-13", "question": "Wie lange werden Backups aufbewahrt?"}
+{"id": "BCM-14", "question": "Wie oft werden die Notfallpläne überprüft und aktualisiert?"}
+{"id": "BCM-15", "question": "Wer kommuniziert im Krisenfall mit Kunden und Presse?"}
