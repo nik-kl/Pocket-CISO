@@ -40,12 +40,22 @@ async function readJsonBody(req: NextRequest): Promise<{ ok: true; body: unknown
     }
     chunks.push(value);
   }
+  let body: unknown;
   try {
-    return { ok: true, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     return { ok: false, status: 400, code: "BAD_JSON", error: "Ungültiger Request-Body." };
   }
+  // "\ud83d" in JSON is half an emoji (a lone UTF-16 surrogate): refused here, it is not valid text for the engines
+  if (!wellFormed(body)) return { ok: false, status: 400, code: "BAD_UNICODE", error: "Ungültige Zeichen in der Anfrage (einzelnes UTF-16-Surrogat)." };
+  return { ok: true, body };
 }
+
+const wellFormed = (v: unknown): boolean =>
+  typeof v === "string" ? v.isWellFormed()
+  : Array.isArray(v) ? v.every(wellFormed)
+  : v !== null && typeof v === "object" ? Object.entries(v).every(([k, x]) => k.isWellFormed() && wellFormed(x))
+  : true;
 
 /* ── throttling (in-memory; per client key and action) ── */
 

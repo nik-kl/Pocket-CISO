@@ -160,7 +160,12 @@ def _atomic_write(path: Path, payload: str) -> None:
 
 
 def write_db(db: dict[str, Any]) -> None:
-    _atomic_write(DB_PATH, json.dumps(db, indent=2, ensure_ascii=False))
+    payload = json.dumps(db, indent=2, ensure_ascii=False)
+    try:
+        payload.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (e.g. half an emoji stored by Node): escape like JSON.stringify, never block the write
+        payload = json.dumps(db, indent=2)
+    _atomic_write(DB_PATH, payload)
 
 
 @contextmanager

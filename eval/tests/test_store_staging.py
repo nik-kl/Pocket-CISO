@@ -196,6 +196,33 @@ class InjectionExamples(unittest.TestCase):
             self.assertNotIn(s[-25:], sent)
 
 
+class LoneSurrogate(unittest.TestCase):
+    """Half an emoji (a lone UTF-16 surrogate) as Node stores it: refused at the API, and one such record already in the
+    database never blocks Python writes."""
+
+    def test_one_bad_record_does_not_block_writes(self) -> None:
+        from engine.config import DB_PATH
+        fresh_db([])
+        DB_PATH.write_text(DB_PATH.read_text(encoding="utf-8").replace('"tickets": []', '"tickets": [{"title": "abc\\ud83d"}]'), encoding="utf-8")
+        db = rag.read_db()
+        self.assertEqual(db["tickets"][0]["title"], "abc\ud83d")
+        rag.write_db(db)  # was UnicodeEncodeError: every staging, approval and inbox sync failed with 500
+        self.assertEqual(rag.read_db()["tickets"][0]["title"], "abc\ud83d")
+        rag.stage_document(token("L2"), doc_name="Notiz.md", text="## §1 Zweck\nNotizen werden täglich gesichert.\n", min_role="L2")
+        self.assertEqual(len(rag.read_db()["staged_diffs"]), 1)
+
+    def test_api_refuses_it_with_400(self) -> None:
+        from fastapi.testclient import TestClient
+        from engine.api import app
+        fresh_db([])
+        client = TestClient(app)
+        bad = '"abc\\ud83d"'
+        for path, body in (("/query", '{"question": %s}' % bad), ("/query-fast", '{"question": %s}' % bad),
+                           ("/stage-file", '{"text": %s, "docName": "a.md"}' % bad), ("/approve/x", '{"overrideReason": %s}' % bad)):
+            r = client.post(path, content=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {token('L3')}"})
+            self.assertEqual((r.status_code, r.json().get("code")), (400, "BAD_UNICODE"), path)
+
+
 class Rbac(unittest.TestCase):
     def test_l1_gets_nothing_from_l2_documents(self) -> None:
         fresh_db([("Geheim_Policy.md", "§1 Fristen", "L2", "Kritische Systeme sind innerhalb von 2 Stunden wiederherzustellen.")])

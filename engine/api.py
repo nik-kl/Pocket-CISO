@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, OLLAMA_BASE_URL
@@ -49,8 +49,14 @@ async def _api_error(_: Request, e: rag.ApiError) -> JSONResponse:
     return err(e.status, e.code, e.error)
 
 
+def bad_unicode() -> JSONResponse:  # half an emoji (lone UTF-16 surrogate): pydantic refuses it as "string_unicode"
+    return err(400, "BAD_UNICODE", "Ungültige Zeichen in der Anfrage (einzelnes UTF-16-Surrogat).")
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(_: Request, e: RequestValidationError) -> JSONResponse:
+    if any(x["type"] == "string_unicode" for x in e.errors()):
+        return bad_unicode()
     return err(422, "BAD_REQUEST", "Ungültige Anfrage: " + "; ".join(f"{'.'.join(str(p) for p in x['loc'][1:])}: {x['msg']}" for x in e.errors()[:3]))
 
 
@@ -155,6 +161,8 @@ async def stage_file(request: Request, authorization: str | None = Header(defaul
 
     try:
         body = StageTextBody.model_validate(await request.json())
+    except ValidationError as e:
+        return bad_unicode() if any(x["type"] == "string_unicode" for x in e.errors()) else err(422, "BAD_REQUEST", "Ungültiger JSON-Body.")
     except ValueError:  # malformed JSON and pydantic.ValidationError are both ValueErrors
         return err(422, "BAD_REQUEST", "Ungültiger JSON-Body.")
     if body.newText.strip():
