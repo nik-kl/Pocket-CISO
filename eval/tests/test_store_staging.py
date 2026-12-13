@@ -210,6 +210,39 @@ class InjectionExamples(unittest.TestCase):
             self.assertNotIn(s[-25:], sent)
 
 
+class TooLong(unittest.TestCase):
+    """A document beyond the staging cap (200 chunks) or the PDF cap (300 pages) is never cut silently."""
+
+    def test_cut_document_is_flagged_and_needs_an_override(self) -> None:
+        fresh_db([])
+        rag.VECTORS.__init__()
+        text = "".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 206))
+        out = rag.stage_document(token("L2"), doc_name="Langes_Handbuch.md", text=text, min_role="L2")
+        diff = out["diff"]
+        self.assertEqual((diff["conflicts"][0]["kind"], out["stats"]["truncatedFrom"]), ("truncated", 205))
+        self.assertIn("200 von 205", diff["summary"])
+        with self.assertRaises(rag.ApiError) as e:
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(e.exception.code, "CONFLICT_UNRESOLVED")
+        with self.assertRaises(rag.ApiError) as e:
+            rag.approve_diff(token("L3"), diff["id"], override=True)
+        self.assertEqual(e.exception.code, "OVERRIDE_REASON_REQUIRED")
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="Teil 1, Rest folgt als eigenes Dokument")
+
+    def test_pdf_beyond_300_pages_is_refused(self) -> None:
+        import io
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf)
+        for n in range(301):
+            c.drawString(72, 720, f"Seite {n + 1}")
+            c.showPage()
+        c.save()
+        with self.assertRaises(rag.ApiError) as e:
+            rag.parse_document("Handbuch.pdf", buf.getvalue())
+        self.assertEqual((e.exception.status, e.exception.code), (413, "PDF_TOO_LONG"))
+
+
 class LoneSurrogate(unittest.TestCase):
     """Half an emoji (a lone UTF-16 surrogate) as Node stores it: refused at the API, and one such record already in the
     database never blocks Python writes."""

@@ -19,6 +19,7 @@ from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vecto
 
 
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
+MAX_STAGE_CHUNKS = 200  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
 
 
 def series_tokens(name: str) -> set[str]:
@@ -231,7 +232,8 @@ def stage_document(
     doc_title, chunks = chunk_document(text)
     if not chunks:
         raise ApiError(422, "EMPTY_DOCUMENT", "Im Dokument wurde kein auswertbarer Text gefunden.")
-    chunks = chunks[:200]
+    total = len(chunks)
+    chunks = chunks[:MAX_STAGE_CHUNKS]
     lat["chunking"] = int((time.perf_counter() - t) * 1000)
 
     db = read_db()
@@ -344,6 +346,13 @@ def stage_document(
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
             "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Es ersetzt keine freigegebene Fassung; Freigabe nur per Override mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+    if total > MAX_STAGE_CHUNKS:  # never cut silently: shown first among the conflicts, released only by an override with a reason
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
+            "quote": f"{MAX_STAGE_CHUNKS} von {total} Abschnitten",
+            "message": f"Dokument zu lang: nur die ersten {MAX_STAGE_CHUNKS} von {total} Abschnitten sind im Diff; der Rest fehlt "
+                       "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     lat["conflictScan"] = int((time.perf_counter() - t) * 1000)
 
     lat["total"] = int((time.perf_counter() - t_all) * 1000)
@@ -358,7 +367,7 @@ def stage_document(
         "replacesDoc": replaces_doc,
         "author": stage_author_label(actor, author, as_actor is not None),
         "uploadedAt": now_iso(),
-        "summary": f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, {len(conflict_list)} Konflikt(e) · Engine: {label}",
+        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, {len(conflict_list)} Konflikt(e) · Engine: {label}",
         "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
         "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
@@ -388,7 +397,7 @@ def stage_document(
         write_db(db)
     return {"ok": True, "diff": diff, "stats": {
         "chunks": len(chunks), "changed": len(hunks), "unchanged": unchanged, "conflicts": len(conflict_list),
-        "engineMode": label, "latencyMs": lat,
+        "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}),
     }}
 
 
@@ -430,7 +439,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
         open_conflicts = []
         for conflict in diff["conflicts"]:
-            if conflict["status"] == "open" or conflict.get("kind") == "draft":
+            if conflict["status"] == "open" or conflict.get("kind"):  # draft or truncated: only an override releases it
                 open_conflicts.append(conflict)
                 continue
             ticket = next((t for t in db["tickets"] if t["id"] == conflict.get("ticketId")), None)

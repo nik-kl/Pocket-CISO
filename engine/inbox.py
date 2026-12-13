@@ -83,7 +83,8 @@ def sync_watched_inbox(token: str | None, *, system: bool = False) -> dict[str, 
                 print(f"[pocket-ciso] watched_inbox {path.name}: {type(e).__name__}: {e}")
                 kind, detail = "failed", "Datei konnte nicht verarbeitet werden."
             if kind == "staged":
-                report["staged"].append({"file": path.name, "diffId": detail["id"], "conflicts": len(detail["conflicts"])})
+                cut = next((c["quote"] for c in detail["conflicts"] if c.get("kind") == "truncated"), None)
+                report["staged"].append({"file": path.name, "diffId": detail["id"], "conflicts": len(detail["conflicts"]), **({"truncated": cut} if cut else {})})
             elif kind == "skipped":
                 report["skipped"].append({"file": path.name, "reason": detail})
             else:

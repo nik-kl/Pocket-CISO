@@ -62,7 +62,7 @@ export interface Conflict {
   ticketId: string | null;
   ticketResolved?: boolean;
   verifiedBy?: "llm" | "rules" | "llm+rules";
-  kind?: "draft"; // document marked as not released: only an override with a reason releases it
+  kind?: "draft" | "truncated"; // not released, or cut at the staging cap: only an override with a reason releases it
 }
 
 export interface DiffHunk {
@@ -240,13 +240,14 @@ export interface StageStats {
   conflicts: number;
   engineMode: string;
   latencyMs: Record<string, number>;
+  truncatedFrom?: number; // chunk count before the staging cap cut the document
 }
 
 // Result of a watched-inbox scan (Zero-Touch connector, Pipeline A).
 export interface SyncReport {
   inbox: string;
   scanned: number;
-  staged: { file: string; diffId: string; conflicts: number }[];
+  staged: { file: string; diffId: string; conflicts: number; truncated?: string }[];
   skipped: { file: string; reason: string }[];
   failed: { file: string; error: string }[];
   engineMode: string;

@@ -26,8 +26,9 @@ class ProductionStart(unittest.TestCase):
             port = ev.free_port()
             proc = ev.start([str(NEXT), "start", "-p", str(port), "-H", "127.0.0.1"], env, ev.ROOT, Path(tmp) / "next.log")
 
-            def post(payload: dict) -> tuple[int, dict]:
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+            def post(payload: dict, token: str | None = None) -> tuple[int, dict]:
+                auth = {"Authorization": f"Bearer {token}"} if token else {}
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json", **auth}, method="POST")
                 try:
                     with urllib.request.urlopen(req, timeout=30) as r:
                         return r.status, json.loads(r.read())
@@ -69,6 +70,19 @@ class ProductionStart(unittest.TestCase):
             db = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(db["meta"]["auditAnchor"], anchor)  # not silently re-signed over the shortened log
             self.assertIn("ANCHOR_BROKEN", [e["action"] for e in db["audit_logs"]])
+
+    def test_cut_inbox_document_is_reported_and_needs_an_override(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            (inbox / "Langes_Handbuch.md").write_text("".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 206)), encoding="utf-8")
+            l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            status, body = post({"action": "sync_inbox"}, l2)
+            staged = body["report"]["staged"]
+            self.assertEqual((status, staged[0].get("truncated")), (200, "200 von 205 Abschnitten"))
+            status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
+            self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ const CONNECTOR: Actor = { email: "auto-connector@watched_inbox", role: "L2" };
 const CONNECTOR_AUTHOR = "Auto-Connector (watched_inbox)";
 
 type IngestOutcome =
-  | { kind: "staged"; file: string; diffId: string; conflicts: number }
+  | { kind: "staged"; file: string; diffId: string; conflicts: number; truncated?: string }
   | { kind: "skipped"; file: string; reason: string }
   | { kind: "failed"; file: string; error: string };
 
@@ -47,7 +47,8 @@ function ingestInTx(db: Db, file: string, digest: string, text: string, trigger:
     actor: CONNECTOR.email, role: "SYSTEM", action: "AUTO_CONNECTOR_SYNC", target: docName, status: "SUCCESS",
     detail: `${file} → ${out.diff.id} (SHA-256 ${digest.slice(0, 12)}…, ${out.diff.hunks.length} Chunk(s), ${out.diff.conflicts.length} Konflikt(e)) · Trigger: ${trigger}`,
   });
-  return { kind: "staged", file, diffId: out.diff.id, conflicts: out.diff.conflicts.length };
+  const truncated = out.diff.conflicts.find((c) => c.kind === "truncated")?.quote;
+  return { kind: "staged", file, diffId: out.diff.id, conflicts: out.diff.conflicts.length, ...(truncated ? { truncated } : {}) };
 }
 
 async function ingestInboxFile(file: string, trigger: string): Promise<IngestOutcome> {
@@ -71,7 +72,7 @@ export async function syncWatchedInbox(token: string | null): Promise<R<{ report
       console.error("[watched_inbox]", file, e);
       return { kind: "failed", file, error: "Datei konnte nicht verarbeitet werden." };
     });
-    if (out.kind === "staged") report.staged.push({ file, diffId: out.diffId, conflicts: out.conflicts });
+    if (out.kind === "staged") report.staged.push({ file, diffId: out.diffId, conflicts: out.conflicts, ...(out.truncated ? { truncated: out.truncated } : {}) });
     if (out.kind === "skipped") report.skipped.push({ file, reason: out.reason });
     if (out.kind === "failed") report.failed.push({ file, error: out.error });
   }

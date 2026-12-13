@@ -127,6 +127,8 @@ function authorLabel(a: Actor, p: StageInput): string {
   return (p.trustedAuthor ? p.author : `${base} · angegeben: ${p.author}`).slice(0, 120);
 }
 
+const MAX_STAGE_CHUNKS = 200; // per document; more is reported as a conflict, never cut silently (same in engine/staging.py)
+
 // Core of Pipeline A inside an open transaction (shared by manual staging and the watched-inbox connector).
 export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff; stats: StageStats }> {
   const t0 = performance.now();
@@ -137,7 +139,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
 
   const { title: docTitle, chunks } = chunkDocument(p.text);
   if (!chunks.length) return fail(422, "EMPTY_DOCUMENT", "Im Dokument wurde kein auswertbarer Text gefunden.");
-  const picked = chunks.slice(0, 200);
+  const picked = chunks.slice(0, MAX_STAGE_CHUNKS);
 
   const visible = db.live_chunks.filter((c) => ROLE_RANK[c.minRole] <= ROLE_RANK[a.role]);
   const draft = releaseStatus(p.docName, p.title || docTitle || "", p.text);
@@ -183,6 +185,11 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), seriesDocs, docFamily(p.docName), ROLE_RANK[a.role]))
       if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, c);
   const conflicts = [...merged.values()].sort((x, y) => y.similarity - x.similarity).slice(0, 6);
+  if (chunks.length > MAX_STAGE_CHUNKS) // never cut silently: shown first, released only by an override with a reason
+    conflicts.unshift({
+      id: uid("cf"), kind: "truncated", chunkId: "", docName: p.docName, section: "Dokumentumfang", quote: `${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
+      message: `Dokument zu lang: nur die ersten ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten sind im Diff; der Rest fehlt (und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.`,
+    });
   if (draft)
     conflicts.unshift({
       id: uid("cf"), kind: "draft", chunkId: "", docName: p.docName, section: "Dokumentstatus", quote: draft, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
@@ -193,7 +200,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
@@ -204,7 +211,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Chunk(s), ${conflicts.length} Konflikt(e), SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
   return {
     ok: true as const, diff,
-    stats: { chunks: picked.length, changed: hunks.length, unchanged, conflicts: conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } },
+    stats: { chunks: picked.length, changed: hunks.length, unchanged, conflicts: conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) }, ...(chunks.length > MAX_STAGE_CHUNKS ? { truncatedFrom: chunks.length } : {}) },
   };
 }
 
@@ -249,7 +256,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }
     const open = diff.conflicts.filter((c) => {
-      if (c.status === "open" || c.kind === "draft") return true;
+      if (c.status === "open" || c.kind) return true; // draft or truncated: only an override releases it
       const ticket = c.ticketId ? db.tickets.find((t) => t.id === c.ticketId) : null;
       return !ticket || ticket.status !== "resolved";
     });
