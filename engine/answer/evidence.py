@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .gate import Part
 from ..search.lexical import coverage, doc_title, section_title
-from ..search.normalize import TABLE_LABEL
+from ..search.normalize import INSTRUCTION_RE, TABLE_LABEL, fold
 
 PACK_SPANS = 8
 PACK_TOKENS = 2500
@@ -39,6 +39,8 @@ def entry_text(idx: "LexIndex", e: Entry) -> str:
 
 def entry_path(idx: "LexIndex", e: Entry) -> str:
     c = idx.chunks[e.chunk]
+    if c["section"] in (c.get("instr") or ()) or INSTRUCTION_RE.search(fold(c["section"])):  # a heading aimed at the AI stays out
+        return doc_title(c["docName"])
     return f"{doc_title(c['docName'])} › {section_title(c['section'])}"
 
 

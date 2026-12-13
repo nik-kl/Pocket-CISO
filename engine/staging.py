@@ -300,7 +300,7 @@ def stage_document(
         })
         flagged = injection_sentences(ch["content"], f"{doc_name} › {section}")
         if flagged is not None:  # present = classified; read by the index and the local engine, never shown
-            hunks[-1]["instr"] = flagged
+            hunks[-1]["instr"] = flagged + ([section] if injection_sentences(section, doc_name) else [])  # the heading goes into every prompt
         hunk_vecs[hid] = new_vecs[i]
     lat["diff"] = int((time.perf_counter() - t) * 1000)
     if not hunks:
