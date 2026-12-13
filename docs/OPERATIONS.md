@@ -2,7 +2,7 @@
 
 Kurzfassung für den Betrieb auf einem eigenen Rechner (Zielgerät: Mac Mini). Entwicklerdetails stehen in
 [AGENT_INDEX.md](./AGENT_INDEX.md), der Aufbau in [ARCHITECTURE_OVERVIEW.md](./ARCHITECTURE_OVERVIEW.md), die Holdout-Läufe in
-[HOLDOUT.md](./HOLDOUT.md).
+[OWNER_RUNS.md](./OWNER_RUNS.md).
 
 ## 1. Installation
 
