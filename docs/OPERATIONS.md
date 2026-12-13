@@ -38,16 +38,27 @@ Zwei Einstellungen des Ollama-Servers sind Voraussetzung für reproduzierbare An
 
 - `OLLAMA_NUM_PARALLEL=1`: genau eine Anfrage gleichzeitig.
 - `LLAMA_ARG_CACHE_RAM=0`: kein Prompt-Cache im Arbeitsspeicher. Mit Cache kann dieselbe Frage zwei verschiedene
-  Antworten bekommen, je nachdem, ob der Prompt aus dem Cache kommt (gemessen 2026-12-13: 1 von 40 Fragen). Kostet
-  im Median etwa 0,5 s je Antwort.
+  Antworten bekommen, je nachdem, ob der Prompt aus dem Cache kommt (gemessen 2026-12-13: 1 von 40 Fragen).
+  Kosten an Latenz (MacBook M3 Pro, p50/p95): 30B comp_1 4,0/6,7 → 4,9/7,7 s, comp_2 4,1/6,8 → 4,6/7,3 s;
+  7B comp_2 3,1/7,6 → 6,1/10,0 s. Die Antworten blieben sonst je Frage gleich.
+- Ab welcher Version: Die Variable wirkt nur, wenn Ollama das Modell über den mitgelieferten `llama-server` startet
+  (Serverlog: `using llama-server for model`); `llama-server` liest alle `LLAMA_ARG_*`-Variablen. Geprüft mit
+  Ollama 0.40.21 (llama-server-Build 59b716523), ältere Versionen nicht. Nachweis nach jedem Ollama-Update über das
+  Serverlog: `prompt cache is disabled` statt `prompt cache is enabled, size limit: 8192 MiB`.
 
 So setzen:
 
 - Ollama als Dienst im Terminal: `OLLAMA_NUM_PARALLEL=1 LLAMA_ARG_CACHE_RAM=0 ollama serve` (so gemessen).
-- Ollama als App: `launchctl setenv OLLAMA_NUM_PARALLEL 1` und `launchctl setenv LLAMA_ARG_CACHE_RAM 0`, danach die App
-  beenden und neu starten. Die Werte gelten bis zum nächsten Neustart des Rechners; für Dauerbetrieb in einen
-  LaunchAgent legen. Mit der App ist `LLAMA_ARG_CACHE_RAM` nicht geprüft: nach dem Start muss in
-  `~/.ollama/logs/server.log` die Zeile `prompt cache is disabled` stehen.
+- Ollama als App (Mac): `launchctl setenv OLLAMA_NUM_PARALLEL 1` und `launchctl setenv LLAMA_ARG_CACHE_RAM 0`, danach
+  die App beenden und neu starten. Die Werte gelten bis zum nächsten Neustart des Rechners. Mit der App ist
+  `LLAMA_ARG_CACHE_RAM` nicht gemessen: nach dem Start muss in `~/.ollama/logs/server.log` beim ersten Laden eines
+  Modells die Zeile `prompt cache is disabled` stehen
+  (`grep -E 'prompt cache is (dis|en)abled' ~/.ollama/logs/server.log | tail -1`).
+- Mac Mini (Dauerbetrieb): dieselben zwei Werte bei jedem Anmelden setzen, z. B. als LaunchAgent
+  `~/Library/LaunchAgents/local.ollama-env.plist` mit `ProgramArguments`
+  `/bin/sh -c "launchctl setenv OLLAMA_NUM_PARALLEL 1; launchctl setenv LLAMA_ARG_CACHE_RAM 0"` und
+  `RunAtLoad` = true; die Ollama-App danach starten (Anmeldeobjekt). Alternativ `ollama serve` als LaunchAgent mit
+  beiden Werten unter `EnvironmentVariables`. Danach die Logzeile oben prüfen.
 - Prüfen: `ps eww -o command= -p "$(lsof -ti tcp:11434 -sTCP:LISTEN | head -1)" | tr ' ' '\n' | grep -E 'OLLAMA_NUM_PARALLEL|LLAMA_ARG'`.
   Der Kopf jedes Eval-Berichts zeigt `OLLAMA_NUM_PARALLEL` des Servers und warnt, wenn der Wert nicht 1 ist.
 
