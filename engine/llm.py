@@ -34,6 +34,7 @@ class OllamaClient:
         self._lock = threading.Lock()
         self._tags: dict[str, tuple[list[str] | None, float]] = {}  # per server (chat, embeddings): model names, time of the probe
         self._dropped: set[str] = set()  # OPENAI_OPTIONAL parameters the server rejected
+        self._digests: dict[str, str] = {}  # Ollama: model name → digest of its weights
 
     def tags(self, force: bool = False, base: str = OLLAMA_BASE_URL) -> list[str] | None:
         with self._lock:
@@ -48,7 +49,9 @@ class OllamaClient:
                 else:
                     r = httpx.get(f"{base}/api/tags", timeout=2.0)
                     r.raise_for_status()
-                    names = [m["name"] for m in r.json().get("models", [])]
+                    models = r.json().get("models", [])
+                    names = [m["name"] for m in models]
+                    self._digests.update({m["name"]: m.get("digest", "") for m in models})
             except Exception:
                 names = None
             self._tags[base] = (names, time.monotonic())
@@ -75,6 +78,11 @@ class OllamaClient:
 
     def embed_model(self) -> str | None:
         return self._match(self.tags(base=EMBED_BASE_URL) or [], EMBED_MODEL)
+
+    def digest(self, model: str) -> str:
+        """What identifies the model's weights across restarts: the server's digest (Ollama), else the model name."""
+        self.tags()
+        return self._digests.get(model) or model
 
     def missing(self) -> list[str]:
         """Configured models a reachable server does not have (a server that is down is the offline mode, not an error)."""

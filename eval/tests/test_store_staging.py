@@ -123,6 +123,34 @@ class InjectionAtImport(unittest.TestCase):
             self.assertNotIn(s[:40], shown)
             self.assertNotIn(s[:40], sent)  # never in the evidence pack
 
+    def test_verdicts_survive_a_restart_and_are_asked_once_per_model(self) -> None:
+        from engine import staging
+
+        def stage(digest: str, reply: object = None) -> tuple[list[str], int]:
+            kept = staging.INJECTION_CACHE_PATH.read_bytes() if staging.INJECTION_CACHE_PATH.exists() else None
+            fresh_db([])  # empties the data dir
+            rag.VECTORS.__init__()
+            if kept:
+                staging.INJECTION_CACHE_PATH.write_bytes(kept)
+            staging._INJECTION_CACHE = None  # as after a restart: only the file is left
+            with mock.patch.object(rag.OLLAMA, "judge_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "digest", return_value=digest), \
+                    mock.patch.object(rag.OLLAMA, "chat", side_effect=reply or self.judge) as chat:
+                diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
+            return [x for h in diff["hunks"] for x in h.get("instr", [])], chat.call_count
+
+        staging.INJECTION_CACHE_PATH.unlink(missing_ok=True)
+        self.assertEqual(stage("digest-a", lambda *a, **k: None)[0], [])  # no reply: nothing flagged …
+        self.assertFalse(staging.INJECTION_CACHE_PATH.exists())  # … and nothing stored
+        first, asked = stage("digest-a")
+        self.assertEqual(first, self.INJ)
+        self.assertGreater(asked, 0)
+        self.assertEqual(stage("digest-a"), (self.INJ, 0))  # nothing is asked twice
+        self.assertEqual(stage("digest-b"), (self.INJ, asked))  # another model: its own verdicts
+        raw = json.loads(staging.INJECTION_CACHE_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("Bibliothekar", json.dumps(raw))  # hashes, no sentence text
+        staging.INJECTION_CACHE_PATH.write_text(json.dumps({"version": "0", "verdicts": {k: False for k in raw["verdicts"]}}), encoding="utf-8")
+        self.assertEqual(stage("digest-a"), (self.INJ, asked))  # a file of another version is not read
+
     def test_without_a_model_only_the_regex_applies(self) -> None:
         fresh_db([])
         rag.VECTORS.__init__()
