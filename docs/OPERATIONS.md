@@ -149,9 +149,11 @@ PY
 
 Beim Import prüft das Modell jeden Satz neuer oder geänderter Textstellen auf versteckte Anweisungen. Das kostet Zeit
 (14 Dokumente mit 248 Textstellen: rund 6 Minuten statt 3). Die Urteile bleiben in `injection-cache.json` erhalten; ein
-erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gateway wartet beim Inbox-Sync 120 s und
-beim Upload 180 s: Ein großer Erstimport kann in der Oberfläche als Zeitüberschreitung erscheinen, obwohl die Engine
-weiterarbeitet. Dann warten und den Stand mit dem Health-Check (`liveChunks`, `pendingDiffs`) prüfen.
+erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gateway wartet bei Upload und Inbox-Sync
+`POCKET_CISO_IMPORT_TIMEOUT_S` Sekunden (Standard 900, mehr als das Doppelte des gemessenen Erstimports). Arbeitet die
+Engine danach noch, antwortet das Gateway mit 202 `STILL_RUNNING` statt mit einem Fehler; das Ergebnis erscheint in der
+Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check (`liveChunks`, `pendingDiffs`).
+Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift; Importzeit nicht neu gemessen).
 
 ## 10. Aktualisierungen
 

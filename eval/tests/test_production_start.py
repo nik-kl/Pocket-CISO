@@ -1,8 +1,11 @@
 """Production start: the gateway refuses the demo passwords. Runs the real Next.js build (skipped without `npm run build`)."""
 from __future__ import annotations
 
+import http.server
 import json
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
 import unittest
 import urllib.error
@@ -84,6 +87,51 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual((status, staged[0].get("truncated")), (200, "200 von 205 Abschnitten"))
             status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
             self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
+
+    def test_import_still_running_is_no_timeout_error(self) -> None:
+        """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def reply(self, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                self.reply({"ok": True, "python": True, "ollama": {"connected": True}})
+
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/stage-file":  # forwarded upload: boundary and file content arrive intact
+                    return self.reply({"ok": True, "ct": self.headers.get("Content-Type"), "seen": b"Backups werden t" in body})
+                time.sleep(4)
+                self.reply({"ok": True, "report": {"inbox": "data/inbox", "scanned": 0, "staged": [], "skipped": [], "failed": []}})
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        backend = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=backend.serve_forever, daemon=True).start()
+        try:
+            with self.gateway(ev.PASSWORDS, PYTHON_BACKEND_URL=f"http://127.0.0.1:{backend.server_port}", POCKET_CISO_IMPORT_TIMEOUT_S="2") as (post, _):
+                l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+                status, body = post({"action": "sync_inbox"}, l2)
+                self.assertEqual((status, body.get("code")), (202, "STILL_RUNNING"))
+                files = {"file": ("Backup.md", "## §1 Fristen\nBackups werden täglich erstellt.\n".encode())}
+                form = {"action": "stage_file", "minRole": "L2"}
+                boundary = "----pcisotest"
+                parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in form.items()]
+                parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{n}"\r\nContent-Type: text/markdown\r\n\r\n'.encode() + d + b"\r\n" for n, d in files.values()]
+                data = b"".join(parts) + f"--{boundary}--\r\n".encode()
+                req = urllib.request.Request(f"{self.base}/api/v1", data=data, method="POST", headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Authorization": f"Bearer {l2}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    out = json.loads(r.read())
+                self.assertTrue(out["seen"])
+                self.assertTrue(out["ct"].startswith("multipart/form-data; boundary="))
+        finally:
+            backend.shutdown()
 
     def test_l2_never_reads_an_l3_clause_through_a_sync_ticket(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, data):
