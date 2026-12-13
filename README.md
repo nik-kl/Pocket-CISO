@@ -33,6 +33,8 @@ OLLAMA_NUM_PARALLEL=1 ollama serve             # one request at a time: required
 
 The UI and Python rule engine can still run when Ollama is unavailable.
 
+Operating the system on its own machine (models and digests, Ollama settings, GPU memory limit, health check, backup, updates, known limits): [docs/OPERATIONS.md](./docs/OPERATIONS.md) (German).
+
 ### 2. Start the system in demo mode
 
 Use two terminals from the repository root:
@@ -218,7 +220,7 @@ Run the mandated static checks:
 ```bash
 rm -f tsconfig.tsbuildinfo && npx tsc --noEmit && npm run build
 engine/.venv/bin/python -m compileall -q engine eval
-npm run test:engine                      # 115 tests, no Ollama needed
+npm run test:engine                      # 139 tests, no Ollama needed
 engine/.venv/bin/python eval/eval.py --label X [--company comp_2] --modes ollama,noollama,node   # dev eval → /tmp/pocket-ciso-rag/results/X
 ```
 

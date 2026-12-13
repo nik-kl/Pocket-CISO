@@ -1,0 +1,150 @@
+# Pocket CISO – Betriebsanleitung
+
+Kurzfassung für den Betrieb auf einem eigenen Rechner (Zielgerät: Mac Mini). Entwicklerdetails stehen in
+[AGENT_INDEX.md](./AGENT_INDEX.md), der Aufbau in [ARCHITECTURE_OVERVIEW.md](./ARCHITECTURE_OVERVIEW.md), die Holdout-Läufe in
+[HOLDOUT.md](./HOLDOUT.md).
+
+## 1. Installation
+
+```bash
+npm install
+python3 -m venv engine/.venv
+engine/.venv/bin/pip install -r engine/requirements.txt
+cp .env.example .env        # Platzhalter ersetzen: Secret (≥ 32 Zeichen), L2-/L3-Passwort (≥ 14 Zeichen), Datenordner
+```
+
+Ollama installieren und die Modelle laden:
+
+```bash
+ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M
+ollama pull bge-m3
+ollama pull qwen2.5:7b      # nur für das Ausweichprofil LLM_MODEL=qwen2.5:7b
+```
+
+## 2. Modelle und Digests
+
+| Modell | Zweck | Digest (`ollama list`) | Größe |
+|---|---|---|---|
+| `qwen3:30b-a3b-instruct-2507-q4_K_M` | Antwort- und Prüfmodell (Standard) | `19e422b02313` | 18 GB |
+| `qwen2.5:7b` | Ausweichprofil | `845dbda0ea48` | 4,7 GB |
+| `bge-m3` | Einbettungen | `790764642607` | 1,2 GB |
+
+Alle Messwerte in `docs/AGENT_INDEX.md` gelten für diese Digests. Weicht ein Digest ab, ist das eine neue Basislinie:
+vor dem Betrieb neu messen (`eval/eval.py`, der Berichtskopf nennt Modell und Digest).
+
+## 3. Ollama: eine Anfrage gleichzeitig, kein Prompt-Cache
+
+Zwei Einstellungen des Ollama-Servers sind Voraussetzung für reproduzierbare Antworten:
+
+- `OLLAMA_NUM_PARALLEL=1`: genau eine Anfrage gleichzeitig.
+- `LLAMA_ARG_CACHE_RAM=0`: kein Prompt-Cache im Arbeitsspeicher. Mit Cache kann dieselbe Frage zwei verschiedene
+  Antworten bekommen, je nachdem, ob der Prompt aus dem Cache kommt (gemessen 2026-12-13: 1 von 40 Fragen). Kostet
+  im Median etwa 0,5 s je Antwort.
+
+So setzen:
+
+- Ollama als Dienst im Terminal: `OLLAMA_NUM_PARALLEL=1 LLAMA_ARG_CACHE_RAM=0 ollama serve` (so gemessen).
+- Ollama als App: `launchctl setenv OLLAMA_NUM_PARALLEL 1` und `launchctl setenv LLAMA_ARG_CACHE_RAM 0`, danach die App
+  beenden und neu starten. Die Werte gelten bis zum nächsten Neustart des Rechners; für Dauerbetrieb in einen
+  LaunchAgent legen. Mit der App ist `LLAMA_ARG_CACHE_RAM` nicht geprüft: nach dem Start muss in
+  `~/.ollama/logs/server.log` die Zeile `prompt cache is disabled` stehen.
+- Prüfen: `ps eww -o command= -p "$(lsof -ti tcp:11434 -sTCP:LISTEN | head -1)" | tr ' ' '\n' | grep -E 'OLLAMA_NUM_PARALLEL|LLAMA_ARG'`.
+  Der Kopf jedes Eval-Berichts zeigt `OLLAMA_NUM_PARALLEL` des Servers und warnt, wenn der Wert nicht 1 ist.
+
+## 4. GPU-Speichergrenze (macOS)
+
+macOS gibt der GPU standardmäßig nur einen Teil des Arbeitsspeichers. Das 30B-Modell braucht mit `bge-m3` rund 19 GB.
+Reicht die Grenze nicht, rechnet Ollama teilweise auf der CPU (`ollama ps` zeigt dann nicht `100% GPU`) und wird langsam.
+
+```bash
+sysctl iogpu.wired_limit_mb                 # 0 = Systemstandard
+sudo sysctl iogpu.wired_limit_mb=26000      # Beispiel für einen Rechner mit 32 GB: 26 GB für die GPU
+```
+
+Der Wert wird bei jedem Neustart zurückgesetzt und muss dann neu gesetzt werden. Vor der Inbetriebnahme einmal
+`engine/.venv/bin/python eval/bench_hw.py` laufen lassen: Die Tabelle zeigt Prefill- und Generierungszeit, Tokens/s und den
+geladenen Speicher je Modell.
+
+Vergleichswerte vom Entwicklungsrechner (MacBook M3 Pro, 36 GB, am Netzteil, Grenze 0, 2026-12-13), Prompt mit rund
+1430 Tokens: 30B Prefill 2,8 s, 49 Tokens/s, 18,9 GB geladen (vollständig auf der GPU); 7B Prefill 4,8 s, 29 Tokens/s,
+4,8 GB geladen.
+
+## 5. Anderer LLM-Server (OpenAI-kompatibel), eigener Einbettungsserver
+
+- `LLM_API=openai` und `OLLAMA_BASE_URL=http://127.0.0.1:1234/v1` für LM Studio, vLLM oder llama.cpp. Das JSON-Schema der
+  Antwort wird als `response_format` gesendet; lehnt der Server das ab, steht einmal eine Warnung im Log und der Aufruf
+  läuft ohne Schema weiter.
+- `EMBED_BASE_URL` (Standard: `OLLAMA_BASE_URL`) für Einbettungen von einem anderen Server. Ein Wechsel des
+  Einbettungsmodells baut `data/vectors.json` neu auf.
+
+## 6. Start
+
+In beiden Terminals zuerst die Konfiguration laden, beide Prozesse brauchen dieselben Werte:
+
+```bash
+set -a; source .env; set +a
+export POCKET_CISO_ENV=production
+npm run engine                    # Terminal 1: Engine auf http://127.0.0.1:8000
+npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http://localhost:3000
+```
+
+Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
+Vor das Gateway gehört ein Reverse Proxy mit TLS (`TRUST_PROXY=1`; der Proxy muss `X-Forwarded-For` überschreiben).
+
+## 7. Health-Check
+
+```bash
+curl -s http://127.0.0.1:8000/health
+```
+
+- `"status": "ok"`: Engine läuft; `ollama.connected`, `ollama.llmModel` und `ollama.embedModel` zeigen den Modellstand.
+- `"status": "config_error"` mit `error` und `ollama.missingModels`: Ein eingestelltes Modell (`LLM_MODEL`, `JUDGE_MODEL`,
+  `EMBED_MODEL`) ist auf dem Server nicht installiert. Abfragen und Importe antworten dann mit 503
+  `MODEL_NOT_INSTALLED`; es wird nie ersatzweise ein anderes Modell verwendet. Abhilfe: Modellnamen prüfen oder das
+  Modell laden.
+- `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
+
+## 8. Sicherung
+
+Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
+(`pocket-ciso-db.json`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
+sich neu berechnen) und der Eingangsordner. Sichern bei gestoppter Engine oder über
+einen Dateisystem-Snapshot:
+
+```bash
+tar -czf pocket-ciso-data-$(date +%F).tgz -C "$(dirname "$POCKET_CISO_DATA_DIR")" "$(basename "$POCKET_CISO_DATA_DIR")"
+```
+
+Das Secret (`POCKET_CISO_SECRET`) steht nicht im Datenordner und muss getrennt verwahrt werden: Ohne dasselbe Secret
+lässt sich der Audit-Anker nach einer Wiederherstellung nicht prüfen. Sicherungen enthalten Richtlinientexte aller
+Rollen und gehören nur an Orte, die für L3 freigegeben sind.
+
+## 9. Importdauer
+
+Beim Import prüft das Modell jeden Satz neuer oder geänderter Textstellen auf versteckte Anweisungen. Das kostet Zeit
+(14 Dokumente mit 248 Textstellen: rund 6 Minuten statt 3). Die Urteile bleiben in `injection-cache.json` erhalten; ein
+erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gateway wartet beim Inbox-Sync 120 s und
+beim Upload 180 s: Ein großer Erstimport kann in der Oberfläche als Zeitüberschreitung erscheinen, obwohl die Engine
+weiterarbeitet. Dann warten und den Stand mit dem Health-Check (`liveChunks`, `pendingDiffs`) prüfen.
+
+## 10. Aktualisierungen
+
+- `npm audit` meldet für `next` 16.0.0–16.4.4 Schwachstellen mittlerer Stufe (installiert: 16.4.2, Stand 2026-12-13);
+  behoben ab 16.4.5.
+  Das Update ist bewusst nicht automatisch eingespielt: nach `npm install next@<gepatchte Version>` die Engine-Tests
+  (`npm run test:engine`), `npx tsc --noEmit`, `npm run build` und einen Eval-Lauf im Modus `node` ausführen.
+- Modelle nie nebenbei aktualisieren: Ein neuer Digest ist eine neue Basislinie (Abschnitt 2).
+
+## 11. Bekannte Grenzen
+
+- **Antwort aus verwandter Stelle, wenn die richtige fehlt.** Liegt die zutreffende Textstelle nicht unter den
+  Suchtreffern, kann eine verwandte Stelle wörtlich zitiert und als Antwort ausgegeben werden (anderer Gegenstand,
+  andere Behörde, Teilregel statt der ganzen Vorgabe). Jede Antwort zeigt Dokument und Abschnitt: bei Entscheidungen
+  mit Tragweite die Quelle öffnen.
+- **Falscher Satz aus der richtigen Stelle.** Selten beantwortet der Nachbarsatz derselben Textstelle eine angrenzende
+  Frage (Export bei Kündigung statt Löschung nach der Migration).
+- **Umformulierte Fragen** finden die Stelle seltener als Fragen in der Sprache der Richtlinie; die Engine lehnt dann
+  eher ab („Keine belegbare Antwort“), als zu raten.
+- **Widersprüche** zwischen Dokumenten werden nur bei abweichenden Zahlenwerten erkannt.
+- **Homoglyphen** (ähnlich aussehende Zeichen anderer Schriften) werden nicht normalisiert; unsichtbare
+  Unicode-Formatzeichen werden beim Import und in Fragen entfernt.
