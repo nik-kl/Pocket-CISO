@@ -237,4 +237,31 @@ Die letzte Zeile ist `BESTANDEN` (Rückgabewert 0) oder `NICHT BESTANDEN` (1); d
 
 Die Tabelle von `eval/bench_hw.py` am Ende dient nur dem Vergleich (Prefill, Tokens/s). Zahl der richtig beantworteten
 Fragen wird genannt, zählt aber nicht: Sie hängt vom Modell ab, nicht von der Maschine. Auf dem Entwicklungs-MacBook
-(M3 Pro, 36 GB) ist das Ergebnis erwartungsgemäß `NICHT BESTANDEN` allein wegen der Latenz (siehe unten).
+(M3 Pro, 36 GB) ist das Ergebnis `NICHT BESTANDEN` allein wegen der Latenz (Lauf vom 14.12.2026: Digests ok, 0 falsche
+Antworten, bytegleich, Speicher 19,6 GB, p50/p95 4,7/7,2 s).
+
+## 13. Last: gleichzeitige Nutzer (gemessen 14.12.2026)
+
+Aufbau: Gateway (`next start`) → Python-Engine → Ollama mit `OLLAMA_NUM_PARALLEL=1`, 30B, MacBook M3 Pro. Jeder Nutzer
+stellt 20 comp_2-Fragen ohne Pause (Stufe 1, dann Stufe 2, wie die Oberfläche); die Rate-Limits waren für die Messung
+praktisch abgeschaltet. Zeiten enthalten das Warten in der Schlange.
+
+| Nutzer gleichzeitig | Antwort p50 / p95 | Fundstellen (Stufe 1) p95 | Fehler | vom Ersatz beantwortet | Antwort zu Fundstellen herabgestuft | Durchsatz |
+|---|---|---|---|---|---|---|
+| 1 | 4,7 / 7,6 s | 0,05 s | 0 | 0 von 20 | 0 | 15 Fragen/min |
+| 3 | 12,0 / 21,3 s | 0,21 s | 0 | 1 von 60 | 5 von 60 | 14 Fragen/min |
+| 5 | 14,0 / 23,9 s | 0,26 s | 0 | 3 von 100 | 30 von 100 | 22 Fragen/min* |
+
+\* höher nur, weil abgebrochene Modellaufrufe schnell enden. Speicher in allen drei Läufen: Ollama 19,6 GB, Engine und
+Gateway je etwa 0,1 GB.
+
+Was passiert: Ollama bearbeitet eine Anfrage nach der anderen. Wartet ein Modellaufruf länger als `LLM_TIMEOUT` (14 s),
+gibt die Engine statt der Antwort die Fundstellen aus („nicht als Antwort bestätigt“); dauert die ganze Anfrage länger
+als 25 s, antwortet das Gateway über die einfache Ersatz-Engine. Es entstehen keine Fehler und keine falschen Antworten,
+aber ab drei Nutzern, die ohne Pause fragen, gehen Antworten verloren – ohne Hinweis, dass Überlast der Grund ist.
+
+Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
+gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
+ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
+abarbeiten. Offen (nicht gebaut): eine Warteschlange in der Engine, die die Wartezeit nicht als Modellzeit zählt und
+dem Nutzer „Platz n“ zeigt.

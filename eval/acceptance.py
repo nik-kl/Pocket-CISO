@@ -71,6 +71,7 @@ def main() -> int:
     for ok, line in checks:
         print(("ok    " if ok else "FEHLT ") + line)
     print(f"richtig beantwortet {metrics['correct_answerable']}/{metrics['answerable']}, richtig abgelehnt {metrics['correct_abstain']}/{metrics['unanswerable']} (nur zur Information)")
+    sys.stdout.flush()
     if not args.no_bench:
         subprocess.run([sys.executable, str(HERE / "bench_hw.py"), "--models", LLM_MODEL, "--runs", "1", "--note", "acceptance"])
     passed = all(ok for ok, _ in checks)
