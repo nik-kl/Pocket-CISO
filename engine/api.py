@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, OLLAMA_BASE_URL
+from engine.store import actor_for, locked_db
 
 
 @asynccontextmanager
@@ -130,6 +131,16 @@ def query_fast(body: QueryBody, authorization: str | None = Header(default=None)
     return rag.run_fast(bearer(authorization), body.question)
 
 
+def _parse_upload(token: str | None, name: str, data: bytes) -> str:
+    try:
+        return rag.parse_document(name, data)
+    except rag.ApiError as e:  # an unreadable, encrypted or oversized upload leaves a trace: who sent what
+        with locked_db() as db:
+            actor = actor_for(db, token)
+            rag.append_audit(db, actor["email"], actor["role"], "UPLOAD_REJECTED", name, "FAILED", f"{e.code}: {e.error}")
+        raise
+
+
 @app.post("/stage-file")
 async def stage_file(request: Request, authorization: str | None = Header(default=None)) -> dict:
     """Pipeline A — multipart (file + author + minRole [+ replaces, title]) OR JSON text."""
@@ -151,7 +162,7 @@ async def stage_file(request: Request, authorization: str | None = Header(defaul
         if upload is not None and hasattr(upload, "read"):
             data = await upload.read(rag.MAX_UPLOAD_BYTES + 1)
             name = rag.safe_doc_name(getattr(upload, "filename", "") or "upload.txt")
-            text = await run_in_threadpool(rag.parse_document, name, data)
+            text = await run_in_threadpool(_parse_upload, token, name, data)
         elif text_field.strip():
             name = rag.safe_doc_name(str(form.get("docName") or "Eingefuegter_Text.md"))
             text = text_field

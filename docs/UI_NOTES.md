@@ -48,6 +48,7 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
 |---|---|---|
 | Toast nach „Sync Inbox“ mit `report.failed` | nicht im Browser geprüft | je Datei Name und `error` nennen, als Warnung (kein Fehler des Syncs) |
 | Audit-Log-Zeile `INBOX_FAILED` | gewöhnliche Zeile mit Status `FAILED` | hervorheben wie andere `FAILED`-Zeilen; `target` ist ein Dateiname, kein Dokument |
+| Audit-Log-Zeile `UPLOAD_REJECTED` (neu, nur Python) | gewöhnliche Zeile | wie `INBOX_FAILED`: ein abgelehnter Upload (defekt, verschlüsselt, zu groß), `detail` = Code und Fehlertext |
 | Hintergrund-Sync (alle 30 s, nur Python) | kein Hinweis in der UI | optional: Zähler „n Dateien im Inbox-Ordner fehlerhaft“ aus den Audit-Zeilen |
 
 ## 4. Sonstiges aus Runde 2

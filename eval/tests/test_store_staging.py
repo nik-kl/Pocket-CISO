@@ -305,6 +305,18 @@ class LoneSurrogate(unittest.TestCase):
             self.assertEqual((r.status_code, r.json().get("code")), (400, "BAD_UNICODE"), path)
 
 
+class RejectedUpload(unittest.TestCase):
+    def test_unreadable_upload_leaves_an_audit_entry(self) -> None:  # who sent the zip bomb / the broken PDF
+        from fastapi.testclient import TestClient
+        from engine.api import app
+        fresh_db([])
+        r = TestClient(app).post("/stage-file", data={"minRole": "L2"}, files={"file": ("../Kaputt.pdf", b"%PDF-1.4 abgeschnitten", "application/pdf")},
+                                 headers={"Authorization": f"Bearer {token('L2')}"})
+        self.assertEqual((r.status_code, r.json().get("code")), (422, "PDF_UNREADABLE"))
+        log = [(e["actor"], e["action"], e["target"], e["status"]) for e in rag.read_db()["audit_logs"]]
+        self.assertEqual(log, [("admin@company.at", "UPLOAD_REJECTED", "Kaputt.pdf", "FAILED")])
+
+
 class Rbac(unittest.TestCase):
     def test_expired_forged_and_role_swapped_tokens_are_refused(self) -> None:
         from engine.store import verify_token
