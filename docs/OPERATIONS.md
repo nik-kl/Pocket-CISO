@@ -166,7 +166,7 @@ lokalen Ersatzpfad. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md]
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
 bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
-Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten), wird einmal
+Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten, zu groß), wird einmal
 verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
 im Sync-Bericht steht sie weiter unter „failed“. Vorübergehende Fehler (5xx, etwa Ollama nicht erreichbar; 409, Live-Version
 während der Analyse geändert) zählen nicht dazu und werden beim nächsten Durchlauf erneut versucht.

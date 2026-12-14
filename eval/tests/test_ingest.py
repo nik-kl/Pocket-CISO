@@ -336,3 +336,19 @@ class InboxFailures(unittest.TestCase):
             self.assertFalse([e for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"])
         finally:
             doc.unlink()
+
+    def test_oversized_file_is_audited_once(self) -> None:
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        big = inbox.INBOX_DIR / "gross.md"
+        big.write_text("x" * 50, encoding="utf-8")
+        try:
+            with mock.patch.object(inbox, "MAX_UPLOAD_BYTES", 10):
+                first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+            self.assertEqual((first, [e["file"] for e in second]), (second, ["gross.md"]))
+            self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["gross.md"])
+        finally:
+            big.unlink()

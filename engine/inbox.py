@@ -32,14 +32,22 @@ def _remember_ingested(file: str, digest: str) -> None:
         db["meta"].setdefault("ingestedFiles", {})[file] = digest
 
 
+def _remember_failed(file: str, digest: str, error: str) -> str:
+    """The file itself is the problem: remembered with its hash and audited once, tried again only after it changes."""
+    with locked_db() as db:
+        db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error}
+        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", error)
+    return error
+
+
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     """Dedupe by hash / pending diff, then stage. Returns ("staged", diff) | ("skipped", reason) | ("failed", error)."""
     name = path.name
     doc_name = safe_doc_name(name)
-    if path.stat().st_size > MAX_UPLOAD_BYTES:
-        return "failed", f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB."
-    data = path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
+    size = path.stat().st_size
+    big = size > MAX_UPLOAD_BYTES  # not read: remembered by its size
+    data = b"" if big else path.read_bytes()
+    digest = f"size:{size}" if big else hashlib.sha256(data).hexdigest()
 
     db = read_db()
     if db["meta"].get("ingestedFiles", {}).get(name) == digest:
@@ -49,6 +57,8 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
         return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
+    if big:
+        return "failed", _remember_failed(name, digest, f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
 
     try:
         text = parse_document(name, data)
@@ -59,9 +69,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     except ApiError as e:
         if e.code != "NO_CHANGES":
             if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
-                with locked_db() as dbw:
-                    dbw["meta"].setdefault("failedFiles", {})[name] = {"sha256": digest, "error": e.error}
-                    append_audit(dbw, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
+                _remember_failed(name, digest, e.error)
             return "failed", e.error
         _remember_ingested(name, digest)
         return "skipped", "identisch mit der Live-Version"
