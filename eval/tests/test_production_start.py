@@ -88,6 +88,18 @@ class ProductionStart(unittest.TestCase):
             status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
             self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
 
+    def test_broken_inbox_file_is_handled_and_audited_once(self) -> None:  # Node engine, mirrors engine/inbox.py
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            (inbox / "Leer.md").write_text(" \n", encoding="utf-8")
+            l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+            reports = [post({"action": "sync_inbox"}, l2)[1]["report"]["failed"] for _ in range(3)]
+            self.assertEqual(reports, [[{"file": "Leer.md", "error": "Im Dokument wurde kein auswertbarer Text gefunden."}]] * 3)
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], ["Leer.md"])
+            self.assertIn("Leer.md", db["meta"]["failedFiles"])
+
     def test_import_still_running_is_no_timeout_error(self) -> None:
         """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""
         class Slow(http.server.BaseHTTPRequestHandler):

@@ -35,12 +35,21 @@ Nicht beantwortete, aber beantwortbare Fragen enden als Fundstellen-Liste oder A
 Die Entwicklungsdaten wurden beim Bauen benutzt; belastbar sind erst die Holdout-Zahlen.
 
 **Hardware und Latenz (MacBook M3 Pro, 36 GB – nicht das Zielgerät).** Speicher 18,7 GB (30B + bge-m3).
-Antwort p50/p95: 4,9/7,7 s (comp_1), 4,6/7,1 s (comp_2); mit 7B 6,2/9,9 s. Fundstellen (Stufe 1): p50 0,03 s.
+Antwort p95 6,1–7,7 s auf MacBook M3 Pro ohne Prompt-Cache (p50 4,3–4,9 s; mit 7B p95 9,9 s); Ziel ≤ 6 s auf Zielhardware, noch
+ungemessen. Fundstellen (Stufe 1): p50 0,03 s.
 Gleiche Frage, gleiche Antwort: 20 Fragen in vier Durchgängen bytegleich (nur mit `OLLAMA_NUM_PARALLEL=1` und `LLAMA_ARG_CACHE_RAM=0`).
 
 **Bekannte Grenzen.**
-- Anders formulierte Fragen: Nur etwa jede dritte wird beantwortet, und dort entstehen die falschen Antworten (3 von 40): Das Modell antwortet aus einer Nachbarstelle. Vier Verfahren dagegen wurden am 14.12.2026 vorregistriert geprüft; keines bestand.
+- Anders formulierte Fragen: Nur etwa jede dritte wird beantwortet, und dort entstehen die falschen Antworten (3 von 40): Das Modell antwortet aus einer Nachbarstelle. Siehe „Geprüfte und verworfene Verfahren“.
 - Widersprüche zwischen Dokumenten werden nur bei unterschiedlichen Zahlenwerten erkannt (comp_1 16/19, comp_2 1/4).
 - Ein Benutzer, eine Anfrage gleichzeitig; Import eines Dokumentbestands dauert Minuten (comp_2: 7 Minuten beim ersten Mal); keine asynchronen Import-Jobs.
 - JSON-Datei statt Datenbank; L2 sieht im Audit-Log auch Namen von L3-Dokumenten.
 - Die Bestandsprüfung gegen einen Anforderungskatalog ist eine Vorsortierung (11 von 15 Einstufungen richtig), kein Urteil.
+
+**Geprüfte und verworfene Verfahren (14.12.2026).** Jedes wurde vor dem ersten Lauf vorregistriert (`eval/prereg/`), mit
+einer festen Konfiguration; die bekannten Datensätze dienten nur als Schadensprüfung.
+- A Kontext-Kopf beim Einbetten (Titel und Gliederungspfad vor dem Abschnitt): eine neue falsche Antwort auf comp_1 → verworfen.
+- B Paket auf 5 Stellen begrenzt: die richtige Stelle fehlte bei drei Paraphrasen mehr im Paket → verworfen, ohne Antwortläufe.
+- C Erst Stellen auswählen, dann antworten: zwei neue falsche Antworten und eine verlorene Ablehnung → verworfen.
+- D Zweiter Aufruf mit umgekehrter Paketreihenfolge: keine neue falsche Antwort, aber p95 6,1 → 10,6 s und neun richtige weniger auf comp_1 → verworfen.
+- E Bestandsprüfung über den ganzen Bestand statt nur das Paket: eine Einstufung besser, eine neu falsch (11/15 bleibt) → verworfen.

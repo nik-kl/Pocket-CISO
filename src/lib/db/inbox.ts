@@ -29,18 +29,30 @@ async function listInbox(): Promise<string[]> {
   return entries.filter((e) => e.isFile() && !e.name.startsWith(".") && INBOX_EXT.test(e.name)).map((e) => e.name).sort();
 }
 
+// The file itself is the problem: remembered with its hash and audited once, tried again only after it changes
+// (mirrors _remember_failed in engine/inbox.py).
+function failedOnce(db: Db, file: string, digest: string, error: string): IngestOutcome {
+  const known = db.meta.failedFiles?.[file];
+  if (known?.sha256 === digest) return { kind: "failed", file, error: known.error };
+  (db.meta.failedFiles ??= {})[file] = { sha256: digest, error };
+  appendAudit(db, { actor: CONNECTOR.email, role: "SYSTEM", action: "INBOX_FAILED", target: file, status: "FAILED", detail: error });
+  return { kind: "failed", file, error };
+}
+
 // One transaction per file: dedupe by hash / pending diff → stage → remember hash → audit.
 function ingestInTx(db: Db, file: string, digest: string, text: string, trigger: string): IngestOutcome {
   const docName = safeDocName(file);
   if (db.meta.ingestedFiles[file] === digest) return { kind: "skipped", file, reason: "unverändert seit dem letzten Sync" };
   if (db.staged_diffs.some((d) => d.status === "pending" && d.docName === docName)) return { kind: "skipped", file, reason: "bereits in der Staging-Queue" };
+  const known = db.meta.failedFiles?.[file];
+  if (known?.sha256 === digest) return { kind: "failed", file, error: known.error }; // same bytes fail the same way: not staged again
 
   const out = stageInTx(db, CONNECTOR, { docName, title: "", text, minRole: "L2", author: CONNECTOR_AUTHOR, trustedAuthor: true });
   if (isFail(out) && out.code === "NO_CHANGES") {
     db.meta.ingestedFiles[file] = digest;
     return { kind: "skipped", file, reason: "identisch mit der Live-Version" };
   }
-  if (isFail(out)) return { kind: "failed", file, error: out.error };
+  if (isFail(out)) return out.status === 409 ? { kind: "failed", file, error: out.error } : failedOnce(db, file, digest, out.error); // a 409 may pass
 
   db.meta.ingestedFiles[file] = digest;
   appendAudit(db, {
@@ -54,7 +66,8 @@ function ingestInTx(db: Db, file: string, digest: string, text: string, trigger:
 async function ingestInboxFile(file: string, trigger: string): Promise<IngestOutcome> {
   if (!TEXT_EXT.test(file)) return { kind: "failed", file, error: "PDF/DOCX-Parsing benötigt das Python-Backend." };
   const full = path.join(INBOX_DIR, file);
-  if ((await fs.stat(full)).size > MAX_INBOX_BYTES) return { kind: "failed", file, error: "Datei größer als 10 MB." };
+  const size = (await fs.stat(full)).size;
+  if (size > MAX_INBOX_BYTES) return transact((db) => failedOnce(db, file, `size:${size}`, "Datei größer als 10 MB.")); // not read
   const data = await fs.readFile(full);
   const digest = crypto.createHash("sha256").update(data).digest("hex");
   const text = data.toString("utf8").replace(/^\uFEFF/, "");
