@@ -305,6 +305,25 @@ class LoneSurrogate(unittest.TestCase):
             self.assertEqual((r.status_code, r.json().get("code")), (400, "BAD_UNICODE"), path)
 
 
+class RestoreCheck(unittest.TestCase):
+    def test_good_state_passes_and_every_tampering_is_named(self) -> None:
+        import restore_check
+        from engine.store import locked_db
+        fresh_db([("Backup.md", "§1 Frist", "L1", "Backups werden täglich erstellt.")])
+        with locked_db() as db:
+            rag.append_audit(db, "ciso@company.at", "L3", "TEST", "x", "SUCCESS")
+            rag.append_audit(db, "ciso@company.at", "L3", "TEST", "y", "SUCCESS")
+        self.assertEqual(restore_check.problem("Wann werden Backups erstellt?"), "")
+        good = rag.read_db()
+        for change, expected in ((lambda d: d["audit_logs"][0].update(actor="x@y.at"), "Audit-Kette gebrochen bei AUD-0001"),
+                                 (lambda d: d["audit_logs"].pop(), "Audit-Anker"),
+                                 (lambda d: d["live_chunks"][0].update(content="Backups sind freiwillig."), "Inhalts-Hash")):
+            db = json.loads(json.dumps(good))
+            change(db)
+            rag.write_db(db)
+            self.assertIn(expected, restore_check.problem())
+
+
 class RejectedUpload(unittest.TestCase):
     def test_unreadable_upload_leaves_an_audit_entry(self) -> None:  # who sent the zip bomb / the broken PDF
         from fastapi.testclient import TestClient

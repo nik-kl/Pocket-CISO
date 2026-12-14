@@ -128,6 +128,7 @@ einen Dateisystem-Snapshot:
 
 ```bash
 tar -czf pocket-ciso-data-$(date +%F).tgz -C "$(dirname "$POCKET_CISO_DATA_DIR")" "$(basename "$POCKET_CISO_DATA_DIR")"
+shasum -a 256 pocket-ciso-data-$(date +%F).tgz > pocket-ciso-data-$(date +%F).tgz.sha256   # gehört zur Sicherung
 ```
 
 Das Secret (`POCKET_CISO_SECRET`) steht nicht im Datenordner und muss getrennt verwahrt werden: Ohne dasselbe Secret
@@ -148,6 +149,29 @@ with locked_db() as db:
     db["meta"].pop("anchorBroken", None)
 PY
 ```
+
+### Wiederherstellung (geprobt am 14.12.2026 mit dem comp_2-Bestand)
+
+1. Prüfsumme des Archivs prüfen – **vor** dem Entpacken. `tar` auf macOS entpackt ein beschädigtes Archiv ohne
+   Fehlermeldung und mit Rückgabewert 0 (in der Probe: 64 überschriebene Bytes, `vectors.json` danach still verändert):
+   ```bash
+   shasum -a 256 -c pocket-ciso-data-2026-12-14.tgz.sha256      # muss „OK“ melden
+   ```
+2. In einen leeren Ordner entpacken (nie über den laufenden Datenordner): `mkdir kopie && tar -xzf <archiv> -C kopie`.
+3. Zustand prüfen, mit demselben Secret wie das Quellsystem; die Frage ist frei wählbar und muss Fundstellen liefern:
+   ```bash
+   POCKET_CISO_DATA_DIR=$PWD/kopie/data POCKET_CISO_SECRET=… engine/.venv/bin/python eval/restore_check.py "Wie viele Zeichen muss ein Passwort haben?"
+   ```
+   `BESTANDEN` (Rückgabewert 0) heißt: Datenbank lesbar, Audit-Kette lückenlos, Anker passt, jeder Abschnitt hat seinen
+   Inhalts-Hash, `vectors.json` lesbar, die Frage findet Stellen. Sonst `NICHT BESTANDEN: <Grund>` und Rückgabewert 1.
+4. Engine und Gateway stoppen, Datenordner ersetzen, starten, Health-Check (Abschnitt 7).
+
+Ergebnis der Probe: gute Sicherung → BESTANDEN (33 Audit-Einträge, 248 Abschnitte, Frage mit Fundstellen). Laut
+gescheitert sind: beschädigtes Archiv (Prüfsumme `FAILED`; trotzdem entpackt: „vectors.json ist beschädigt“), anderes
+Secret („Audit-Anker passt nicht“), ein veränderter Audit-Eintrag („Audit-Kette gebrochen bei AUD-0006“), ein veränderter
+Richtliniensatz („Abschnitt mit falschem Inhalts-Hash“). Nicht erkennbar ohne Prüfsumme: veränderte Zahlen in einer
+weiterhin lesbaren `vectors.json` – im Zweifel die Datei löschen, sie wird beim Start neu berechnet. Die Frage in der
+Probe lief ohne Sprachmodell (Stufe 1).
 
 ## 9. Importdauer
 
