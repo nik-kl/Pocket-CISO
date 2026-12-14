@@ -58,7 +58,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
-            if e.status < 500:  # the file itself is the problem (a 5xx may pass: Ollama down); remembered and audited once
+            if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
                 with locked_db() as dbw:
                     dbw["meta"].setdefault("failedFiles", {})[name] = {"sha256": digest, "error": e.error}
                     append_audit(dbw, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)

@@ -320,3 +320,19 @@ class InboxFailures(unittest.TestCase):
                 self.assertEqual(parse.call_count, 2)
         finally:
             bad.unlink()
+
+    def test_passing_conflict_is_retried_and_not_audited(self) -> None:  # 409 STALE_BASE says "submit again": not the file's fault
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        doc = inbox.INBOX_DIR / "Regel.md"
+        doc.write_text("## §1 Frist\nBackups werden täglich erstellt.\n", encoding="utf-8")
+        try:
+            with mock.patch.object(inbox, "stage_document", side_effect=rag.ApiError(409, "STALE_BASE", "Bitte erneut einreichen.")) as stage:
+                rag.sync_watched_inbox(None, system=True)
+                rag.sync_watched_inbox(None, system=True)
+            self.assertEqual(stage.call_count, 2)
+            self.assertFalse([e for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"])
+        finally:
+            doc.unlink()

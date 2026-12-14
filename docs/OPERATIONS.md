@@ -168,7 +168,8 @@ vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit kna
 bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten), wird einmal
 verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
-im Sync-Bericht steht sie weiter unter „failed“. Ausfälle der Engine (5xx, etwa Ollama nicht erreichbar) zählen nicht dazu.
+im Sync-Bericht steht sie weiter unter „failed“. Vorübergehende Fehler (5xx, etwa Ollama nicht erreichbar; 409, Live-Version
+während der Analyse geändert) zählen nicht dazu und werden beim nächsten Durchlauf erneut versucht.
 
 ## 10. Aktualisierungen
 
