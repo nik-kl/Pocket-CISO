@@ -27,3 +27,9 @@ if p95 breaks the rule the candidate fails and that is the result.
 Latency p50 4.3 → 3.8 s, **p95 6.1 → 10.6 s** (rule: baseline + 0.3 s): every answered question pays a second full
 call. Check 5 failed on the first set; comp_2, comp_1, 7B and catalogue were not run before the decision (fail fast).
 The verdict stands whatever later runs show.
+
+### After the decision, for the record only (same night, verdict unchanged)
+
+comp_2 30B: 13/30 → 12/30 (lost D2-14), 0 false, abstentions 10/10, deterministic, p50/p95 4.6/7.1 → 6.6/12.5 s.
+comp_1 30B: 144/205 → 135/205, 0 false, abstentions 39/39, p50/p95 4.9/7.7 → 8.2/13.3 s. The check removes one false
+answer on the paraphrases and costs nine correct answers on comp_1 plus about double the latency.
