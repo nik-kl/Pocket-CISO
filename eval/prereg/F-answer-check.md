@@ -56,3 +56,12 @@ evaluation per answered question; the existing check call costs 0.7–1.3 s at p
 **Decision.** Pass → code behind the switch, default off, 7B on comp_2, paired holdout command in docs/OWNER_RUNS.md.
 Fail → code stays out of the repo, patch in the notes, result here and in docs/AGENT_INDEX.md. No gain is claimed on
 these sets. Failure cases are read only after the decision.
+
+## Crash fix (2026-12-14, before any valid run)
+
+The first run (paraphrases, label `n3F-pp-30b`) withheld every answer: 0/32 answered, 0 false. Cause, checked on an
+invented example that plainly contains its answer and not on any question of the sets: with "max 4 tokens" the model's
+reply is cut to `BEANTWORT` (the word needs 5 tokens, `done_reason: length`), so "a reply starting with BEANTWORTET" could
+never occur — the check could only say NICHT. That is a defect of this file's parameter, not a finding about the method.
+Fix: max 8 tokens; prompt, pass rule and everything else unchanged. `n3F-pp-30b` is void (stopped during the next set);
+the valid runs carry the labels `n3Fb-*`. No result of the void run was used to change anything else.

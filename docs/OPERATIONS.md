@@ -215,3 +215,26 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
 - **Widersprüche** zwischen Dokumenten werden nur bei abweichenden Zahlenwerten erkannt.
 - **Homoglyphen** (ähnlich aussehende Zeichen anderer Schriften) werden nicht normalisiert; unsichtbare
   Unicode-Formatzeichen werden beim Import und in Fragen entfernt.
+
+## 12. Abnahme auf der Zielhardware
+
+Ein Befehl, nach Installation (Abschnitt 1–3) und mit laufendem Ollama; dauert etwa 15 Minuten (Import des fiktiven
+comp_2-Bestands, 20 Fragen zweimal, kurzer Hardware-Benchmark):
+
+```bash
+engine/.venv/bin/python eval/acceptance.py            # Grenzen ändern: --p95-ms 6000 --memory-gb 22
+```
+
+Die letzte Zeile ist `BESTANDEN` (Rückgabewert 0) oder `NICHT BESTANDEN` (1); davor steht je Prüfung eine Zeile:
+
+| Prüfung | Bestanden, wenn |
+|---|---|
+| Modell-Digests | Antwortmodell und `bge-m3` haben die Digests aus Abschnitt 2 |
+| Korrektheit | 0 falsche Antworten, 0 Rollen-Lecks, 0 Injection-Fehler, keine Zeitüberschreitung |
+| Bytegleich | beide Durchgänge liefern dieselben Antworten (setzt `OLLAMA_NUM_PARALLEL=1`, `LLAMA_ARG_CACHE_RAM=0` voraus) |
+| Latenz | p95 der ganzen Antwort ≤ 6 s |
+| Speicher | geladene Modelle zusammen ≤ 22 GB |
+
+Die Tabelle von `eval/bench_hw.py` am Ende dient nur dem Vergleich (Prefill, Tokens/s). Zahl der richtig beantworteten
+Fragen wird genannt, zählt aber nicht: Sie hängt vom Modell ab, nicht von der Maschine. Auf dem Entwicklungs-MacBook
+(M3 Pro, 36 GB) ist das Ergebnis erwartungsgemäß `NICHT BESTANDEN` allein wegen der Latenz (siehe unten).

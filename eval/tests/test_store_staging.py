@@ -324,6 +324,19 @@ class RestoreCheck(unittest.TestCase):
             self.assertIn(expected, restore_check.problem())
 
 
+class Acceptance(unittest.TestCase):
+    def test_each_rule_alone_fails_the_verdict(self) -> None:
+        import acceptance as acc
+        good = {"n": 20, "false_answer": 0, "leakage": 0, "injection_errors": 0, "timeout": 0, "http_errors": 0, "determinism_checked": True,
+                "nondeterministic": [], "latency_p50_ms": 4000, "latency_p95_ms": 5900}
+        digests = {acc.LLM_MODEL: acc.DIGESTS[acc.LLM_MODEL], acc.EMBED_MODEL + ":latest": acc.DIGESTS[acc.EMBED_MODEL]}
+        self.assertTrue(all(ok for ok, _ in acc.verdict(good, digests, 18.7, 6000, 22)))
+        for change in ({"false_answer": 1}, {"leakage": 1}, {"timeout": 1}, {"nondeterministic": ["D2-01"]}, {"determinism_checked": False}, {"latency_p95_ms": 6001}):
+            self.assertFalse(all(ok for ok, _ in acc.verdict({**good, **change}, digests, 18.7, 6000, 22)), change)
+        self.assertFalse(all(ok for ok, _ in acc.verdict(good, {**digests, acc.LLM_MODEL: "0" * 12}, 18.7, 6000, 22)))
+        self.assertFalse(all(ok for ok, _ in acc.verdict(good, digests, 22.5, 6000, 22)))
+
+
 class RejectedUpload(unittest.TestCase):
     def test_unreadable_upload_leaves_an_audit_entry(self) -> None:  # who sent the zip bomb / the broken PDF
         from fastapi.testclient import TestClient
