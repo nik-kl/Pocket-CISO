@@ -17,7 +17,7 @@ zeigt allein ein gepaarter Lauf des Eigentümers auf dem Holdout: dieselben Frag
 **Vorregistrierung.** Jede neue Methode bekommt vor dem ersten Lauf eine Datei in `eval/prereg/`, per Commit
 festgeschrieben: Vermutung, allgemeiner Wirkmechanismus, eine feste Einstellung mit Begründung aus dem Prinzip (nicht aus
 Daten) und die Regel, wann sie durchfällt. Danach wird nichts mehr angepasst; es gibt keinen zweiten Versuch mit anderen
-Werten. Das Ergebnis wird angehängt, auch wenn es negativ ist. Bisher sind so sieben Verfahren geprüft worden.
+Werten. Das Ergebnis wird angehängt, auch wenn es negativ ist. Bisher sind so sieben Verfahren geprüft worden; keines hat bestanden.
 
 **Schadensprüfung.** Eine Methode fällt durch, wenn sie auf irgendeinem bekannten Satz eine neue falsche Antwort
 erzeugt, eine richtige Ablehnung verliert, die Antwortzeit (p95) um mehr als 0,3 s erhöht, mehr als 22 GB Speicher
