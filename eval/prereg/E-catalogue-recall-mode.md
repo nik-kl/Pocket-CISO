@@ -21,3 +21,18 @@ contradiction rule looks at every passage the role may see. No words, no corpus 
 hand against the corpus. Reference: 11/15 right; wrong BCM-01, -04, -05 ("nicht belegt" although documented) and BCM-02
 ("belegt", contradiction missed). Adopt `--recall` only if more than 11 rows are right and no row that was right
 becomes wrong. Otherwise the flag does not enter the repo.
+
+## Result (2026-12-14) — not adopted, `--recall` not in the repo
+
+15 requirements against comp_2, 30B, every row read against the corpus: 8 belegt · 0 widersprüchlich · 7 nicht belegt
+(reference 7 · 0 · 8).
+- BCM-05 "nicht belegt" → "belegt" with the right passages (Backup-Konzept §3: quarterly sample restore, yearly full
+  test): now right.
+- BCM-01 and BCM-04 still "nicht belegt" although documented; BCM-02 still "belegt" with RTO 8 h, the contradiction
+  (4 Stunden in the Notfallplan) is not found even over all windows of the role view.
+- BCM-15 was right and is now wrong in content: the answer says the Kundenservice communicates "mit Kunden und Presse",
+  the quoted sentence covers customers only; the passage on press (Unternehmenskommunikation) is no longer cited.
+- BCM-03: same evidence, answer sentence worded worse ("ein Stundendatenverlust"); the other rows are unchanged.
+
+11/15 right before, 11/15 after, and a row that was right became wrong → rule not met. More passages in the pack gave
+the model one more chance to merge two parts of a question into one sentence.
