@@ -19,3 +19,8 @@ Fewer passages mean fewer wrong ones to pick; the passages cut are the least rel
 
 **Decision rule.** Shared protocol in README.md (pack recall first: stop when first-fact-in-pack drops by more than 2
 questions on any set).
+
+## Result (2026-12-14) — FAILED at pack recall, code not in the repo
+
+First fact in the pack: paraphrases 22 → 19 of 32 (−3, stop rule: more than 2), comp_2 24 → 23 of 30, comp_1 201 → 200
+of 205. No answer runs (fail fast). The right passage is too often among spans 6–8.
