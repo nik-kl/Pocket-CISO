@@ -65,3 +65,20 @@ reply is cut to `BEANTWORT` (the word needs 5 tokens, `done_reason: length`), so
 never occur — the check could only say NICHT. That is a defect of this file's parameter, not a finding about the method.
 Fix: max 8 tokens; prompt, pass rule and everything else unchanged. `n3F-pp-30b` is void (stopped during the next set);
 the valid runs carry the labels `n3Fb-*`. No result of the void run was used to change anything else.
+
+## Result (2026-12-14) — FAILED on latency, and without any effect; code not in the repo
+
+Valid runs `n3Fb-*`, 30B, paired against the baselines named above:
+
+| set | correct (answerable) | false answers | correct abstentions | p95 total | check said |
+|---|---|---|---|---|---|
+| paraphrases | 9/32 → 9/32 | 3 → 3 (0 new, 0 fixed) | 8/8 → 8/8 | 6.06 → 6.53 s | 12 × BEANTWORTET, 0 × NICHT |
+| blind comp_1 | 14/22 → 14/22 | 2 → 2 (0 new, 0 fixed) | 7/8 → 7/8 | 6.99 → 7.05 s | 16 × BEANTWORTET, 0 × NICHT |
+| blind comp_2 | 13/23 → 13/23 | 1 → 1 (0 new, 0 fixed) | 7/7 → 7/7 | 5.66 → 6.04 s | 16 × BEANTWORTET, 0 × NICHT |
+| comp_2 | 13/30 → 13/30 | 0 → 0 | 10/10 → 10/10 | 7.10 → 7.64 s | 19 × BEANTWORTET, 1 × NICHT |
+
+Checks 1 and 2 hold everywhere (no new false answer, no abstention lost). Check 4 fails on three of four sets
+(+0.47, +0.38, +0.54 s against the allowed +0.3 s; the call costs about 0.4 s at p50). comp_1, determinism and 7B were
+not run (protocol). Beyond the rule: the call let all six false answers of these sets through and withheld one reply in
+64 — it sees what the existing check call sees and agrees with it. The hypothesis (a second, independent view removes
+false answers) is not supported. Patch kept in the session notes (`pocket-ciso-candidate-F-2026-12-14.patch`).
