@@ -41,6 +41,10 @@ Zwei Einstellungen des Ollama-Servers sind Voraussetzung für reproduzierbare An
   Antworten bekommen, je nachdem, ob der Prompt aus dem Cache kommt (gemessen 2026-12-13: 1 von 40 Fragen).
   Kosten an Latenz (MacBook M3 Pro, p50/p95): 30B comp_1 4,0/6,7 → 4,9/7,7 s, comp_2 4,1/6,8 → 4,6/7,3 s;
   7B comp_2 3,1/7,6 → 6,1/10,0 s. Die Antworten blieben sonst je Frage gleich.
+- Determinismus-Test (14.12.2026, 30B, beide Einstellungen gesetzt, eigener Server): 20 Fragen (je 10 aus comp_2 und
+  comp_1; 10 Antworten, 6 Fundstellen-Listen, 4 Ablehnungen; Rollen L1–L3) dreimal in gleicher und einmal in umgekehrter
+  Reihenfolge, jeder Durchgang in einem neuen Prozess. Antworttext, Textbausteine, Quellen und Zitate waren in allen vier
+  Durchgängen bytegleich. Nicht geprüft: die Ollama-App statt des eigenen Servers, 7B, gleichzeitige Anfragen.
 - Ab welcher Version: Die Variable wirkt nur, wenn Ollama das Modell über den mitgelieferten `llama-server` startet
   (Serverlog: `using llama-server for model`); `llama-server` liest alle `LLAMA_ARG_*`-Variablen. Geprüft mit
   Ollama 0.40.21 (llama-server-Build 59b716523), ältere Versionen nicht. Nachweis nach jedem Ollama-Update über das
