@@ -162,7 +162,10 @@ die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt
 ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
 danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import, kein zweiter über den
 lokalen Ersatzpfad. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
-Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift; Importzeit nicht neu gemessen).
+Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
+comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
+vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
+bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten), wird einmal
 verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
 im Sync-Bericht steht sie weiter unter „failed“. Ausfälle der Engine (5xx, etwa Ollama nicht erreichbar) zählen nicht dazu.
