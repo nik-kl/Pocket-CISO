@@ -322,6 +322,10 @@ class RestoreCheck(unittest.TestCase):
             change(db)
             rag.write_db(db)
             self.assertIn(expected, restore_check.problem())
+        db = json.loads(json.dumps(good))
+        del db["audit_logs"][1]["detail"]  # an entry without a field: a reason, not a traceback
+        rag.write_db(db)
+        self.assertIn("unvollständig", restore_check.problem())
 
 
 class Acceptance(unittest.TestCase):

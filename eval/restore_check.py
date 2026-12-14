@@ -22,6 +22,13 @@ from engine.store import GENESIS, audit_anchor  # noqa: E402
 def problem(question: str = "") -> str:
     """First problem found, "" when the state is good."""
     try:
+        return _problem(question)
+    except (KeyError, TypeError) as e:  # valid JSON without the expected fields
+        return f"Datenbank unvollständig: {type(e).__name__} {e}"
+
+
+def _problem(question: str) -> str:
+    try:
         db = rag.read_db()
     except ApiError as e:
         return f"Datenbank: {e.code}"
