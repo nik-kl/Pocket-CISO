@@ -49,6 +49,17 @@ class AuditParity(unittest.TestCase):
         self.assertNotIn("auditAnchor", db["meta"])
 
 
+class Resubmission(unittest.TestCase):
+    def test_same_file_of_another_person_returns_no_foreign_diff(self) -> None:
+        fresh_db([("Vorstand.md", "§1 Meldefrist", "L3", "Sicherheitsvorfälle sind dem Vorstand binnen 6 Stunden zu melden, Codename FALKE.")])
+        rag.VECTORS.__init__()
+        send = {"doc_name": "Meldung.md", "text": "## §1 Meldefrist\nSicherheitsvorfälle sind dem Vorstand binnen 24 Stunden zu melden.\n", "min_role": "L1"}
+        first = rag.stage_document(token("L3"), **send)
+        self.assertIn("FALKE", json.dumps(first, ensure_ascii=False))  # the conflict quotes the L3 document
+        self.assertNotIn("FALKE", json.dumps(rag.stage_document(token("L2"), **send), ensure_ascii=False))
+        self.assertEqual(rag.stage_document(token("L3"), **send)["diff"]["id"], first["diff"]["id"])  # a retry stays idempotent
+
+
 class Approval(unittest.TestCase):
     DOC = "## §1 Zweck\nDiese Richtlinie regelt Backups.\n\n## §2 Fristen\nBackups werden täglich erstellt.\n\n## §3 Aufbewahrung\nBackups werden 30 Tage aufbewahrt.\n"
 

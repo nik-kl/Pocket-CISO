@@ -204,8 +204,8 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
-  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && d.sha256 === diff.sha256);
-  if (duplicate) // idempotent re-submit (e.g. after a gateway timeout)
+  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && d.sha256 === diff.sha256 && d.author === diff.author);
+  if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);
   appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Chunk(s), ${conflicts.length} Konflikt(e), SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
