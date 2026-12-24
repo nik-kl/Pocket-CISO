@@ -38,6 +38,9 @@ def _pack(paragraphs: list[str]) -> list[str]:
             continue
         cur = ""
         for s in split_sentences(p) or [p]:
+            if cur and len(s) > MAX_CHUNK_CHARS:  # what stands before the long sentence stays before it
+                pieces.append(cur)
+                cur = ""
             while len(s) > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
                 cut = max(s.rfind(" ", 0, MAX_CHUNK_CHARS), 0) or MAX_CHUNK_CHARS  # no space (−1): cut at the limit
                 pieces.append(s[:cut].strip())
@@ -69,7 +72,7 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
 
     def end_item() -> None:  # a list item ends as a sentence, but only after its last wrapped line
         nonlocal in_item
-        if in_item and buf[-1] and buf[-1][-1] not in ".!?:;":
+        if in_item and buf[-1] and buf[-1][-1] not in ".!?:;,":
             buf[-1] += "."
         in_item = False
 
@@ -118,7 +121,10 @@ def _table_statements(rows: list[str], label: str) -> list[str]:
     for row in body:
         if TABLE_SEP.match(row):
             continue
-        pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(_split_cells(row)) if cell]
+        cells = _split_cells(row)
+        if not has_header and len(cells) == 2 and all(cells):  # a form: label and value
+            cells = [f"{cells[0].rstrip(':')}: {cells[1]}"]
+        pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(cells) if cell]
         if pairs:
             out.append(f"Tabelle [{label}]: {' | '.join(pairs).rstrip('.;')}.")
     return out
@@ -218,6 +224,8 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
             start(pm.group(2), pm.group(1))
             continue
         nm = None if explicit or n in items else HEAD_NUM.match(line)
+        if nm and (nm.group(2).endswith(",") or nm.group(2).count("(") != nm.group(2).count(")")):
+            nm = None  # a wrapped line of running text: "(siehe Kapitel / 3 Schutzbedarf, …"
         if nm and (is_quantity_heading(nm.group(1), nm.group(2)) or MONTH_TITLE.match(nm.group(2))):
             nm = None
         if nm and cur and "." in cur["number"] and "." not in nm.group(1):  # after 8.7 comes 9; "1. Das Kennwort …" there is a list item

@@ -348,30 +348,73 @@ def _cell(text: str | None) -> str:
     return out.replace("|", "\\|")
 
 
-def _table_rows(raw: list[list[str | None]]) -> list[list[str]]:
-    """Clean rows: a merged cell (None) inherits the value above (row span) or, in the first row, the value to its left
-    (column span of a header); empty columns are dropped."""
+def _spans_down(table: Any) -> set[tuple[int, int]]:
+    """(row, column) of every grid position covered by a cell that starts in a row above."""
+    xs = sorted({c[0] for c in table.cells})
+    return {(i, k) for i, row in enumerate(table.rows) for k, c in enumerate(row.cells) if c is None
+            and any(b[0] <= xs[k] + 0.1 < b[2] and b[1] < row.bbox[1] - 1 and b[3] > row.bbox[1] + 1 for b in table.cells)}
+
+
+def _table_rows(raw: list[list[str | None]], down: set[tuple[int, int]]) -> list[list[str]]:
+    """Clean rows. Neighbouring columns that never both hold text are one column (padding cells, a header cell drawn narrower
+    than its column). A merged cell (None) inherits the value above only when that cell reaches down here, and in the first
+    row the value to its left (column span of a header)."""
+    own = [[_cell(c) for c in r] for r in raw]
+    groups: list[list[int]] = []
+    for k in range(len(raw[0])):
+        if groups and all(not r[k] or not any(r[g] for g in groups[-1]) for r in own) and not any(raw[0][g] is None for g in (*groups[-1], k)):
+            groups[-1].append(k)
+        else:
+            groups.append([k])
     rows: list[list[str]] = []
-    for r in raw:
-        row = [_cell(c) if c is not None else (rows[-1][k] if rows and k < len(rows[-1]) else "") for k, c in enumerate(r)]
-        if not rows:
-            row = [c or (row[k - 1] if k and r[k] is None else c) for k, c in enumerate(row)]
+    for i, r in enumerate(own):
+        row = []
+        for j, g in enumerate(groups):
+            text = next((r[k] for k in g if r[k]), "")
+            if not text and rows and any((i, k) in down for k in g):
+                text = rows[-1][j]
+            elif not text and not rows and j and raw[i][g[0]] is None:
+                text = row[-1]
+            row.append(text)
         if any(row):
             rows.append(row)
     keep = [k for k in range(len(rows[0])) if any(r[k] for r in rows)] if rows else []
     return [[r[k] for k in keep] for r in rows]
 
 
-def _header_rows(rows: list[list[str]], raw: list[list[str | None]]) -> int:
-    """1, or 2 when the first row has merged/empty cells over a second row of labels without numbers (two-row header)."""
-    if len(rows) >= 3 and (None in raw[0] or "" in raw[0]) and all(c and not re.search(r"\d", c) for c in rows[1]):
+MAX_LABEL = 60  # characters of a column label; a longer first row is data
+
+
+def _header_rows(rows: list[list[str]], marked: bool) -> int:
+    """How many rows are the header; marked: the first row looks different from the second (bold, colour, shading, table
+    style). 0: it does not, and the table is a form ("Version | 2.1") or its cells are too long for labels: then no value gets
+    another row's text as its label. 2: one label over several columns, or empty cells in an unmarked first row, above a
+    second row of labels without numbers."""
+    if not marked and (len(rows[0]) == 2 or any(len(c) > MAX_LABEL for c in rows[0])):
+        return 0
+    over = any(a and a == b for a, b in zip(rows[0], rows[0][1:])) or ("" in rows[0] and not marked)
+    if len(rows) >= 3 and over and all(c and len(c) <= MAX_LABEL and not re.search(r"\d", c) for c in rows[1]):
         return 2
     return 1
 
 
+def _look(page: Any, row: Any) -> tuple[list[bool], set[str], set[str]]:
+    """What a table row looks like: bold or not per filled cell, text colours, background colours."""
+    bold: list[bool] = []
+    colours: set[str] = set()
+    for box in (c for c in row.cells if c is not None and c[2] - c[0] > 1 and c[3] - c[1] > 1):
+        chars = [c for c in page.crop(box, strict=False).chars if c["text"].strip()]
+        if chars:
+            bold.append(sum("bold" in c["fontname"].lower() for c in chars) > len(chars) / 2)
+            colours |= {str(c.get("non_stroking_color")) for c in chars}
+    x0, top, x1, bottom = row.bbox
+    fills = {str(r.get("non_stroking_color")) for r in page.rects if r.get("fill") and r["bottom"] - r["top"] > 0.6 * (bottom - top)
+             and r["top"] < (top + bottom) / 2 < r["bottom"] and r["x1"] - r["x0"] > 5 and r["x0"] < x1 and r["x1"] > x0}
+    return bold, colours, fills
+
+
 def _md_table(header: list[str], body: list[list[str]]) -> list[str]:
-    header = [h or f"Spalte {k + 1}" for k, h in enumerate(header)]
-    return ["", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)] + ["| " + " | ".join(r) + " |" for r in body] + [""]
+    return ["", *(["| " + " | ".join(header) + " |", "|" + "---|" * len(header)] if header else [])] + ["| " + " | ".join(r) + " |" for r in body] + [""]
 
 
 def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
@@ -384,13 +427,13 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
             tables, words = [], page.extract_words()
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
-                rows = _table_rows(raw)
+                rows = _table_rows(raw, _spans_down(t))
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
                 if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
                     continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
-                tables.append((t.bbox, rows, raw, cols))
+                tables.append((t.bbox, rows, cols, _look(page, t.rows[0]) != _look(page, t.rows[1])))
             if not tables:
                 runs = _column_runs(page)
                 out.append(_columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page))
@@ -398,21 +441,21 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
                 continue
             parts: list[str] = []
             top = 0.0
-            for k, (bbox, rows, raw, cols) in enumerate(tables):
+            for k, (bbox, rows, cols, marked) in enumerate(tables):
                 above = _band_text(page, top, bbox[1])
                 if above.strip():
                     parts.append(above)
                 first_on_page = k == 0 and len([ln for ln in above.splitlines() if ln.strip()]) <= 1
-                if prev and first_on_page and len(rows[0]) == len(prev["header"]) and \
+                if prev and first_on_page and len(rows[0]) == prev["width"] and \
                         all(abs(a - b) <= 3 for a, b in zip(cols, prev["cols"])) and len(cols) == len(prev["cols"]):
                     header, body = prev["header"], rows[1:] if rows[0] == prev["header"] else rows  # continued table
                 else:
-                    h = _header_rows(rows, raw)
-                    header = rows[0] if h == 1 else [_join_cell(a, b) if a != b else a for a, b in zip(rows[0], rows[1])]
+                    h = _header_rows(rows, marked)
+                    header = rows[0] if h == 1 else [] if h == 0 else [_join_cell(a, b) if a != b else a for a, b in zip(rows[0], rows[1])]
                     body = rows[h:]
                 if body:
                     parts += _md_table(header, body)
-                prev = {"header": header, "cols": cols}
+                prev = {"header": header, "cols": cols, "width": len(rows[0])}
                 top = bbox[3]
             below = _band_text(page, top, page.height)
             if below.strip():
@@ -542,7 +585,7 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-def _docx_paragraph_line(p: Any) -> str:
+def _docx_paragraph_line(p: Any, numbers: _DocxNumbers) -> str:
     txt = p.text.strip()
     if not txt:
         return ""
@@ -552,7 +595,9 @@ def _docx_paragraph_line(p: Any) -> str:
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
-        return f"## {txt}"
+        number = numbers.heading(p, int(re.sub(r"\D", "", style) or 1))
+        return f"## {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"## {number} {txt}"
+    numbers.count(p)
     ppr = [x for x in (p._p.pPr, p.style.element.pPr if p.style is not None else None) if x is not None]
     if "List" in style or any(x.numPr is not None for x in ppr):  # bullet or number set by hand or by the style
         return f"- {txt}"
@@ -567,25 +612,112 @@ def _docx_cell_text(cell: Any) -> str:
                      for x in cell.iter_inner_content())
 
 
+def _docx_look(row: Any) -> tuple[list[bool], list[str]]:
+    """What a table row looks like: bold or not per filled cell, shading per cell."""
+    cells = list({id(c._tc): c for c in row.cells}.values())
+    runs = [[r for p in c.paragraphs for r in p.runs if r.text.strip()] for c in cells]
+    return [all(r.bold for r in rs) for rs in runs if rs], [next(iter(c._tc.xpath("./w:tcPr/w:shd/@w:fill")), "") for c in cells]
+
+
+def _docx_header_marked(table: Any) -> bool:
+    """The first row is set apart: repeated on every page, by the table style, or it looks different from the second one."""
+    tbl, style = table._tbl, table.style
+    if tbl.xpath("./w:tr[1]/w:trPr/w:tblHeader") or _docx_look(table.rows[0]) != _docx_look(table.rows[1]):
+        return True
+    return style is not None and bool(style.element.xpath('./w:tblStylePr[@w:type="firstRow"]/*')) and tbl.xpath("./w:tblPr/w:tblLook/@w:firstRow") != ["0"]
+
+
 def _docx_table_lines(table: Any) -> list[str]:
-    """DOCX table → Markdown table (first row = header) so the chunker can turn rows into self-contained statements."""
+    """DOCX table → Markdown table so the chunker can turn rows into self-contained statements. Every value keeps its column:
+    a cell merged over several columns stands in the first one (in the first row over all of them)."""
     rows: list[list[str]] = []
-    for row in table.rows:
-        seen: set[int] = set()
+    for n, row in enumerate(table.rows):
         cells: list[str] = []
+        last = None
         for cell in row.cells:
-            if id(cell._tc) in seen:  # merged cells repeat the same underlying element
-                continue
-            seen.add(id(cell._tc))
-            cells.append(re.sub(r"\s+", " ", _docx_cell_text(cell)).replace("|", "\\|").strip())
+            text = re.sub(r"\s+", " ", _docx_cell_text(cell)).replace("|", "\\|").strip()
+            cells.append(text if n == 0 or cell._tc is not last else "")
+            last = cell._tc
         rows.append(cells)
+    keep = [k for k in range(max(map(len, rows), default=0)) if any(k < len(r) and r[k] for r in rows)]
+    rows = [[r[k] if k < len(r) else "" for k in keep] for r in rows if any(r)]
     if not rows:
         return []
-    lines = ["", "| " + " | ".join(rows[0]) + " |"]
-    if len(rows) > 1:
-        lines.append("|" + "---|" * len(rows[0]))
-    lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
-    return lines + [""]
+    h = _header_rows(rows, _docx_header_marked(table)) if len(rows) > 1 else 0
+    if h == 0:
+        return _md_table([], rows)
+    return _md_table(rows[0] if h == 1 else [b if a == b or not a else f"{a} {b}" for a, b in zip(rows[0], rows[1])], rows[h:])
+
+
+class _DocxNumbers:
+    """Numbers Word shows before headings but does not store in their text ("2.1"): counted per list as Word does. A heading
+    without a number below a numbered one gets that number: it stands in that section."""
+
+    def __init__(self, doc: Any) -> None:
+        from docx.oxml.ns import qn
+
+        self.qn = qn
+        try:
+            root = doc.part.numbering_part.element
+        except (KeyError, NotImplementedError):  # no lists in this document
+            root = None
+        self.lists = {} if root is None else {a.get(qn("w:abstractNumId")): a for a in root.findall(qn("w:abstractNum"))}
+        self.nums = {} if root is None else {n.get(qn("w:numId")): a.get(qn("w:val")) for n in root.findall(qn("w:num")) for a in n.findall(qn("w:abstractNumId"))}
+        self.counts: dict[str, list[int]] = {}
+        self.above: list[tuple[int, str]] = []  # (heading level, number) of the numbered headings the current place lies in
+        self.last: list[int] = []
+
+    def _place(self, p: Any) -> tuple[str, int] | None:
+        """(list, level) of a paragraph: its own setting, else that of its style or the styles it is based on."""
+        qn, style, num, level, style_id = self.qn, p.style, None, None, None
+        sources = [(p._p.pPr, None)]
+        while style is not None:
+            sources.append((style.element.pPr, style.style_id))
+            style = style.base_style
+        for ppr, sid in sources:
+            npr = ppr.numPr if ppr is not None else None
+            if npr is None:
+                continue
+            ilvl, num_id = (None if x is None else x.get(qn("w:val")) for x in (npr.ilvl, npr.numId))
+            if level is None and ilvl:
+                level = int(ilvl)
+            if num is None and num_id:
+                num, style_id = num_id, sid
+        if self.nums.get(num) not in self.lists:
+            return None
+        name = self.nums[num]
+        if level is None:
+            level = next((int(lv.get(qn("w:ilvl"))) for lv in self.lists[name].findall(qn("w:lvl"))
+                          if style_id and lv.find(qn("w:pStyle")) is not None and lv.find(qn("w:pStyle")).get(qn("w:val")) == style_id), 0)
+        return name, level
+
+    def heading(self, p: Any, depth: int) -> str:
+        number = self.count(p)
+        while self.above and self.above[-1][0] >= depth:
+            self.above.pop()
+        key = [int(n) for n in number.split(".") if n]
+        if key <= self.last:  # none, or a second list that starts again at 1: not a number a reader could look up
+            return self.above[-1][1] if self.above else ""
+        self.last = key
+        self.above.append((depth, number))
+        return number
+
+    def count(self, p: Any) -> str:
+        """Counts a numbered paragraph and returns its number ("" = none); every one counts, headings or not."""
+        qn, place = self.qn, self._place(p)
+        if place is None:
+            return ""
+        name, level = place
+        levels = {int(lv.get(qn("w:ilvl"))): lv for lv in self.lists[name].findall(qn("w:lvl"))}
+        value = lambda n, tag, default: (levels[n].find(qn(tag)).get(qn("w:val")) if n in levels and levels[n].find(qn(tag)) is not None else default)  # noqa: E731
+        start = [int(value(n, "w:start", "1")) for n in range(level + 1)]
+        have = self.counts.get(name, [])
+        self.counts[name] = [*have[:level], *start[len(have):level], have[level] + 1 if len(have) > level else start[level]]
+        text = value(level, "w:lvlText", "")
+        used = [int(d) - 1 for d in re.findall(r"%(\d)", text)]
+        if not used or any(n > level or value(n, "w:numFmt", "decimal") != "decimal" for n in used):
+            return ""  # letters, roman numerals, bullets
+        return ".".join(str(self.counts[name][n]) for n in used)
 
 
 def _docx_blocks(parent: Any) -> Any:
@@ -606,9 +738,10 @@ def _docx_to_text(data: bytes) -> str:
 
     doc = Document(io.BytesIO(data))
     lines: list[str] = []
+    numbers = _DocxNumbers(doc)
     for child in _docx_blocks(doc.element.body):
         if child.tag.endswith("}p"):
-            lines.append(_docx_paragraph_line(Paragraph(child, doc)))
+            lines.append(_docx_paragraph_line(Paragraph(child, doc), numbers))
         elif child.tag.endswith("}tbl"):
             lines.extend(_docx_table_lines(Table(child, doc)))
     return "\n".join(lines)

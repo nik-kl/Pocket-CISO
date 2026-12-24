@@ -174,6 +174,19 @@ class PdfRuledTables(unittest.TestCase):
                 out.append(dict(zip(header, cells)))
         return out
 
+    def test_padded_header_cells_and_column_spans(self) -> None:
+        """Word draws a header cell as three (padding, text, padding) and one body cell below them."""
+        def story(st):
+            rows = [["", "Rolle", "", "", "Aufgabe", ""], ["Tierpfleger", "", "", "Füttern", "", ""], ["Kasse", "", "", "Karten verkaufen", "", ""],
+                    ["Alle melden Unfälle sofort", "", "", "", "", ""]]
+            t = _grid(rows, [8, 90, 8, 8, 160, 8], spans=[((0, n), (2, n)) for n in (1, 2)] + [((3, n), (5, n)) for n in (1, 2)] + [((0, 3), (5, 3))])
+            t.setStyle([("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold")])
+            return [t]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Rolle: Tierpfleger | Aufgabe: Füttern.", text)
+        self.assertIn("Rolle: Kasse | Aufgabe: Karten verkaufen.", text)
+        self.assertIn("Rolle: Alle melden Unfälle sofort.", text)  # nothing from the row above beside it
+
     def test_text_beside_a_ruled_label_column_is_kept(self) -> None:
         def story(st):
             from reportlab.lib import colors
@@ -191,7 +204,7 @@ class PdfRuledTables(unittest.TestCase):
             return [P("Die Fütterung und die Pflege ist die Aufgabe der Leitung.", st["BodyText"]),
                     _grid([["Aufgabe", "Wer"], ["Fütte-\nrung der Rob-\nben", "Tages-\nund Nachtdienst"]], [120, 160])]
         text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
-        self.assertIn("Aufgabe: Fütterung der Robben | Wer: Tages- und Nachtdienst", text)
+        self.assertIn("Fütterung der Robben: Tages- und Nachtdienst", text)
 
     def test_wrapped_cells_and_header_with_running_text(self) -> None:
         def story(st):
@@ -318,6 +331,13 @@ class DocumentNames(unittest.TestCase):
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
 
 
+class LongSentences(unittest.TestCase):
+    def test_text_before_a_very_long_sentence_stays_before_it(self) -> None:
+        text = "Erster Satz über Hunde. " + "Zweiter Satz " + "über sehr viele Tiere " * 40 + "endet hier. Dritter Satz."
+        joined = " ".join(c["content"] for c in rag.chunk_document("§ 1 Regeln\n" + text)[1])
+        self.assertEqual(joined, text)
+
+
 class PageFurniture(unittest.TestCase):
     """Running lines, tables of contents, line-end hyphens, headings of real office PDFs (invented content; a form feed separates pages)."""
 
@@ -373,7 +393,7 @@ class PageFurniture(unittest.TestCase):
 
     def test_numbered_list_date_and_citation_are_no_headings(self) -> None:
         text = ("1 Zweck\nDie Ordnung gilt überall.\n2.1 Verbote\nEs gilt\n1. Das Betreten der Gehege ist nur dem\nPersonal erlaubt.\n"
-                "04. April 2026\n3 Haftung\nEltern haften.\n")
+                "04. April 2026\n3 Haftungsregeln der Tabelle (siehe Seite 4,\n3 Haftung\nEltern haften.\n")
         self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zweck", "§2.1 Verbote", "§3 Haftung"])
         text = "§ 1\nZutritt\nDer Zutritt richtet sich nach\n§ 6 Abs. 1 des Parkgesetzes in jeder Fassung\nund der Ordnung.\n§ 2\nHaftung\nEltern haften.\n"
         self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zutritt", "§2 Haftung"])
@@ -401,6 +421,7 @@ class WordStructure(unittest.TestCase):
         table = doc.add_table(rows=2, cols=2)
         for cell, text in zip((c for r in table.rows for c in r.cells), ("Tier", "Futter", "Robbe", "siehe")):
             cell.text = text
+        table.rows[0].cells[0].paragraphs[0].runs[0].bold = True
         inner = table.rows[1].cells[1].add_table(rows=1, cols=2)
         inner.rows[0].cells[0].text, inner.rows[0].cells[1].text = "Hering", "4 kg"
         buf = io.BytesIO()
@@ -408,6 +429,66 @@ class WordStructure(unittest.TestCase):
         text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1])
         self.assertIn("Heu nur trocken lagern. Fisch bleibt gekühlt.", text)
         self.assertRegex(text, r"Tier: Robbe \| Futter: siehe Hering 4 kg")
+
+    @staticmethod
+    def chunks_of(doc) -> list[dict[str, str]]:
+        import io
+        buf = io.BytesIO()
+        doc.save(buf)
+        return rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1]
+
+    def test_automatic_heading_numbers(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        root = doc.part.numbering_part.element
+        levels = "".join(f'<w:lvl w:ilvl="{n}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{t}"/></w:lvl>'
+                         for n, t in enumerate(("%1.", "%1.%2")))
+        for num in ("90", "91"):
+            root.insert(0, parse_xml(f'<w:abstractNum {nsdecls("w")} w:abstractNumId="{num}">{levels}</w:abstractNum>'))
+            root.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="{num}"><w:abstractNumId w:val="{num}"/></w:num>'))
+
+        def head(text: str, level: int, num: str | None = "90") -> None:
+            p = doc.add_heading(text, level + 1)
+            if num:
+                npr = p._p.get_or_add_pPr().get_or_add_numPr()
+                npr.get_or_add_ilvl().val, npr.get_or_add_numId().val = level, int(num)
+            doc.add_paragraph(f"Regel zu {text} gilt immer.")
+
+        head("Zweck", 0)
+        head("Tiere", 0)
+        head("Robben", 1)
+        head("Becken", 1)
+        head("Notausgang", 2, None)
+        head("Fische", 1, "91")  # another list, starts again at 1.1
+        head("Haftung", 0)
+        self.assertEqual([c["section"] for c in self.chunks_of(doc)],
+                         ["§1 Zweck", "§2 Tiere", "§2.1 Robben", "§2.2 Becken", "§2.2 Notausgang", "§2 Fische", "§3 Haftung"])
+
+    def test_table_columns_and_header(self) -> None:
+        from docx import Document
+        doc = Document()
+
+        def table(rows: list[list[str]]):
+            t = doc.add_table(rows=len(rows), cols=len(rows[0]))
+            for row, texts in zip(t.rows, rows):
+                for cell, text in zip(row.cells, texts):
+                    cell.text = text
+            doc.add_paragraph("Ende der Tabelle.")
+            return t
+
+        table([["Dokument", "Parkordnung"], ["Version", "2.1"]])
+        t = table([["", "Empfänger", ""], ["Ereignis", "Polizei", "Presse"], ["Brand", "sofort", ""], ["Flucht", "", "später"]])
+        t.rows[0].cells[1].merge(t.rows[0].cells[2])
+        long = "Einweisung in die Brandmeldeanlage und in alle Fluchtwege des Parks"
+        table([["Pflege", long, "jährlich"], ["Kasse", "Kassenschulung", "einmalig"]])
+        text = " ".join(c["content"] for c in self.chunks_of(doc))
+        self.assertIn("Dokument: Parkordnung.", text)
+        self.assertIn("Version: 2.1.", text)
+        self.assertIn("Ereignis: Brand | Empfänger Polizei: sofort.", text)
+        self.assertIn("Ereignis: Flucht | Empfänger Presse: später.", text)
+        self.assertIn("Kasse | Kassenschulung | einmalig.", text)
 
 
 class InboxFailures(unittest.TestCase):
