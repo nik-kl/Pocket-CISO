@@ -360,9 +360,23 @@ class PageFurniture(unittest.TestCase):
         flat = self.flat(text)
         self.assertEqual((flat.count("Version 4"), flat.count("Seite"), rag.removed_lines(text)), (1, 0, 1))
 
+    def test_line_beside_the_counter_stays_when_its_number_changes(self) -> None:
+        text = "Hunde an die Leine.\nHöchstens 3 Gäste Seite 1 von 2\n\n\f\nKein Feuer.\nHöchstens 8 Gäste Seite 2 von 2"
+        self.assertIn("Höchstens 8 Gäste", self.flat(text))
+
     def test_section_headings_at_page_tops_stay(self) -> None:
         text = "\n\n\f\n".join(f"Anlage {n}\nRegel Nummer {w} gilt für alle Besucher." for n, w in enumerate(("eins", "zwei", "drei"), start=1))
         self.assertIn("Anlage 3", self.flat(text))
+
+    def test_only_a_page_counter_may_differ_in_a_running_line(self) -> None:
+        def flat(*edge: str) -> str:
+            return self.flat("\n\n\f\n".join(f"Gehege {w}\nDas Gehege {w} führt eine eigene Liste.\n{e}" for w, e in zip(("Nord", "Süd", "Ost", "West"), edge)))
+
+        rules = ["Futterliste aufbewahren: 10 Jahre", "Futterliste aufbewahren: 6 Jahre", "Futterliste aufbewahren: 2 Jahre", "Futterliste aufbewahren: 3 Jahre"]
+        self.assertEqual([r for r in rules if r not in flat(*rules)], [])
+        values = ["10 %", "25 %", "40 %", "5 %"]
+        self.assertEqual([v for v in values if v not in flat(*values)], [])
+        self.assertEqual(flat(*(f"Parkordnung 2026 | {n}" for n in range(7, 11))).count("Parkordnung 2026"), 1)
 
     def test_header_inside_a_page_or_a_short_document_stays(self) -> None:
         self.assertEqual(rag.removed_lines("Parkordnung\nErste Regel.\n\n\f\nParkordnung\nZweite Regel."), 0)

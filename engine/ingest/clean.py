@@ -22,6 +22,14 @@ def _key(line: str) -> str:
     return line if SECTION_MARK.match(line) else re.sub(r"^#\s|\s#$", "", re.sub(r"\d+", "#", line))
 
 
+def _same(a: str, b: str, pages: int) -> bool:
+    """Two lines with the same key, `pages` apart: all numbers equal, or the only one that differs counts the pages. Any other
+    number is content ("aufbewahren: 10 Jahre" / "aufbewahren: 6 Jahre")."""
+    x, y = (Counter(int(n) for n in re.findall(r"\d+", ln)) for ln in (a, b))
+    old, new = sorted((x - y).elements()), sorted((y - x).elements())
+    return len(old) == len(new) and {m - n for n, m in zip(old, new)} <= {pages} and len(set(new)) <= 1
+
+
 def _head(line: str) -> str:
     """Fixed part of a header that also names the chapter: "Leitlinie – Kapitel 3" → "leitlinie –"."""
     m = re.match(r"\s*([^|]{8,}?\s[–—|-]\s)\S", line)
@@ -34,11 +42,15 @@ def _edges(page: list[str]) -> list[str]:
 
 
 def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
-    """A line at a page edge that is the same (digits unified) on ≥ 3 and ≥ half of the pages stays only where it first
+    """A line at a page edge that is the same (page number aside) on ≥ 3 and ≥ half of the pages stays only where it first
     occurs, so version, date and release survive once; a bare page number stays nowhere."""
     limit = max(3, len(pages) / 2)
     full = Counter(k for p in pages for k in {_key(ln) for ln in _edges(p)})
     heads = Counter(k for p in pages for k in {_head(ln) for ln in [x for x in p if x.strip()][:1] + [x for x in p if x.strip()][-1:]} if k)
+    where: dict[str, list[tuple[int, str]]] = {}  # key → page and line of every occurrence at a page edge
+    for n, p in enumerate(pages):
+        for ln in _edges(p):
+            where.setdefault(_key(ln), []).append((n, ln))
     seen: set[str] = set()
     removed = 0
 
@@ -46,7 +58,7 @@ def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
         return full[_key(line)] >= limit or heads[_head(line)] >= limit
 
     out = []
-    for page in pages:
+    for n, page in enumerate(pages):
         page = list(page)
         here: set[str] = set()
         for step in (1, -1):  # from the top edge inwards, then from the bottom edge
@@ -57,7 +69,11 @@ def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
                 if not running(page[i]):
                     break
                 key = _key(page[i])
-                if key in seen or (sum(c.isalpha() for c in key) < 4 and "§" not in key):
+                bare = sum(c.isalpha() for c in key) < 4 and "§" not in key
+                same = {m for m, ln in where.get(key, ()) if m != n and _same(ln, page[i], n - m)}
+                # equal, or counting on ≥ 3 pages: two numbers can rise by chance
+                again = len(same) >= 2 or any(_same(ln, page[i], 0) for m, ln in where.get(key, ()) if m < n)
+                if again and (bare or (key in seen and min(same) < n)):
                     page[i] = ""
                     removed += 1
                 else:
@@ -154,9 +170,10 @@ def clean_lines(text: str) -> tuple[list[str], int]:
     for ln in text.split("\n"):
         if PAGE_FOOTER.search(ln):  # "Title, Version 2 … Seite 3 von 9": the counter goes, the rest stays once
             rest = PAGE_FOOTER.sub("", ln).strip()
-            counted += _key(rest) in seen or not rest
-            ln = "" if _key(rest) in seen else rest
-            seen.add(_key(rest))
+            key = " ".join(rest.casefold().split())
+            counted += key in seen or not rest
+            ln = "" if key in seen else rest
+            seen.add(key)
         lines.append(ln)
     pages: list[list[str]] = [[]]
     for ln in lines:
