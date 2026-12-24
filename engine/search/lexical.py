@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any
@@ -206,6 +207,7 @@ class QueryTerms:
 
 
 DF0_CAP = 0.25
+_SPELLED = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
 
 
 def key_terms(question: str, view: RoleView) -> QueryTerms:
@@ -217,6 +219,8 @@ def key_terms(question: str, view: RoleView) -> QueryTerms:
     german = sum(w in DE_HINTS for w in folded_words) > sum(w in EN_HINTS for w in folded_words)
     cased = german and any(w[:1].isupper() for w in words_cs[1:])
     lower = {fold(w) for w in words_cs[1:] if w[:1].islower()} if cased else set()
+    # "Möwenau" also finds the file "Moewenau_…": names and old files often spell umlauts out
+    spelled = {fold(w): cistem(fold(w.translate(_SPELLED))) for w in re.findall(r"\w*[äöü]\w*", unicodedata.normalize("NFKC", question).lower())}
     items: list[KeyTerm] = []
     cues: set[str] = set()
     i, n = 0, len(toks)
@@ -241,6 +245,7 @@ def key_terms(question: str, view: RoleView) -> QueryTerms:
                 if w not in R_STOP and re.search(r"ae|oe|ue", w):  # "fuer", "Geschaeftsfuehrung" typed without umlauts
                     alt = w.replace("ae", "a").replace("oe", "o").replace("ue", "u")
                     if alt in R_STOP or cistem(alt) in view.df:
+                        spelled[t] = cistem(t)
                         w = alt
                 if w in R_STOP or (len(w) >= 5 and cistem(w) not in view.df  # typo of a function word ("wiviele")
                                    and any(_edit_distance(w, s, 1) <= 1 for s in R_STOP if abs(len(s) - len(w)) <= 1 and len(s) >= 4)):
@@ -256,6 +261,8 @@ def key_terms(question: str, view: RoleView) -> QueryTerms:
                     parts = view.vocab.split(w)
                     if parts:
                         alts.append(frozenset(cistem(p) for p in parts))
+                if spelled.get(t) in view.df:
+                    alts.append(frozenset({spelled[t]}))
                 items.append(KeyTerm(t, "word", alts, 0.3 if w in GENERIC_WORDS else 0.5 if t in lower else 1.0))
         i += 1
 
