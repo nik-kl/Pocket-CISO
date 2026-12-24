@@ -16,22 +16,25 @@ IS_PRODUCTION = os.getenv("NODE_ENV") == "production" or os.getenv("POCKET_CISO_
 DEMO_MODE = not IS_PRODUCTION and (os.getenv("POCKET_CISO_DEMO") == "1" or os.getenv("POCKET_CISO_DEMO_MODE") == "1")
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+# embeddings may come from another server than the chat model (a chat server that serves no embedding model)
+# shortcut: that server speaks LLM_API too; add an EMBED_API switch when chat (OpenAI API) and embeddings (Ollama API) must differ
+EMBED_BASE_URL = os.getenv("EMBED_BASE_URL", OLLAMA_BASE_URL).rstrip("/")
 # "openai" = any OpenAI-compatible server (LM Studio, vLLM, llama.cpp); OLLAMA_BASE_URL then ends in /v1
 LLM_API = os.getenv("LLM_API", "ollama").lower()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5:7b")  # answer phrasing
-# answerability judge and staging conflict pairs; may be a larger model than the phrasing one, falls back to LLM_MODEL
+# answering model: 30B MoE on the target box (Mac Mini 32 GB, 18.7 GB with bge-m3); fallback profile LLM_MODEL=qwen2.5:7b
+# (4.8 GB); a model the server does not have is a configuration error (llm.require_models), never replaced by another one
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:30b-a3b-instruct-2507-q4_K_M")
+# staging conflict pairs; may be a larger model than the answering one, falls back to LLM_MODEL
 JUDGE_MODEL = os.getenv("JUDGE_MODEL") or LLM_MODEL
-# measurement variant only: ANSWER_PHRASING=0 answers with the verbatim evidence spans instead of LLM phrasing
-ANSWER_PHRASING = os.getenv("ANSWER_PHRASING", "1") != "0"
 EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "14"))
-# chat context and residency: judge/phrasing prompts are < 2k tokens, so 4096 is enough and keeps a 14B model at ~10 GB
-# instead of its 32k default; keep_alive 30m avoids the cold start (qwen3:14b ~16 s) between queries
+# chat context and residency: the structured answer prompt stays below 2k tokens (pack ≤ ~1.4k on dev), so 4096 is enough and
+# keeps the model far below its 32k default; keep_alive 30m avoids the cold start between queries
 LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
-EMBED_TOTAL_BUDGET = float(os.getenv("EMBED_TOTAL_BUDGET", "100"))  # whole embed() call; staging stays below the gateway timeout (180 s)
+EMBED_TOTAL_BUDGET = float(os.getenv("EMBED_TOTAL_BUDGET", "100"))  # whole embed() call (the gateway waits POCKET_CISO_IMPORT_TIMEOUT_S, default 900 s)
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 MAX_CHUNK_CHARS = 600

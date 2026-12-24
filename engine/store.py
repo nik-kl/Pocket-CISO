@@ -156,11 +156,18 @@ def _atomic_write(path: Path, payload: str) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # audit data: owner-only
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())  # on disk before the rename: a crash must not leave an empty file in place of the old one
     os.replace(tmp, path)
 
 
 def write_db(db: dict[str, Any]) -> None:
-    _atomic_write(DB_PATH, json.dumps(db, indent=2, ensure_ascii=False))
+    payload = json.dumps(db, indent=2, ensure_ascii=False)
+    try:
+        payload.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (e.g. half an emoji stored by Node): escape like JSON.stringify, never block the write
+        payload = json.dumps(db, indent=2)
+    _atomic_write(DB_PATH, payload)
 
 
 @contextmanager
@@ -262,8 +269,20 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
     raise ApiError(500, "EMBED_FAILED", "Embeddings konnten nicht berechnet werden.")
 
 
+def audit_anchor(count: int, head: str) -> str:
+    return hmac.new(auth_secret().encode("utf-8"), f"audit-anchor|{count}|{head}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def append_audit(db: dict[str, Any], actor: str, role: str, action: str, target: str, status: str, detail: str = "") -> None:
+    """Appends a hash-chained entry. The head anchor is re-signed only if it matched the head before (a fresh, empty log
+    excepted); a cut or rewritten log stays visible: one ANCHOR_BROKEN entry, the anchor is left as it is."""
     meta = db["meta"]
+    logs = db["audit_logs"]
+    intact = meta.get("auditAnchor") == audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS) or not (logs or meta.get("auditAnchor"))
+    if not intact and not meta.get("anchorBroken"):
+        meta["anchorBroken"] = now_iso()
+        append_audit(db, "system@pocket-ciso", "SYSTEM", "ANCHOR_BROKEN", "audit_logs", "FAILED",
+                     f"Anker passt nicht zum Kettenkopf ({len(logs)} Einträge): nicht neu signiert")
     n = meta["nextAudit"]
     meta["nextAudit"] = n + 1
     prev = db["audit_logs"][-1]["hash"] if db["audit_logs"] else GENESIS
@@ -271,7 +290,8 @@ def append_audit(db: dict[str, Any], actor: str, role: str, action: str, target:
     # v2: JSON array (unambiguous field boundaries) — byte-identical to JSON.stringify in src/lib/db/audit.ts
     e["hash"] = sha256(json.dumps([prev, e["id"], e["timestamp"], actor, role, action, target, status, detail], ensure_ascii=False, separators=(",", ":")))
     db["audit_logs"].append(e)
-    meta["auditAnchor"] = hmac.new(auth_secret().encode("utf-8"), f"audit-anchor|{len(db['audit_logs'])}|{e['hash']}".encode("utf-8"), hashlib.sha256).hexdigest()
+    if intact:
+        meta["auditAnchor"] = audit_anchor(len(db["audit_logs"]), e["hash"])
 
 
 _DENIALS: dict[str, tuple[float, int]] = {}

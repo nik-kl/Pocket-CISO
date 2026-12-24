@@ -76,7 +76,7 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     if (conflict.status === "ticket") return fail(409, "ALREADY_ADDRESSED", "Für diesen Konflikt existiert bereits ein Sync-Ticket.");
     const ticket = newTicket(db, {
       type: "POLICY_SYNC", title: `Dokument anpassen: ${conflict.docName}`, targetDoc: conflict.docName, ref: diff.id, createdBy: a.email,
-      description: `${diff.docName} (Staging) widerspricht ${conflict.docName} ${conflict.section}. Bitte das Dokument an die neue Regelung anpassen: „${conflict.quote.slice(0, 160)}“`,
+      description: `${diff.docName} (Staging) widerspricht ${conflict.docName} ${conflict.section}. Bitte das Dokument an die neue Regelung anpassen.`, // no quote: tickets are shown to L2, the clause may be L3-only
     });
     conflict.status = "ticket";
     conflict.ticketId = ticket.id;

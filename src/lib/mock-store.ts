@@ -37,6 +37,7 @@ export interface LiveChunk {
   // Exact facts extracted by the Python engine at approval time (table cells, value sentences); absent for Node-side approvals.
   facts?: ChunkFact[];
   factsVersion?: number;
+  instr?: string[]; // sentences the Python engine's judge model classified as instructions to an AI system at import: never shown
 }
 
 export interface ChunkFact {
@@ -61,6 +62,7 @@ export interface Conflict {
   ticketId: string | null;
   ticketResolved?: boolean;
   verifiedBy?: "llm" | "rules" | "llm+rules";
+  kind?: "draft" | "truncated"; // not released, or cut at the staging cap: only an override with a reason releases it
 }
 
 export interface DiffHunk {
@@ -72,6 +74,7 @@ export interface DiffHunk {
   oldSection: string | null;
   oldContent: string | null;
   newContent: string;
+  instr?: string[]; // see LiveChunk.instr (set by the Python engine at staging)
 }
 
 export interface StagedDiff {
@@ -237,13 +240,14 @@ export interface StageStats {
   conflicts: number;
   engineMode: string;
   latencyMs: Record<string, number>;
+  truncatedFrom?: number; // chunk count before the staging cap cut the document
 }
 
 // Result of a watched-inbox scan (Zero-Touch connector, Pipeline A).
 export interface SyncReport {
   inbox: string;
   scanned: number;
-  staged: { file: string; diffId: string; conflicts: number }[];
+  staged: { file: string; diffId: string; conflicts: number; truncated?: string }[];
   skipped: { file: string; reason: string }[];
   failed: { file: string; error: string }[];
   engineMode: string;

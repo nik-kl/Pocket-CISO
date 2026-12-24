@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 import re
 import unicodedata
 import zipfile
@@ -11,8 +12,11 @@ from typing import Any
 
 from ..config import ApiError, MAX_UPLOAD_BYTES
 
+logging.getLogger("pdfminer").setLevel(logging.ERROR)  # "Could not get FontBBox …" warnings flood the import output
+
 
 ALLOWED_EXT = {".pdf", ".docx", ".md", ".txt"}
+MAX_PDF_PAGES = 300
 
 
 def safe_doc_name(name: str) -> str:
@@ -56,7 +60,9 @@ def parse_document(filename: str, data: bytes) -> str:
             reader = PdfReader(io.BytesIO(data))
             if reader.is_encrypted:
                 raise ApiError(422, "PDF_ENCRYPTED", "Verschlüsselte PDFs werden nicht unterstützt.")
-            pages = reader.pages[:300]
+            if len(reader.pages) > MAX_PDF_PAGES:  # refused, never cut: the rest would be missing without notice
+                raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
+            pages = reader.pages
             try:
                 return "\n\n".join(_plumber_pages(data, pages))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page

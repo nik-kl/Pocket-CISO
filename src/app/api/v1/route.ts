@@ -4,6 +4,8 @@
 // (PYTHON_BACKEND_URL, default http://127.0.0.1:8000). If it is not running, the identical action is served by the
 // local TypeScript engine in src/lib/db/, so the UI works out-of-the-box with or without Python/Ollama.
 // Authentication, tickets (create/resolve), reject, audit export and snapshots always run locally (same JSON DB, shared via file lock).
+import http from "node:http";
+import https from "node:https";
 import { NextResponse, type NextRequest } from "next/server";
 import * as db from "@/lib/db";
 import { FALLBACK_BACKEND, type BackendStatus, type Role } from "@/lib/mock-store";
@@ -15,9 +17,12 @@ const PY = (process.env.PYTHON_BACKEND_URL ?? "http://127.0.0.1:8000").replace(/
 const HEALTH_TIMEOUT_MS = 3000;
 const QUERY_TIMEOUT_MS = 25_000;
 const FAST_TIMEOUT_MS = 5_000;
-const STAGE_TIMEOUT_MS = 180_000; // Python: embeddings <= 100 s + conflict scan <= 55 s; a retry after a timeout is idempotent (duplicate pending diffs are returned)
+// Upload and inbox sync: measured 377 s for 14 documents (248 chunks, injection stage 2, 30B, empty verdict cache);
+// default 900 s, POCKET_CISO_IMPORT_TIMEOUT_S overrides. A retry is idempotent (duplicate pending diffs are returned).
+const IMPORT_TIMEOUT_MS = Math.max(1, Number(process.env.POCKET_CISO_IMPORT_TIMEOUT_S) || 900) * 1000;
+const STAGE_TIMEOUT_MS = IMPORT_TIMEOUT_MS;
+const SYNC_TIMEOUT_MS = IMPORT_TIMEOUT_MS;
 const APPROVE_TIMEOUT_MS = 15_000;
-const SYNC_TIMEOUT_MS = 120_000;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 256 * 1024;
 const MAX_JSON_BYTES = 256 * 1024;
@@ -40,12 +45,22 @@ async function readJsonBody(req: NextRequest): Promise<{ ok: true; body: unknown
     }
     chunks.push(value);
   }
+  let body: unknown;
   try {
-    return { ok: true, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     return { ok: false, status: 400, code: "BAD_JSON", error: "Ungültiger Request-Body." };
   }
+  // "\ud83d" in JSON is half an emoji (a lone UTF-16 surrogate): refused here, it is not valid text for the engines
+  if (!wellFormed(body)) return { ok: false, status: 400, code: "BAD_UNICODE", error: "Ungültige Zeichen in der Anfrage (einzelnes UTF-16-Surrogat)." };
+  return { ok: true, body };
 }
+
+const wellFormed = (v: unknown): boolean =>
+  typeof v === "string" ? v.isWellFormed()
+  : Array.isArray(v) ? v.every(wellFormed)
+  : v !== null && typeof v === "object" ? Object.entries(v).every(([k, x]) => k.isWellFormed() && wellFormed(x))
+  : true;
 
 /* ── throttling (in-memory; per client key and action) ── */
 
@@ -95,17 +110,41 @@ function throttled(client: string, action: string): NextResponse | null {
 type PyRes = { state: "offline" } | { state: "timeout" } | { state: "ok"; status: number; body: unknown };
 type Json = Record<string, unknown>;
 
+// node:http instead of fetch: fetch (undici) gives up after 300 s without response headers (measured 301 s, Node 26),
+// below an import's duration, and that error would look like "Python offline" and re-run the import locally.
 async function py(path: string, init: RequestInit, timeoutMs: number): Promise<PyRes> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const r = await fetch(`${PY}${path}`, { ...init, signal: ctl.signal, cache: "no-store" });
-    return { state: "ok", status: r.status, body: await r.json().catch(() => null) };
-  } catch (e) {
-    return (e as Error).name === "AbortError" ? { state: "timeout" } : { state: "offline" };
-  } finally {
-    clearTimeout(timer);
-  }
+  const req = new Request(`${PY}${path}`, init); // serialises JSON and multipart bodies with their content type
+  const body = Buffer.from(await req.arrayBuffer());
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    const finish = (out: PyRes) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(out);
+    };
+    const headers = { ...Object.fromEntries(req.headers), "content-length": String(body.length) };
+    const r = (req.url.startsWith("https:") ? https : http).request(req.url, { method: req.method, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("error", () => finish(timedOut ? { state: "timeout" } : { state: "offline" }));
+      res.on("end", () => {
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {}
+        finish({ state: "ok", status: res.statusCode ?? 502, body: parsed });
+      });
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      r.destroy();
+      finish({ state: "timeout" });
+    }, timeoutMs);
+    r.on("error", () => finish(timedOut ? { state: "timeout" } : { state: "offline" }));
+    r.end(body);
+  });
 }
 
 /* ── backend status (cached so snapshots stay cheap) ── */
@@ -165,10 +204,15 @@ async function viaPython(path: string, init: RequestInit, timeoutMs: number, ret
     return null;
   }
   if (r.state === "timeout") {
-    return retryLocal ? null : reply({ ok: false, status: 504, code: "PYTHON_TIMEOUT", error: "Das Python-Backend antwortet nicht rechtzeitig. Bitte Status prüfen und erneut versuchen." }, "python");
+    if (retryLocal) return null;
+    // Python keeps working after the gateway stops waiting: while it is alive this is no error, only "not finished yet"
+    if ((await py("/health", {}, HEALTH_TIMEOUT_MS)).state === "ok")
+      return reply({ ok: false, status: 202, code: "STILL_RUNNING", error: "Das Python-Backend arbeitet noch an diesem Auftrag. Das Ergebnis erscheint in der Freigabeliste; erneut auslösen ist sicher." }, "python");
+    return reply({ ok: false, status: 504, code: "PYTHON_TIMEOUT", error: "Das Python-Backend antwortet nicht rechtzeitig. Bitte Status prüfen und erneut versuchen." }, "python");
   }
-  if (r.status >= 500 && retryLocal) return null;
   const body = r.body as Json | null;
+  // a model configuration error is authoritative: the local engine must not hide it behind search hits
+  if (r.status >= 500 && retryLocal && body?.code !== "MODEL_NOT_INSTALLED") return null;
   if (!body || typeof body.ok !== "boolean") return reply({ ok: false, status: 502, code: "PYTHON_BAD_RESPONSE", error: "Ungültige Antwort des Python-Backends." }, "python");
   return reply({ ...(body as { ok: boolean }), status: r.status } as { ok: boolean; status: number }, "python");
 }

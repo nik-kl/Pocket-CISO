@@ -12,7 +12,7 @@ from .config import (
 from .ingest.parse import ALLOWED_EXT, parse_document, safe_doc_name
 from .llm import engine_label
 from .staging import stage_document
-from .store import authorize, locked_db, read_db
+from .store import append_audit, authorize, locked_db, read_db
 
 
 INBOX_LOCK = threading.Lock()  # manual trigger and background thread must never stage the same file twice
@@ -32,20 +32,33 @@ def _remember_ingested(file: str, digest: str) -> None:
         db["meta"].setdefault("ingestedFiles", {})[file] = digest
 
 
+def _remember_failed(file: str, digest: str, error: str) -> str:
+    """The file itself is the problem: remembered with its hash and audited once, tried again only after it changes."""
+    with locked_db() as db:
+        db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error}
+        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", error)
+    return error
+
+
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     """Dedupe by hash / pending diff, then stage. Returns ("staged", diff) | ("skipped", reason) | ("failed", error)."""
     name = path.name
     doc_name = safe_doc_name(name)
-    if path.stat().st_size > MAX_UPLOAD_BYTES:
-        return "failed", f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB."
-    data = path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
+    size = path.stat().st_size
+    big = size > MAX_UPLOAD_BYTES  # not read: remembered by its size
+    data = b"" if big else path.read_bytes()
+    digest = f"size:{size}" if big else hashlib.sha256(data).hexdigest()
 
     db = read_db()
     if db["meta"].get("ingestedFiles", {}).get(name) == digest:
         return "skipped", "unverändert seit dem letzten Sync"
     if any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
         return "skipped", "bereits in der Staging-Queue"
+    known = db["meta"].get("failedFiles", {}).get(name)
+    if known and known["sha256"] == digest:
+        return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
+    if big:
+        return "failed", _remember_failed(name, digest, f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
 
     try:
         text = parse_document(name, data)
@@ -55,6 +68,8 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
+            if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
+                _remember_failed(name, digest, e.error)
             return "failed", e.error
         _remember_ingested(name, digest)
         return "skipped", "identisch mit der Live-Version"
@@ -83,7 +98,8 @@ def sync_watched_inbox(token: str | None, *, system: bool = False) -> dict[str, 
                 print(f"[pocket-ciso] watched_inbox {path.name}: {type(e).__name__}: {e}")
                 kind, detail = "failed", "Datei konnte nicht verarbeitet werden."
             if kind == "staged":
-                report["staged"].append({"file": path.name, "diffId": detail["id"], "conflicts": len(detail["conflicts"])})
+                cut = next((c["quote"] for c in detail["conflicts"] if c.get("kind") == "truncated"), None)
+                report["staged"].append({"file": path.name, "diffId": detail["id"], "conflicts": len(detail["conflicts"]), **({"truncated": cut} if cut else {})})
             elif kind == "skipped":
                 report["skipped"].append({"file": path.name, "reason": detail})
             else:

@@ -19,7 +19,9 @@ export interface Meta {
   nextAudit: number;
   seededAt: string;
   ingestedFiles: Record<string, string>; // watched_inbox filename → SHA-256 of the last ingested content
+  failedFiles?: Record<string, { sha256: string; error: string }>; // watched_inbox files that failed on their own content
   auditAnchor?: string; // HMAC(secret, count|headHash): makes truncating the audit tail detectable without the secret
+  anchorBroken?: string; // set when an append found anchor and head apart: the anchor is no longer re-signed
 }
 
 export interface Db {

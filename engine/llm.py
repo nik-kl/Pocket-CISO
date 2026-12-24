@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import httpx
+import logging
 import math
 import numpy as np
 import threading
@@ -11,13 +12,19 @@ from collections import Counter
 from typing import Any
 
 from .config import (
-    EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
+    ApiError, EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
     LLM_NUM_CTX, LLM_TIMEOUT, OLLAMA_BASE_URL,
 )
 
+from .search.normalize import content_stems
+
 OPENAI = LLM_API == "openai"
 HEADERS = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
-from .search.normalize import content_stems
+# not part of the OpenAI API; a server that rejects one gets it dropped (one warning) instead of every call failing (= NEIN)
+OPENAI_OPTIONAL = {"reasoning_effort": "none",  # thinking models would spend the 3-token judge budget on reasoning
+                   "num_ctx": LLM_NUM_CTX}
+REJECTION_NAMES = {"response_format": ("response_format", "json_schema")}  # how a server's error text may name a parameter
+log = logging.getLogger(__name__)
 
 
 class OllamaClient:
@@ -25,31 +32,34 @@ class OllamaClient:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._tags: list[str] | None = None
-        self._tags_at = 0.0
+        self._tags: dict[str, tuple[list[str] | None, float]] = {}  # per server (chat, embeddings): model names, time of the probe
+        self._dropped: set[str] = set()  # OPENAI_OPTIONAL parameters the server rejected
+        self._digests: dict[str, str] = {}  # Ollama: model name → digest of its weights
 
-    def tags(self, force: bool = False) -> list[str] | None:
+    def tags(self, force: bool = False, base: str = OLLAMA_BASE_URL) -> list[str] | None:
         with self._lock:
-            ttl = 8.0 if self._tags is not None else 2.0
-            if not force and time.monotonic() - self._tags_at < ttl:
-                return self._tags
+            names, at = self._tags.get(base, (None, 0.0))
+            if not force and time.monotonic() - at < (8.0 if names is not None else 2.0):
+                return names
             try:
                 if OPENAI:
-                    r = httpx.get(f"{OLLAMA_BASE_URL}/models", headers=HEADERS, timeout=2.0)
+                    r = httpx.get(f"{base}/models", headers=HEADERS, timeout=2.0)
                     r.raise_for_status()
-                    self._tags = [m["id"] for m in r.json().get("data", [])]
+                    names = [m["id"] for m in r.json().get("data", [])]
                 else:
-                    r = httpx.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2.0)
+                    r = httpx.get(f"{base}/api/tags", timeout=2.0)
                     r.raise_for_status()
-                    self._tags = [m["name"] for m in r.json().get("models", [])]
+                    models = r.json().get("models", [])
+                    names = [m["name"] for m in models]
+                    self._digests.update({m["name"]: m.get("digest", "") for m in models})
             except Exception:
-                self._tags = None
-            self._tags_at = time.monotonic()
-            return self._tags
+                names = None
+            self._tags[base] = (names, time.monotonic())
+            return names
 
-    def mark_down(self) -> None:
+    def mark_down(self, base: str = OLLAMA_BASE_URL) -> None:
         with self._lock:
-            self._tags, self._tags_at = None, time.monotonic()
+            self._tags[base] = (None, time.monotonic())
 
     @staticmethod
     def _match(names: list[str], wanted: str) -> str | None:
@@ -58,23 +68,28 @@ class OllamaClient:
                 return n
         return None
 
+    # The configured model as the server names it, or None (server down or model not installed) — never another installed
+    # model: a run that silently answers with a different model looks like a result of the configured one.
     def llm_model(self) -> str | None:
-        names = self.tags()
-        if not names:
-            return None
-        return self._match(names, LLM_MODEL) or next((n for n in names if not any(k in n.lower() for k in ("embed", "bge"))), None)
+        return self._match(self.tags() or [], LLM_MODEL)
 
     def judge_model(self) -> str | None:
-        names = self.tags()
-        if not names:
-            return None
-        return self._match(names, JUDGE_MODEL) or self.llm_model()
+        return self._match(self.tags() or [], JUDGE_MODEL)
 
     def embed_model(self) -> str | None:
-        names = self.tags()
-        if not names:
-            return None
-        return self._match(names, EMBED_MODEL) or next((n for n in names if "embed" in n.lower()), None)
+        return self._match(self.tags(base=EMBED_BASE_URL) or [], EMBED_MODEL)
+
+    def digest(self, model: str) -> str:
+        """What identifies the model's weights across restarts: the server's digest (Ollama), else the model name."""
+        self.tags()
+        return self._digests.get(model) or model
+
+    def missing(self) -> list[str]:
+        """Configured models a reachable server does not have (a server that is down is the offline mode, not an error)."""
+        chat, emb = self.tags(), self.tags(base=EMBED_BASE_URL)
+        wanted = [("LLM_MODEL", LLM_MODEL, chat), ("JUDGE_MODEL", JUDGE_MODEL, chat), ("EMBED_MODEL", EMBED_MODEL, emb)]
+        return list(dict.fromkeys(f"{var}={model}" for var, model, names in wanted
+                                  if names is not None and not self._match(names, model) and (var != "JUDGE_MODEL" or model != LLM_MODEL)))
 
     def embed(self, texts: list[str]) -> np.ndarray | None:
         model = self.embed_model()
@@ -88,14 +103,14 @@ class OllamaClient:
                     raise TimeoutError("embedding budget exceeded")
                 batch = texts[i : i + 16]
                 if OPENAI:
-                    r = httpx.post(f"{OLLAMA_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                    r = httpx.post(f"{EMBED_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
                     r.raise_for_status()
                     out.extend(d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"]))
                     continue
-                r = httpx.post(f"{OLLAMA_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                r = httpx.post(f"{EMBED_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
                 if r.status_code == 404:  # older Ollama: single-prompt endpoint
                     for t in batch:
-                        r1 = httpx.post(f"{OLLAMA_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT)
+                        r1 = httpx.post(f"{EMBED_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT)
                         r1.raise_for_status()
                         out.append(r1.json()["embedding"])
                     continue
@@ -106,17 +121,17 @@ class OllamaClient:
                 return None
             return arr / np.maximum(np.linalg.norm(arr, axis=1, keepdims=True), 1e-9)
         except Exception:
-            self.mark_down()
+            self.mark_down(EMBED_BASE_URL)
             return None
 
-    def chat(self, system: str, user: str, *, json_mode: bool = False, timeout: float = LLM_TIMEOUT, max_tokens: int = 256,
-             judge: bool = False) -> str | None:
-        """judge=True: answerability/conflict decisions on JUDGE_MODEL; otherwise phrasing on LLM_MODEL."""
+    def chat(self, system: str, user: str, *, json_mode: bool = False, schema: dict[str, Any] | None = None, timeout: float = LLM_TIMEOUT,
+             max_tokens: int = 256, judge: bool = False) -> str | None:
+        """judge=True: staging conflict decisions on JUDGE_MODEL; otherwise LLM_MODEL. schema = Ollama structured output."""
         model = self.judge_model() if judge else self.llm_model()
         if not model:
             return None
         if OPENAI:
-            return self._chat_openai(model, system, user, timeout, max_tokens)
+            return self._chat_openai(model, system, user, timeout, max_tokens, schema)
         payload: dict[str, Any] = {
             "model": model,
             "stream": False,
@@ -124,8 +139,8 @@ class OllamaClient:
             "options": {"temperature": 0.0, "seed": 7, "num_predict": max_tokens, "num_ctx": LLM_NUM_CTX},
             "keep_alive": LLM_KEEP_ALIVE,
         }
-        if json_mode:
-            payload["format"] = "json"
+        if json_mode or schema:
+            payload["format"] = schema or "json"
         if model.startswith("qwen3"):  # thinking model: no reasoning trace (3-token judge budget, latency); other models get no think field
             payload["think"] = False
         try:
@@ -138,13 +153,24 @@ class OllamaClient:
         except Exception:
             return None  # timeout / bad response: caller falls back to rules, Ollama stays "connected"
 
-    def _chat_openai(self, model: str, system: str, user: str, timeout: float, max_tokens: int) -> str | None:
-        # no response_format: servers disagree on json_object support; callers already extract JSON from plain text
+    def _chat_openai(self, model: str, system: str, user: str, timeout: float, max_tokens: int, schema: dict[str, Any] | None = None) -> str | None:
+        # the structured call sends its JSON schema as response_format; a server that rejects it gets it dropped like the other
+        # optional parameters (one warning) — the reply is then unconstrained and the caller parses it (invalid JSON = not_found).
+        # json_mode without a schema (staging conflict verdict) stays plain text: servers disagree on json_object
+        optional = {**OPENAI_OPTIONAL, **({"response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}} if schema else {})}
         payload = {"model": model, "stream": False, "temperature": 0.0, "seed": 7, "max_tokens": max_tokens,
-                   "reasoning_effort": "none",  # thinking models would spend the 3-token judge budget on reasoning
-                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                   **{k: v for k, v in optional.items() if k not in self._dropped}}
         try:
-            r = httpx.post(f"{OLLAMA_BASE_URL}/chat/completions", headers=HEADERS, json=payload, timeout=timeout)
+            while True:
+                r = httpx.post(f"{OLLAMA_BASE_URL}/chat/completions", headers=HEADERS, json=payload, timeout=timeout)
+                rejected = [k for k in optional if k in payload and any(n in r.text for n in REJECTION_NAMES.get(k, (k,)))] if r.status_code in (400, 422) else []
+                if not rejected:
+                    break
+                log.warning("LLM server rejected %s; sending without it from now on", ", ".join(rejected))
+                self._dropped.update(rejected)
+                for k in rejected:
+                    payload.pop(k)
             r.raise_for_status()
             return ((r.json().get("choices") or [{}])[0].get("message", {}).get("content") or "").strip() or None
         except httpx.ConnectError:
@@ -155,6 +181,14 @@ class OllamaClient:
 
 
 OLLAMA = OllamaClient()
+
+
+def require_models() -> None:
+    """Queries fail with a configuration error instead of answering without the configured model or with another one."""
+    missing = OLLAMA.missing()
+    if missing:
+        raise ApiError(503, "MODEL_NOT_INSTALLED", f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert "
+                                                   "(Modellnamen prüfen oder das Modell laden).")
 
 HASH_DIM = 1024
 
@@ -199,6 +233,9 @@ EMBEDDER = Embedder()
 
 
 def engine_label(engine_id: str | None = None) -> str:
+    missing = OLLAMA.missing()
+    if missing:
+        return f"Konfigurationsfehler: {', '.join(missing)} nicht installiert"
     llm = OLLAMA.llm_model()
     eid = engine_id or EMBEDDER.engine_id()
     emb = eid.split(":", 1)[1] if eid.startswith("ollama:") else "Hash-Ngram"

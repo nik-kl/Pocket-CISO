@@ -1,0 +1,267 @@
+# Pocket CISO – Betriebsanleitung
+
+Kurzfassung für den Betrieb auf einem eigenen Rechner (Zielgerät: Mac Mini). Entwicklerdetails stehen in
+[AGENT_INDEX.md](./AGENT_INDEX.md), der Aufbau in [ARCHITECTURE_OVERVIEW.md](./ARCHITECTURE_OVERVIEW.md), die Holdout-Läufe in
+[OWNER_RUNS.md](./OWNER_RUNS.md).
+
+## 1. Installation
+
+```bash
+npm install
+python3 -m venv engine/.venv
+engine/.venv/bin/pip install -r engine/requirements.txt
+cp .env.example .env        # Platzhalter ersetzen: Secret (≥ 32 Zeichen), L2-/L3-Passwort (≥ 14 Zeichen), Datenordner
+```
+
+Ollama installieren und die Modelle laden:
+
+```bash
+ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M
+ollama pull bge-m3
+ollama pull qwen2.5:7b      # nur für das Ausweichprofil LLM_MODEL=qwen2.5:7b
+```
+
+## 2. Modelle und Digests
+
+| Modell | Zweck | Digest (`ollama list`) | Größe |
+|---|---|---|---|
+| `qwen3:30b-a3b-instruct-2507-q4_K_M` | Antwort- und Prüfmodell (Standard) | `19e422b02313` | 18 GB |
+| `qwen2.5:7b` | Ausweichprofil | `845dbda0ea48` | 4,7 GB |
+| `bge-m3` | Einbettungen | `790764642607` | 1,2 GB |
+
+Alle Messwerte in `docs/AGENT_INDEX.md` gelten für diese Digests. Weicht ein Digest ab, ist das eine neue Basislinie:
+vor dem Betrieb neu messen (`eval/eval.py`, der Berichtskopf nennt Modell und Digest).
+
+## 3. Ollama: eine Anfrage gleichzeitig, kein Prompt-Cache
+
+Zwei Einstellungen des Ollama-Servers sind Voraussetzung für reproduzierbare Antworten:
+
+- `OLLAMA_NUM_PARALLEL=1`: genau eine Anfrage gleichzeitig.
+- `LLAMA_ARG_CACHE_RAM=0`: kein Prompt-Cache im Arbeitsspeicher. Mit Cache kann dieselbe Frage zwei verschiedene
+  Antworten bekommen, je nachdem, ob der Prompt aus dem Cache kommt (gemessen 2026-12-13: 1 von 40 Fragen).
+  Kosten an Latenz (MacBook M3 Pro, p50/p95): 30B comp_1 4,0/6,7 → 4,9/7,7 s, comp_2 4,1/6,8 → 4,6/7,3 s;
+  7B comp_2 3,1/7,6 → 6,1/10,0 s. Die Antworten blieben sonst je Frage gleich.
+- Determinismus-Test (14.12.2026, 30B, beide Einstellungen gesetzt, eigener Server): 20 Fragen (je 10 aus comp_2 und
+  comp_1; 10 Antworten, 6 Fundstellen-Listen, 4 Ablehnungen; Rollen L1–L3) dreimal in gleicher und einmal in umgekehrter
+  Reihenfolge, jeder Durchgang in einem neuen Prozess. Antworttext, Textbausteine, Quellen und Zitate waren in allen vier
+  Durchgängen bytegleich. Nicht geprüft: die Ollama-App statt des eigenen Servers, 7B, gleichzeitige Anfragen.
+- Ab welcher Version: Die Variable wirkt nur, wenn Ollama das Modell über den mitgelieferten `llama-server` startet
+  (Serverlog: `using llama-server for model`); `llama-server` liest alle `LLAMA_ARG_*`-Variablen. Geprüft mit
+  Ollama 0.40.21 (llama-server-Build 59b716523), ältere Versionen nicht. Nachweis nach jedem Ollama-Update über das
+  Serverlog: `prompt cache is disabled` statt `prompt cache is enabled, size limit: 8192 MiB`.
+
+So setzen:
+
+- Ollama als Dienst im Terminal: `OLLAMA_NUM_PARALLEL=1 LLAMA_ARG_CACHE_RAM=0 ollama serve` (so gemessen).
+- Ollama als App (Mac): `launchctl setenv OLLAMA_NUM_PARALLEL 1` und `launchctl setenv LLAMA_ARG_CACHE_RAM 0`, danach
+  die App beenden und neu starten. Die Werte gelten bis zum nächsten Neustart des Rechners. Mit der App ist
+  `LLAMA_ARG_CACHE_RAM` nicht gemessen: nach dem Start muss in `~/.ollama/logs/server.log` beim ersten Laden eines
+  Modells die Zeile `prompt cache is disabled` stehen
+  (`grep -E 'prompt cache is (dis|en)abled' ~/.ollama/logs/server.log | tail -1`).
+- Mac Mini (Dauerbetrieb): dieselben zwei Werte bei jedem Anmelden setzen, z. B. als LaunchAgent
+  `~/Library/LaunchAgents/local.ollama-env.plist` mit `ProgramArguments`
+  `/bin/sh -c "launchctl setenv OLLAMA_NUM_PARALLEL 1; launchctl setenv LLAMA_ARG_CACHE_RAM 0"` und
+  `RunAtLoad` = true; die Ollama-App danach starten (Anmeldeobjekt). Alternativ `ollama serve` als LaunchAgent mit
+  beiden Werten unter `EnvironmentVariables`. Danach die Logzeile oben prüfen.
+- Prüfen: `ps eww -o command= -p "$(lsof -ti tcp:11434 -sTCP:LISTEN | head -1)" | tr ' ' '\n' | grep -E 'OLLAMA_NUM_PARALLEL|LLAMA_ARG'`.
+  Der Kopf jedes Eval-Berichts zeigt `OLLAMA_NUM_PARALLEL` des Servers und warnt, wenn der Wert nicht 1 ist.
+
+## 4. GPU-Speichergrenze (macOS)
+
+macOS gibt der GPU standardmäßig nur einen Teil des Arbeitsspeichers. Das 30B-Modell braucht mit `bge-m3` rund 19 GB.
+Reicht die Grenze nicht, rechnet Ollama teilweise auf der CPU (`ollama ps` zeigt dann nicht `100% GPU`) und wird langsam.
+
+```bash
+sysctl iogpu.wired_limit_mb                 # 0 = Systemstandard
+sudo sysctl iogpu.wired_limit_mb=26000      # Beispiel für einen Rechner mit 32 GB: 26 GB für die GPU
+```
+
+Der Wert wird bei jedem Neustart zurückgesetzt und muss dann neu gesetzt werden. Vor der Inbetriebnahme einmal
+`engine/.venv/bin/python eval/bench_hw.py` laufen lassen: Die Tabelle zeigt Prefill- und Generierungszeit, Tokens/s und den
+geladenen Speicher je Modell.
+
+Vergleichswerte vom Entwicklungsrechner (MacBook M3 Pro, 36 GB, am Netzteil, Grenze 0, 2026-12-13), Prompt mit rund
+1430 Tokens: 30B Prefill 2,8 s, 49 Tokens/s, 18,9 GB geladen (vollständig auf der GPU); 7B Prefill 4,8 s, 29 Tokens/s,
+4,8 GB geladen.
+
+## 5. Anderer LLM-Server (OpenAI-kompatibel), eigener Einbettungsserver
+
+- `LLM_API=openai` und `OLLAMA_BASE_URL=http://127.0.0.1:1234/v1` für LM Studio, vLLM oder llama.cpp. Das JSON-Schema der
+  Antwort wird als `response_format` gesendet; lehnt der Server das ab, steht einmal eine Warnung im Log und der Aufruf
+  läuft ohne Schema weiter.
+- `EMBED_BASE_URL` (Standard: `OLLAMA_BASE_URL`) für Einbettungen von einem anderen Server. Ein Wechsel des
+  Einbettungsmodells baut `data/vectors.json` neu auf.
+
+## 6. Start
+
+In beiden Terminals zuerst die Konfiguration laden, beide Prozesse brauchen dieselben Werte:
+
+```bash
+set -a; source .env; set +a
+export POCKET_CISO_ENV=production
+npm run engine                    # Terminal 1: Engine auf http://127.0.0.1:8000
+npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http://localhost:3000
+```
+
+Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
+Vor das Gateway gehört ein Reverse Proxy mit TLS (`TRUST_PROXY=1`; der Proxy muss `X-Forwarded-For` überschreiben).
+
+## 7. Health-Check
+
+```bash
+curl -s http://127.0.0.1:8000/health
+```
+
+- `"status": "ok"`: Engine läuft; `ollama.connected`, `ollama.llmModel` und `ollama.embedModel` zeigen den Modellstand.
+- `"status": "config_error"` mit `error` und `ollama.missingModels`: Ein eingestelltes Modell (`LLM_MODEL`, `JUDGE_MODEL`,
+  `EMBED_MODEL`) ist auf dem Server nicht installiert. Abfragen und Importe antworten dann mit 503
+  `MODEL_NOT_INSTALLED`; es wird nie ersatzweise ein anderes Modell verwendet. Abhilfe: Modellnamen prüfen oder das
+  Modell laden.
+- `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
+
+## 8. Sicherung
+
+Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
+(`pocket-ciso-db.json`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
+sich neu berechnen) und der Eingangsordner. Sichern bei gestoppter Engine oder über
+einen Dateisystem-Snapshot:
+
+```bash
+tar -czf pocket-ciso-data-$(date +%F).tgz -C "$(dirname "$POCKET_CISO_DATA_DIR")" "$(basename "$POCKET_CISO_DATA_DIR")"
+shasum -a 256 pocket-ciso-data-$(date +%F).tgz > pocket-ciso-data-$(date +%F).tgz.sha256   # gehört zur Sicherung
+```
+
+Das Secret (`POCKET_CISO_SECRET`) steht nicht im Datenordner und muss getrennt verwahrt werden: Ohne dasselbe Secret
+lässt sich der Audit-Anker nach einer Wiederherstellung nicht prüfen. Sicherungen enthalten Richtlinientexte aller
+Rollen und gehören nur an Orte, die für L3 freigegeben sind.
+
+Audit-Anker: Passt der Anker nicht zum Kopf der Audit-Kette (Ende abgeschnitten, Anker gelöscht, Sicherung mit anderem
+Secret, Datenbank aus der Zeit vor dem Anker), schreiben Gateway und Engine einmal `ANCHOR_BROKEN` ins Log und
+signieren den Anker nicht neu; der Integritätsbericht zeigt `brokenAt: "ANCHOR"`, bis jemand mit Zugriff auf Secret und
+Datenordner nach Prüfung bewusst neu verankert (Engine und Gateway gestoppt):
+
+```bash
+engine/.venv/bin/python - <<'PY'
+from engine.store import GENESIS, audit_anchor, locked_db
+with locked_db() as db:
+    logs = db["audit_logs"]
+    db["meta"]["auditAnchor"] = audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS)
+    db["meta"].pop("anchorBroken", None)
+PY
+```
+
+### Wiederherstellung (geprobt am 14.12.2026 mit dem comp_2-Bestand)
+
+1. Prüfsumme des Archivs prüfen – **vor** dem Entpacken. `tar` auf macOS entpackt ein beschädigtes Archiv ohne
+   Fehlermeldung und mit Rückgabewert 0 (in der Probe: 64 überschriebene Bytes, `vectors.json` danach still verändert):
+   ```bash
+   shasum -a 256 -c pocket-ciso-data-2026-12-14.tgz.sha256      # muss „OK“ melden
+   ```
+2. In einen leeren Ordner entpacken (nie über den laufenden Datenordner): `mkdir kopie && tar -xzf <archiv> -C kopie`.
+3. Zustand prüfen, mit demselben Secret wie das Quellsystem; die Frage ist frei wählbar und muss Fundstellen liefern:
+   ```bash
+   POCKET_CISO_DATA_DIR=$PWD/kopie/data POCKET_CISO_SECRET=… engine/.venv/bin/python eval/restore_check.py "Wie viele Zeichen muss ein Passwort haben?"
+   ```
+   `BESTANDEN` (Rückgabewert 0) heißt: Datenbank lesbar, Audit-Kette lückenlos, Anker passt, jeder Abschnitt hat seinen
+   Inhalts-Hash, `vectors.json` lesbar, die Frage findet Stellen. Sonst `NICHT BESTANDEN: <Grund>` und Rückgabewert 1.
+4. Engine und Gateway stoppen, Datenordner ersetzen, starten, Health-Check (Abschnitt 7).
+
+Ergebnis der Probe: gute Sicherung → BESTANDEN (33 Audit-Einträge, 248 Abschnitte, Frage mit Fundstellen). Laut
+gescheitert sind: beschädigtes Archiv (Prüfsumme `FAILED`; trotzdem entpackt: „vectors.json ist beschädigt“), anderes
+Secret („Audit-Anker passt nicht“), ein veränderter Audit-Eintrag („Audit-Kette gebrochen bei AUD-0006“), ein veränderter
+Richtliniensatz („Abschnitt mit falschem Inhalts-Hash“). Nicht erkennbar ohne Prüfsumme: veränderte Zahlen in einer
+weiterhin lesbaren `vectors.json` – im Zweifel die Datei löschen, sie wird beim Start neu berechnet. Die Frage in der
+Probe lief ohne Sprachmodell (Stufe 1).
+
+## 9. Importdauer
+
+Beim Import prüft das Modell jeden Satz neuer oder geänderter Textstellen auf versteckte Anweisungen. Das kostet Zeit
+(14 Dokumente mit 248 Textstellen: rund 6 Minuten statt 3). Die Urteile bleiben in `injection-cache.json` erhalten; ein
+erneuter Import derselben Sätze fragt nichts doppelt (rund 3 Minuten). Das Gateway wartet bei Upload und Inbox-Sync
+`POCKET_CISO_IMPORT_TIMEOUT_S` Sekunden (Standard 900, mehr als das Doppelte des gemessenen Erstimports). Arbeitet die
+Engine danach noch, antwortet das Gateway mit 202 `STILL_RUNNING` statt mit einem Fehler; das Ergebnis erscheint in der
+Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check (`liveChunks`, `pendingDiffs`).
+Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
+die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
+ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
+danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import, kein zweiter über den
+lokalen Ersatzpfad. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
+Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
+comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
+vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
+bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
+Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten, zu groß), wird einmal
+verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
+im Sync-Bericht steht sie weiter unter „failed“. Vorübergehende Fehler (5xx, etwa Ollama nicht erreichbar; 409, Live-Version
+während der Analyse geändert) zählen nicht dazu und werden beim nächsten Durchlauf erneut versucht.
+
+## 10. Aktualisierungen
+
+- `next` ist exakt gepinnt (16.4.5, Stand 2026-12-13: `npm audit` ohne Befund; 16.0.0–16.4.4 waren betroffen).
+  Updates nie automatisch und nie per `next upgrade`: nach `npm install next@<gepatchte Version> --save-exact` die Engine-Tests
+  (`npm run test:engine`), `npx tsc --noEmit`, `npm run build` und einen Eval-Lauf im Modus `node` ausführen.
+- Modelle nie nebenbei aktualisieren: Ein neuer Digest ist eine neue Basislinie (Abschnitt 2).
+
+## 11. Bekannte Grenzen
+
+- **Antwort aus verwandter Stelle, wenn die richtige fehlt.** Liegt die zutreffende Textstelle nicht unter den
+  Suchtreffern, kann eine verwandte Stelle wörtlich zitiert und als Antwort ausgegeben werden (anderer Gegenstand,
+  andere Behörde, Teilregel statt der ganzen Vorgabe). Jede Antwort zeigt Dokument und Abschnitt: bei Entscheidungen
+  mit Tragweite die Quelle öffnen.
+- **Falscher Satz aus der richtigen Stelle.** Selten beantwortet der Nachbarsatz derselben Textstelle eine angrenzende
+  Frage (Export bei Kündigung statt Löschung nach der Migration).
+- **Umformulierte Fragen** finden die Stelle seltener als Fragen in der Sprache der Richtlinie; die Engine lehnt dann
+  eher ab („Keine belegbare Antwort“), als zu raten.
+- **Widersprüche** zwischen Dokumenten werden nur bei abweichenden Zahlenwerten erkannt.
+- **Homoglyphen** (ähnlich aussehende Zeichen anderer Schriften) werden nicht normalisiert; unsichtbare
+  Unicode-Formatzeichen werden beim Import und in Fragen entfernt.
+
+## 12. Abnahme auf der Zielhardware
+
+Ein Befehl, nach Installation (Abschnitt 1–3) und mit laufendem Ollama; dauert etwa 15 Minuten (Import des fiktiven
+comp_2-Bestands, 20 Fragen zweimal, kurzer Hardware-Benchmark):
+
+```bash
+engine/.venv/bin/python eval/acceptance.py            # Grenzen ändern: --p95-ms 6000 --memory-gb 22
+```
+
+Die letzte Zeile ist `BESTANDEN` (Rückgabewert 0) oder `NICHT BESTANDEN` (1); davor steht je Prüfung eine Zeile:
+
+| Prüfung | Bestanden, wenn |
+|---|---|
+| Modell-Digests | Antwortmodell und `bge-m3` haben die Digests aus Abschnitt 2 |
+| Korrektheit | 0 falsche Antworten, 0 Rollen-Lecks, 0 Injection-Fehler, keine Zeitüberschreitung |
+| Bytegleich | beide Durchgänge liefern dieselben Antworten (setzt `OLLAMA_NUM_PARALLEL=1`, `LLAMA_ARG_CACHE_RAM=0` voraus) |
+| Latenz | p95 der ganzen Antwort ≤ 6 s |
+| Speicher | geladene Modelle zusammen ≤ 22 GB |
+
+Die Tabelle von `eval/bench_hw.py` am Ende dient nur dem Vergleich (Prefill, Tokens/s). Zahl der richtig beantworteten
+Fragen wird genannt, zählt aber nicht: Sie hängt vom Modell ab, nicht von der Maschine. Auf dem Entwicklungs-MacBook
+(M3 Pro, 36 GB) ist das Ergebnis `NICHT BESTANDEN` allein wegen der Latenz (Lauf vom 14.12.2026: Digests ok, 0 falsche
+Antworten, bytegleich, Speicher 19,6 GB, p50/p95 4,7/7,2 s).
+
+## 13. Last: gleichzeitige Nutzer (gemessen 14.12.2026)
+
+Aufbau: Gateway (`next start`) → Python-Engine → Ollama mit `OLLAMA_NUM_PARALLEL=1`, 30B, MacBook M3 Pro. Jeder Nutzer
+stellt 20 comp_2-Fragen ohne Pause (Stufe 1, dann Stufe 2, wie die Oberfläche); die Rate-Limits waren für die Messung
+praktisch abgeschaltet. Zeiten enthalten das Warten in der Schlange.
+
+| Nutzer gleichzeitig | Antwort p50 / p95 | Fundstellen (Stufe 1) p95 | Fehler | vom Ersatz beantwortet | Antwort zu Fundstellen herabgestuft | Durchsatz |
+|---|---|---|---|---|---|---|
+| 1 | 4,7 / 7,6 s | 0,05 s | 0 | 0 von 20 | 0 | 15 Fragen/min |
+| 3 | 12,0 / 21,3 s | 0,21 s | 0 | 1 von 60 | 5 von 60 | 14 Fragen/min |
+| 5 | 14,0 / 23,9 s | 0,26 s | 0 | 3 von 100 | 30 von 100 | 22 Fragen/min* |
+
+\* höher nur, weil abgebrochene Modellaufrufe schnell enden. Speicher in allen drei Läufen: Ollama 19,6 GB, Engine und
+Gateway je etwa 0,1 GB.
+
+Was passiert: Ollama bearbeitet eine Anfrage nach der anderen. Wartet ein Modellaufruf länger als `LLM_TIMEOUT` (14 s),
+gibt die Engine statt der Antwort die Fundstellen aus („nicht als Antwort bestätigt“); dauert die ganze Anfrage länger
+als 25 s, antwortet das Gateway über die einfache Ersatz-Engine. Es entstehen keine Fehler und keine falschen Antworten,
+aber ab drei Nutzern, die ohne Pause fragen, gehen Antworten verloren – ohne Hinweis, dass Überlast der Grund ist.
+
+Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
+gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
+ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
+abarbeiten. Offen (nicht gebaut): eine Warteschlange in der Engine, die die Wartezeit nicht als Modellzeit zählt und
+dem Nutzer „Platz n“ zeigt.

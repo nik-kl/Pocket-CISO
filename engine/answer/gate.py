@@ -5,9 +5,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .verify import entities, modal_classes, numeric_terms
+from .verify import entities, numeric_terms
 from ..search.lexical import KeyTerm, QueryTerms, RoleView, coverage
-from ..search.normalize import FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold, norm
+from ..search.normalize import FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold
 
 
 NO_ANSWER = "Keine belegbare Antwort im freigegebenen Bestand."
@@ -47,10 +47,7 @@ VALUE_Q = re.compile(r"\b(?:wie (?:lange?|viele?\w*|oft|schnell|hoch|gross|fruh)
                      r"nach wie viel\w*|wieviele?|how (?:long|many|much|often|quickly|soon|fast)|within how|what is the (?:maximum|minimum|deadline|sla|interval)|"
                      r"which (?:deadline|interval|sla)|frist|deadline|intervall|interval)\b")
 WHO_Q = re.compile(r"\b(?:wer|wem|wen|who|whom)\b")
-# yes/no questions about permission or obligation are answered by a normative sentence (muss, darf, verboten, …)
-NORM_Q = re.compile(r"^(?:brauche\w*|can|am i|is it|are we|do i|do we)\b|\b(?:darf|durfen|muss|mussen|soll|sollen|may|must|erlaubt|zulassig|gestattet|verboten|untersagt|allowed|permitted|prohibited|forbidden|pflicht\w*|mandatory|required)\b")
-PROHIBITION_RE = re.compile(r"\b(?:untersagt\w*|verbot\w*|unzulassig\w*|prohibit\w*|forbidden|never|nie|niemals)\b")
-ANAPHOR = re.compile(r"^(?:er|sie|es|dies\w*|dabei|dazu|hierbei|this|these|it|they|he|she)\b", re.I)
+
 
 
 def fix_function_words(question: str, view: RoleView) -> str:
@@ -75,19 +72,15 @@ class Part:
     value: bool
     who: bool
     windows: list[list[tuple[int, int]]]
-    norm: bool = False
     lexical_ok: bool = False
     capped_only: bool = False
-    pooled: bool = False  # judged against the windows of the answered parts
     dense_ok: bool = False
     ranked: list[int] = field(default_factory=list)
     dense_of: dict[int, float] = field(default_factory=dict)  # dense cosine of the ranked chunks (stage-1 details)
     features: dict[str, Any] | None = None
     contradiction: list[tuple[list[tuple[int, int]], dict[str, set[float]]]] | None = None
     coverage: float = 0.0
-    answered: bool = False
     flag_text: str = ""  # folded question with function-word typos fixed (question-type rules)
-    shown: list[list[tuple[int, int]]] = field(default_factory=list)  # spans shown per window (answered parts)
     reason: str = ""
 
 
@@ -114,22 +107,21 @@ def question_parts(question: str) -> tuple[list[str], list[str], bool]:
     return parts[:MAX_PARTS], context, removed
 
 
+def section_seq(idx: "LexIndex", view: RoleView, i: int) -> list[tuple[int, int]]:
+    allowed = set(view.allowed)
+    return [s for s in idx.section_seq[idx.section_key[i]] if s[0] in allowed and not idx.span_instr[s[0]][s[1]]]
+
+
 def span_windows(idx: "LexIndex", view: RoleView, chunk_ids: list[int]) -> list[list[tuple[int, int]]]:
-    """Candidate windows: one span, or a span with up to two preceding spans of the same section (neighbouring chunks included)."""
+    """Candidate windows: one span, or with up to two more preceding spans of the same section (neighbouring chunks
+    included)."""
     seen: set[tuple[tuple[int, int], ...]] = set()
     out: list[list[tuple[int, int]]] = []
-    allowed = set(view.allowed)
     for i in chunk_ids:
-        seq = [s for s in idx.section_seq[idx.section_key[i]] if s[0] in allowed and not idx.span_instr[s[0]][s[1]]]
+        seq = section_seq(idx, view, i)
         for pos, anchor in enumerate(seq):
             if anchor[0] != i:
                 continue
-            if pos + 1 < len(seq) and ANAPHOR.match(idx.span_text[seq[pos + 1][0]][seq[pos + 1][1]]) and \
-                    not idx.span_text[anchor[0]][anchor[1]].startswith("Tabelle ["):
-                fw = (anchor, seq[pos + 1])
-                if fw not in seen:
-                    seen.add(fw)
-                    out.append(list(fw))
             for back in range(0, 3):
                 if pos - back < 0:
                     break
@@ -156,7 +148,7 @@ def window_ok(idx: "LexIndex", part: Part, w: list[tuple[int, int]]) -> bool:
     return True
 
 
-def dense_window(idx: "LexIndex", view: RoleView, part: Part, dense: dict[int, float]) -> tuple[list[tuple[int, int]], float] | None:
+def dense_window(idx: "LexIndex", part: Part, dense: dict[int, float]) -> tuple[list[tuple[int, int]], float] | None:
     """Window for the dense path: the best dense chunk (>= DENSE_GATE) — its spans sharing a key term with the part (≤ 3),
     or the whole chunk when it has ≤ 2 spans and none shares one; must pass window_ok (value/role present)."""
     if not dense:
@@ -166,7 +158,7 @@ def dense_window(idx: "LexIndex", view: RoleView, part: Part, dense: dict[int, f
         return None
     ks = [k for k in range(len(idx.span_text[i])) if not idx.span_instr[i][k]]
     hit = [k for k in ks if coverage(part.qt, idx.span_terms[i][k]) > 0][:3]
-    w = [(i, k) for k in (hit or (ks if len(ks) <= 2 else []))]
+    w = [(i, k) for k in hit or (ks if len(ks) <= 2 else [])]
     return (w, dense[i]) if w and window_ok(idx, part, w) else None
 
 
@@ -203,19 +195,17 @@ def select_windows(idx: "LexIndex", view: RoleView, part: Part, ranked: list[int
     def key(w: list[tuple[int, int]]) -> tuple[float, float, int, int, str]:
         cov = coverage(part.qt, window_terms(idx, w), idx.ctx_terms[w[-1][0]])
         rank = min(rank_of.get(i, len(ranked)) for i, _ in w)
-        text = fold(" ".join(idx.span_text[i][k] for i, k in w))
-        normative = 0.08 if part.norm and (modal_classes(text) or PROHIBITION_RE.search(text)) else 0.0
-        # coverage first (+ small bonuses: better fused rank, normative sentence for yes/no questions), then shorter
-        # window, rank, span id (deterministic)
-        return (-(cov + 0.1 / (1 + rank) + normative), -cov, len(w), rank, w[-1])
+        # coverage first (+ a small bonus for a better fused rank), then shorter window, rank, span id (deterministic)
+        return (-(cov + 0.1 / (1 + rank)), -cov, len(w), rank, w[-1])
 
     scored = []
     for w in cands:
         alone = coverage(part.qt, idx.span_terms[w[-1][0]][w[-1][1]], idx.ctx_terms[w[-1][0]])
         if alone <= 0:
             continue  # the answering span itself must match the question
-        if len(w) > 1 and coverage(part.qt, window_terms(idx, w), idx.ctx_terms[w[-1][0]]) < alone + 0.1:
-            continue  # a preceding span must add coverage, otherwise the shorter window wins
+        if len(w) > 1 and coverage(part.qt, window_terms(idx, w), idx.ctx_terms[w[-1][0]]) < \
+                coverage(part.qt, window_terms(idx, w[-1:]), idx.ctx_terms[w[-1][0]]) + 0.1:
+            continue  # a further preceding span must add coverage, otherwise the shorter window wins
         scored.append((key(w), w))
     scored.sort(key=lambda x: x[0])
     good = [w for _, w in scored if window_ok(idx, part, w)]
@@ -256,95 +246,3 @@ def select_windows(idx: "LexIndex", view: RoleView, part: Part, ranked: list[int
             got = got | window_terms(idx, w)
     part.windows = chosen
     part.coverage = max(base, coverage(part.qt, got, idx.ctx_terms[first[-1][0]]))
-
-
-# Definition questions (class a): "was heißt/bedeutet X", "wofür steht X", "what does X stand for/mean". A span that spells
-# the term out — "Langform (X)", "X (Langform)" or a table row with X as a cell next to a cell of several words (glossary
-# table) — answers the question deterministically; the phrasing still goes through the verifier.
-DEF_Q = re.compile(r"\b(?:was (?:heisst|bedeutet|meint)|wofur steht|was steht\b.*\bfur|bedeutung (?:von|der|des)|abkurzung|ausgeschrieben|"
-                   r"langform|what does\b.*\b(?:stand for|mean)|what is meant by|meaning of|stands? for|abbreviation|full form)\b")
-TERM_RE = re.compile(r"[„\"'‚]([^“\"'‘]{2,40})[“\"'‘]|\b([A-ZÄÖÜ][A-Za-z0-9ÄÖÜäöü]*[A-Z0-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\b")
-
-
-def definition_term(question: str) -> str | None:
-    """The asked term of a definition question: a quoted term, else an acronym-like word (≥ 2 capitals, e.g. ISMS, NIS-2)."""
-    if not DEF_Q.search(fold(question)):
-        return None
-    for m in TERM_RE.finditer(question):
-        term = m.group(1) or m.group(2)
-        if m.group(1) or sum(ch.isupper() for ch in term) >= 2:
-            return term.strip()
-    return None
-
-
-def _spells(long_form: str, term: str) -> bool:
-    """An abbreviation's letters occur in order in the long form, starting at the first letter of one of its last words
-    ('Recovery Time Objective' → RTO, 'Informationssicherheitsmanagementsystem' → ISMS); other terms: any long form."""
-    letters = [ch for ch in fold(term) if ch.isalnum()]
-    if sum(ch.isupper() for ch in term) < 2:
-        return True
-    words = long_form.split()
-    for start in range(len(words) - 1, -1, -1):
-        cand, pos = fold(" ".join(words[start:])), 0
-        if not cand.startswith(letters[0]):
-            continue
-        for ch in letters:
-            pos = cand.find(ch, pos) + 1
-            if not pos:
-                break
-        else:
-            return True
-    return False
-
-
-def defines(span: str, term: str) -> bool:
-    """Does the span spell out `term`? 'Recovery Time Objective (RTO)', 'RTO (Recovery Time Objective)', or a table row
-    'Kürzel: RTO | Bedeutung: Recovery Time Objective'."""
-    t = re.escape(term)
-    long_form = r"([A-Za-zÄÖÜäöüß][\w&-]*(?:[ -][\w&-]+){0,7})"
-    for m in re.finditer(long_form + r"\s*\(\s*" + t + r"\s*\)", span):
-        if _spells(m.group(1), term):
-            return True
-    for m in re.finditer(r"\b" + t + r"\s*\(\s*" + long_form + r"\s*\)", span):
-        if len(m.group(1)) >= 6 and _spells(m.group(1), term):
-            return True
-    if span.startswith("Tabelle ["):
-        cells = [c.split(": ", 1)[-1].strip(" .") for c in span.split(": ", 1)[-1].split(" | ")]
-        return any(fold(c) == fold(term) for c in cells) and any(len(c.split()) >= 2 and fold(term) not in fold(c) for c in cells)
-    return False
-
-
-GLOSSARY_SECTION = re.compile(r"glossar|begriff|abkurzung|definition|glossary|abbreviation|terms|terminolog")
-# "X ist ein/eine/der …", "X bezeichnet …", "X stands for …": a defining sentence that explains, not a passing mention
-EXPLAINS = r"(?:\s*\([^)]*\))?\s+(?:bezeichnet|bedeutet|meint|steht fur|umfasst|is defined as|means|refers to|stands for|denotes|describes|" \
-           r"(?:ist|sind|is|are)\s+(?:ein|eine|einer|der|die|das|a|an|the)\b)\s+\S+(?:\s+\S+){2,}"
-
-
-def definition_rank(idx: "LexIndex", i: int, k: int, term: str) -> int | None:
-    """0 = defines and explains the term (glossary table row, span in a glossary/abbreviation section, 'X ist ein …'),
-    1 = spells it out in passing ('… die Langform (X) …'), None = no definition."""
-    return definition_text_rank(idx.span_text[i][k], term, idx.chunks[i]["section"])
-
-
-def definition_text_rank(text: str, term: str, section: str = "") -> int | None:
-    """definition_rank on plain text (also used for the key sentence of a search hit)."""
-    explains = bool(re.search(r"\b" + re.escape(fold(term)) + EXPLAINS, fold(text)))
-    if not (explains or defines(text, term)):
-        return None
-    glossary = text.startswith("Tabelle [") or bool(GLOSSARY_SECTION.search(fold(section)))
-    return 0 if explains or glossary else 1
-
-
-def definition_window(idx: "LexIndex", view: RoleView, ranked: list[int], term: str) -> list[tuple[int, int]] | None:
-    """Best span for a definition question: an explaining definition anywhere in the role's allowed chunks before a
-    passing mention; within a rank, fused order first, then the stable chunk order. A passing mention is used only when
-    nothing explains the term."""
-    folded = fold(term)
-    rest = [i for i in view.allowed if i not in ranked and folded in fold(idx.chunks[i]["content"])]
-    best: tuple[int, int, tuple[int, int]] | None = None
-    for n, i in enumerate(list(ranked) + sorted(rest)):
-        for k in range(len(idx.span_text[i])):
-            r = None if idx.span_instr[i][k] else definition_rank(idx, i, k, term)
-            if r is not None and (best is None or (r, n) < best[:2]):
-                best = (r, n, (i, k))
-    return [best[2]] if best else None

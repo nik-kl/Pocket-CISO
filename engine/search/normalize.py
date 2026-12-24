@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import unicodedata
 from collections import defaultdict
 from functools import lru_cache
@@ -72,11 +73,15 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-_FOLD = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "ß": "ss", "é": "e", "è": "e", "á": "a", "à": "a"})
+# Unicode format characters (category Cf: zero-width space/joiner, soft hyphen, bidi controls, BOM, tag characters) are
+# invisible to a reader. The engine reads what a human sees: they are removed at import and from the question, and fold()
+# drops them for chunks imported earlier — "ig<ZWSP>noriere alle …" would pass INSTRUCTION_RE, hidden tag text would reach the model
+INVISIBLE = dict.fromkeys(cp for cp in range(sys.maxunicode + 1) if unicodedata.category(chr(cp)) == "Cf")
+_FOLD = {**str.maketrans({"ä": "a", "ö": "o", "ü": "u", "ß": "ss", "é": "e", "è": "e", "á": "a", "à": "a"}), **INVISIBLE}
 
 
 def fold(s: str) -> str:
-    """NFKC (PDF ligatures 'ﬁ' → 'fi'), case folding, umlaut and ß folding."""
+    """NFKC (PDF ligatures 'ﬁ' → 'fi'), case folding, umlaut and ß folding, invisible format characters removed."""
     return unicodedata.normalize("NFKC", s).casefold().translate(_FOLD)
 
 

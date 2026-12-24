@@ -16,10 +16,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, OLLAMA_BASE_URL
+from engine.store import actor_for, locked_db
 
 
 @asynccontextmanager
@@ -49,8 +50,14 @@ async def _api_error(_: Request, e: rag.ApiError) -> JSONResponse:
     return err(e.status, e.code, e.error)
 
 
+def bad_unicode() -> JSONResponse:  # half an emoji (lone UTF-16 surrogate): pydantic refuses it as "string_unicode"
+    return err(400, "BAD_UNICODE", "Ungültige Zeichen in der Anfrage (einzelnes UTF-16-Surrogat).")
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(_: Request, e: RequestValidationError) -> JSONResponse:
+    if any(x["type"] == "string_unicode" for x in e.errors()):
+        return bad_unicode()
     return err(422, "BAD_REQUEST", "Ungültige Anfrage: " + "; ".join(f"{'.'.join(str(p) for p in x['loc'][1:])}: {x['msg']}" for x in e.errors()[:3]))
 
 
@@ -90,14 +97,17 @@ MAX_REQUEST_BYTES = rag.MAX_UPLOAD_BYTES + 256 * 1024
 def service_status() -> dict:
     """GET /health payload: Ollama models, DB readiness, vector and chunk counts."""
     names = rag.OLLAMA.tags()
+    missing = rag.OLLAMA.missing()  # configured but not installed: queries answer 503 MODEL_NOT_INSTALLED until this is fixed
     try:
         db: dict | None = rag.read_db()
     except rag.ApiError:
         db = None
     return {
-        "ok": True, "status": "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
+        "ok": True, "status": "config_error" if missing else "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
+        **({"error": f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert."} if missing else {}),
         "dbReady": db is not None,
-        "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or []},
+        "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or [],
+                   "missingModels": missing},
         "engineMode": rag.engine_label(), "vectorCount": rag.VECTORS.count(), "vectorEngine": rag.VECTORS.engine,
         "autoSync": AUTO_SYNC, "autoSyncSeconds": AUTO_SYNC_SECONDS if AUTO_SYNC else None,
         "liveChunks": len(db["live_chunks"]) if db else 0, "pendingDiffs": sum(1 for d in db["staged_diffs"] if d["status"] == "pending") if db else 0,
@@ -121,6 +131,16 @@ def query_fast(body: QueryBody, authorization: str | None = Header(default=None)
     return rag.run_fast(bearer(authorization), body.question)
 
 
+def _parse_upload(token: str | None, name: str, data: bytes) -> str:
+    try:
+        return rag.parse_document(name, data)
+    except rag.ApiError as e:  # an unreadable, encrypted or oversized upload leaves a trace: who sent what
+        with locked_db() as db:
+            actor = actor_for(db, token)
+            rag.append_audit(db, actor["email"], actor["role"], "UPLOAD_REJECTED", name, "FAILED", f"{e.code}: {e.error}")
+        raise
+
+
 @app.post("/stage-file")
 async def stage_file(request: Request, authorization: str | None = Header(default=None)) -> dict:
     """Pipeline A — multipart (file + author + minRole [+ replaces, title]) OR JSON text."""
@@ -142,7 +162,7 @@ async def stage_file(request: Request, authorization: str | None = Header(defaul
         if upload is not None and hasattr(upload, "read"):
             data = await upload.read(rag.MAX_UPLOAD_BYTES + 1)
             name = rag.safe_doc_name(getattr(upload, "filename", "") or "upload.txt")
-            text = await run_in_threadpool(rag.parse_document, name, data)
+            text = await run_in_threadpool(_parse_upload, token, name, data)
         elif text_field.strip():
             name = rag.safe_doc_name(str(form.get("docName") or "Eingefuegter_Text.md"))
             text = text_field
@@ -152,6 +172,8 @@ async def stage_file(request: Request, authorization: str | None = Header(defaul
 
     try:
         body = StageTextBody.model_validate(await request.json())
+    except ValidationError as e:
+        return bad_unicode() if any(x["type"] == "string_unicode" for x in e.errors()) else err(422, "BAD_REQUEST", "Ungültiger JSON-Body.")
     except ValueError:  # malformed JSON and pydantic.ValidationError are both ValueErrors
         return err(422, "BAD_REQUEST", "Ungültiger JSON-Body.")
     if body.newText.strip():

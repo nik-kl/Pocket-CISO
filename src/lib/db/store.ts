@@ -3,9 +3,9 @@ import { promises as fs } from "fs";
 import path from "path";
 import crypto from "crypto";
 import { type DiffHunk, type LiveChunk, type Role, type StagedDiff } from "../mock-store";
-import { anchorOf, appendAudit, verifyChain } from "./audit";
+import { appendAudit } from "./audit";
 import { applyCredentialPolicy, configuredPasswordHash, ensureAuthSecret } from "./credentials";
-import { COLLECTION, DB_PATH, DEMO_MODE, Db, GENESIS, Meta, ago, g, nowIso, sha256 } from "./types";
+import { COLLECTION, DB_PATH, DEMO_MODE, Db, Meta, ago, g, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Seed ───────────────────────── */
 
@@ -124,7 +124,6 @@ function emptyDb(): Db {
 function migrate(db: Db): Db {
   delete (db.meta as Meta & { secret?: string }).secret;
   db.meta.ingestedFiles ??= {};
-  if (!db.meta.auditAnchor && verifyChain(db.audit_logs).valid) db.meta.auditAnchor = anchorOf(db.audit_logs.length, db.audit_logs.at(-1)?.hash ?? GENESIS); // legacy DB: trust on first use
   for (const t of db.tickets) {
     const legacy = t.status as string;
     if (legacy === "OPEN") t.status = "open";
@@ -155,7 +154,13 @@ async function load(): Promise<Db> {
 async function persist(db: Db): Promise<void> {
   await fs.mkdir(path.dirname(DB_PATH), { recursive: true, mode: 0o700 });
   const tmp = `${DB_PATH}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(db, null, 2), { encoding: "utf8", mode: 0o600 }); // audit data: owner-only
+  const fh = await fs.open(tmp, "w", 0o600); // audit data: owner-only
+  try {
+    await fh.writeFile(JSON.stringify(db, null, 2), "utf8");
+    await fh.sync(); // on disk before the rename: a crash must not leave an empty file in place of the old one
+  } finally {
+    await fh.close();
+  }
   await fs.rename(tmp, DB_PATH);
 }
 

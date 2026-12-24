@@ -25,11 +25,15 @@ engine/.venv/bin/pip install -r engine/requirements.txt
 For the full local AI path, install Ollama and download the configured models:
 
 ```bash
-ollama pull qwen2.5:7b
+ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M   # default answer model (≈ 18.7 GB with bge-m3)
 ollama pull bge-m3
+ollama pull qwen2.5:7b                          # optional fallback profile: LLM_MODEL=qwen2.5:7b
+OLLAMA_NUM_PARALLEL=1 ollama serve             # one request at a time: required for reproducible answers
 ```
 
 The UI and Python rule engine can still run when Ollama is unavailable.
+
+Operating the system on its own machine (models and digests, Ollama settings, GPU memory limit, health check, backup, updates, known limits): [docs/OPERATIONS.md](./docs/OPERATIONS.md) (German).
 
 ### 2. Start the system in demo mode
 
@@ -166,7 +170,7 @@ Browser
   ▼
 Next.js /api/v1 gateway
   ├── Python FastAPI :8000 ── Ollama :11434
-  │     └── BM25 + BGE-M3 (RRF), Qwen 2.5 7B judge + verified phrasing, document parsing
+  │     └── BM25 + BGE-M3 (RRF), Qwen3 30B (fallback Qwen2.5 7B): one structured answer call + code guarantees, document parsing
   └── TypeScript fallback engine
         └── keyword search hits, local staging, audit and ticket workflows
 
@@ -200,7 +204,7 @@ README.md
 docs/                 AGENT_INDEX.md (lookup table), ARCHITECTURE_OVERVIEW.md
 engine/               Python engine: api.py (FastAPI), config, llm, store, staging, inbox,
                       ingest/ (parse, chunk), search/ (normalize, facts, lexical, dense),
-                      answer/ (gate, judge, verify, compose, contradictions, pipeline), glossary.json
+                      answer/ (gate, evidence, structured, verify, compose, contradictions, keysentence, pipeline), glossary.json
 eval/                 eval.py (harness, --company), tests/ — code only
 dummy-data/           fictitious companies: <comp>/docs/, questions.jsonl, overview.md, optional doc_roles.json, dev_only.txt, forbidden_markers.txt
 src/                  Next.js: app/ (UI + /api/v1 gateway), components/, lib/ (db/ = local TS engine)
@@ -216,11 +220,11 @@ Run the mandated static checks:
 ```bash
 rm -f tsconfig.tsbuildinfo && npx tsc --noEmit && npm run build
 engine/.venv/bin/python -m compileall -q engine eval
-npm run test:engine                      # 73 tests, no Ollama needed
+npm run test:engine                      # 162 tests, no Ollama needed
 engine/.venv/bin/python eval/eval.py --label X [--company comp_2] --modes ollama,noollama,node   # dev eval → /tmp/pocket-ciso-rag/results/X
 ```
 
-Model switch only via `LLM_MODEL` (default `qwen2.5:7b`); `LLM_NUM_CTX` (4096) and `LLM_KEEP_ALIVE` (30m) tune Ollama. Latest dev numbers (0 false answers, 92/188 correct with Ollama) are in `docs/ARCHITECTURE_OVERVIEW.md`. Behavioural checks (RBAC matrix, dynamic proof, inbox scenarios, hostile uploads, concurrency) were run against live servers during the QA pass; see *Verification performed* in `ARCHITECTURE_OVERVIEW.md`.
+Model switch only via `LLM_MODEL` (default `qwen3:30b-a3b-instruct-2507-q4_K_M`, 18.7 GB with bge-m3; fallback profile `LLM_MODEL=qwen2.5:7b`, 5.5 GB); `LLM_NUM_CTX` (4096) and `LLM_KEEP_ALIVE` (30m) tune Ollama. Run Ollama with `OLLAMA_NUM_PARALLEL=1`. Engine v2 numbers (dev comp_1 30B 147/205, 0 false; holdouts and limits) are in `docs/ARCHITECTURE_OVERVIEW.md`. Behavioural checks (RBAC matrix, dynamic proof, inbox scenarios, hostile uploads, concurrency) were run against live servers during the QA pass; see *Verification performed* in `ARCHITECTURE_OVERVIEW.md`.
 
 ## Current limitations and roadmap
 
@@ -229,6 +233,6 @@ This is a local MVP, not a production certification platform. See [docs/ARCHITEC
 - role-level identity only (shared accounts) — OIDC/Entra ID SSO and individual actors are the next step;
 - tamper-evident (hash chain + HMAC anchor), not append-only: PostgreSQL / an external anchor or signing service is needed for stronger guarantees;
 - in-memory, per-process rate limits (per-IP needs a reverse proxy with `TRUST_PROXY=1`);
-- retrieval quality: the 7B answerability judge is strict (about half of the answerable dev questions end as search hits, not answers), the sentence verifier is heuristic (numbers/units, polarity, modality, roles), and the dev numbers are not yet confirmed on a holdout set;
+- answer quality: about half of the answerable holdout questions end as search hits or abstentions, not answers; the code guarantees (verbatim quote, numbers/units, negation, modality, roles, subject check) cannot catch a **subject swap when the passage about the asked subject was not retrieved** — the model then quotes a neighbouring subject verbatim (holdouts H50 + ChemAlp: 30B 3 false answers, 7B 1); every answer shows its source sentence, document and section;
 - unit tests and an eval harness exist, but no CI;
 - OCR for scanned PDFs, multi-tenant collections, real Jira/ServiceNow connectors.

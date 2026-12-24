@@ -7,6 +7,11 @@ from helpers import ROOT, fresh_db, make_pdf, rag, token
 
 
 class Chunker(unittest.TestCase):
+    def test_text_without_spaces_keeps_the_chunk_limit(self) -> None:  # audit 12: rfind −1 was taken as the cut
+        _, chunks = rag.chunk_document("§ 1 Anhang\n" + "A1b2" * 500 + "\n")
+        self.assertEqual("".join(c["content"] for c in chunks), "A1b2" * 500)
+        self.assertLessEqual(max(len(c["content"]) for c in chunks), 600)
+
     def test_kpi_line_is_content(self) -> None:
         _, chunks = rag.chunk_document("§ 1 Ziele\nDie Wiederanlaufzeit beträgt\n2 Stunden\nfür kritische Systeme.\n")
         self.assertEqual(len(chunks), 1)
@@ -292,3 +297,58 @@ class DocumentNames(unittest.TestCase):
         self.assertEqual(out["diff"]["replacesDoc"], legacy)
         rag.approve_diff(token("L3"), out["diff"]["id"])
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
+
+
+class InboxFailures(unittest.TestCase):
+    def test_broken_file_is_parsed_once_and_audited_once(self) -> None:  # audit 14: was parsed again on every cycle, never reported
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        bad = inbox.INBOX_DIR / "kaputt.pdf"
+        bad.write_bytes(b"%PDF-1.4 kein PDF")
+        try:
+            with mock.patch.object(inbox, "parse_document", wraps=inbox.parse_document) as parse:
+                first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                self.assertEqual(parse.call_count, 1)
+                self.assertEqual(first, second)  # still listed as failed, with the same reason
+                self.assertEqual(first[0]["file"], "kaputt.pdf")
+                self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["kaputt.pdf"])
+                bad.write_bytes(b"%PDF-1.4 immer noch kein PDF")  # a changed file is tried again
+                rag.sync_watched_inbox(None, system=True)
+                self.assertEqual(parse.call_count, 2)
+        finally:
+            bad.unlink()
+
+    def test_passing_conflict_is_retried_and_not_audited(self) -> None:  # 409 STALE_BASE says "submit again": not the file's fault
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        doc = inbox.INBOX_DIR / "Regel.md"
+        doc.write_text("## §1 Frist\nBackups werden täglich erstellt.\n", encoding="utf-8")
+        try:
+            with mock.patch.object(inbox, "stage_document", side_effect=rag.ApiError(409, "STALE_BASE", "Bitte erneut einreichen.")) as stage:
+                rag.sync_watched_inbox(None, system=True)
+                rag.sync_watched_inbox(None, system=True)
+            self.assertEqual(stage.call_count, 2)
+            self.assertFalse([e for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"])
+        finally:
+            doc.unlink()
+
+    def test_oversized_file_is_audited_once(self) -> None:
+        from unittest import mock
+        import engine.inbox as inbox
+        fresh_db([])
+        inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        big = inbox.INBOX_DIR / "gross.md"
+        big.write_text("x" * 50, encoding="utf-8")
+        try:
+            with mock.patch.object(inbox, "MAX_UPLOAD_BYTES", 10):
+                first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+                second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
+            self.assertEqual((first, [e["file"] for e in second]), (second, ["gross.md"]))
+            self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["gross.md"])
+        finally:
+            big.unlink()
