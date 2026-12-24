@@ -17,6 +17,8 @@ logging.getLogger("pdfminer").setLevel(logging.ERROR)  # "Could not get FontBBox
 
 ALLOWED_EXT = {".pdf", ".docx", ".md", ".txt"}
 MAX_PDF_PAGES = 300
+CELL_BREAK = "\ue000"  # private-use mark after a hyphen at a line end inside a table cell; clean.py resolves and removes it
+PAGE_BREAK = "\n\n\f\n"  # kept in the text: running headers and footers are found at the page edges (clean.py)
 
 
 def safe_doc_name(name: str) -> str:
@@ -64,9 +66,9 @@ def parse_document(filename: str, data: bytes) -> str:
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return "\n\n".join(_plumber_pages(data, pages))
+                return PAGE_BREAK.join(_plumber_pages(data, pages))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
-                return "\n\n".join(_pdf_page_text(p) for p in pages)
+                return PAGE_BREAK.join(_pdf_page_text(p) for p in pages)
         except ApiError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -174,7 +176,7 @@ def _text_tables(text: str) -> str:
     return "\n".join(out)
 
 
-PAGE_FOOTER = re.compile(r"\b(?:Seite|Page)\s+\d+\s+(?:von|of)\s+\d+\s*$", re.I)
+PAGE_FOOTER = re.compile(r"\b(?:Seite|Page)\s+\d+\s+(?:von|of)\s+\d+\s*$", re.I)  # only the counter: a version beside it stays
 LAYOUT_CELL = re.compile(r"\S+(?: {1,2}\S+)*")  # a cell = words separated by ≤ 2 spaces; columns are ≥ 3 spaces apart
 
 
@@ -185,7 +187,9 @@ def _layout_cells(line: str) -> list[tuple[int, str]]:
 def _join_cell(a: str, b: str) -> str:
     if not a:
         return b
-    return a + b if re.search(r"\w-$", a) and b[:1].isalnum() else f"{a} {b}"  # "ERP-" + "Auftragsbearbeitung"
+    if not re.search(r"\w-$", a) or not b[:1].isalnum():
+        return f"{a} {b}"
+    return a + (CELL_BREAK if b[0].islower() else "") + b  # "ERP-" + "Auftragsbearbeitung"; "Umset-" + "zung": clean.py decides
 
 
 LAYOUT_TOL = 8  # max. distance (characters) between a cell and its column start; centred cells drift a few characters
@@ -269,13 +273,14 @@ def _pdf_page_text(page: Any) -> str:
 
 def _layout_md(raw: str) -> str:
     """Layout-mode text keeps table columns: blocks with ≥ 3 aligned cells become Markdown tables (header + one row
-    per blank-line separated block), two-line KPI boxes (values over UPPERCASE labels) become one-row tables, page footers
-    are dropped."""
+    per blank-line separated block), two-line KPI boxes (values over UPPERCASE labels) become one-row tables."""
     blocks: list[list[str]] = []
     cur: list[str] = []
     for line in raw.split("\n"):
         line = line.rstrip()
-        if PAGE_FOOTER.search(line):
+        if PAGE_FOOTER.search(line):  # a block of its own; clean.py keeps what stands beside the counter once
+            blocks += [cur, [line]] if cur else [[line]]
+            cur = []
             continue
         if line.strip():
             cur.append(line)
@@ -376,17 +381,19 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
     prev: dict[str, Any] | None = None  # last table of the previous page: header + column x positions
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
-            tables = []
+            tables, words = [], page.extract_words()
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
                 rows = _table_rows(raw)
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
+                if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
+                    continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
                 tables.append((t.bbox, rows, raw, cols))
             if not tables:
                 runs = _column_runs(page)
-                out.append(_columns_text(page, runs) if runs else _pdf_page_text(pypdf_pages[n]))
+                out.append(_columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page))
                 prev = None
                 continue
             parts: list[str] = []
@@ -415,6 +422,14 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
     return out
 
 
+def _whole_words(pypdf_page: Any, page: Any) -> str:
+    """Page without tables or columns: pypdf's layout text can tear words apart ("Betriebsst örung"), pdfplumber's words can
+    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf."""
+    plain = set(re.findall(r"[^\W_]{2,}", pypdf_page.extract_text() or ""))
+    texts = [_pdf_page_text(pypdf_page), _band_text(page, 0, page.height)]
+    return min((t for t in texts if t.strip()), default="", key=lambda t: sum(w not in plain for w in re.findall(r"[^\W_]{2,}", t)))
+
+
 def _lines(words: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     lines: list[list[dict[str, Any]]] = []
     for w in sorted(words, key=lambda w: (round(w["top"]), w["x0"])):
@@ -437,6 +452,15 @@ def _column_runs(page: Any) -> list[tuple[float, float, float]]:
     free: set[int] = set()
 
     def close() -> None:
+        # a header or footer line at one side is no column text: cut off where its distance is a paragraph gap
+        tops = [ln[0]["top"] for ln in cur]
+        gaps = [b - a for a, b in zip(tops, tops[1:])]
+        if len(gaps) >= 6:
+            wide = 1.5 * sorted(gaps)[len(gaps) // 2]
+            if gaps[-1] > wide:
+                cur.pop()
+            if gaps[0] > wide:
+                cur.pop(0)
         if len(cur) < 6 or not free:
             return
         xs = sorted(free)
@@ -523,13 +547,24 @@ def _docx_paragraph_line(p: Any) -> str:
     if not txt:
         return ""
     style = (p.style.name if p.style is not None else "") or ""
+    if re.match(r"toc \d", style, re.I):
+        return ""
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
         return f"## {txt}"
-    if "List" in style:
+    ppr = [x for x in (p._p.pPr, p.style.element.pPr if p.style is not None else None) if x is not None]
+    if "List" in style or any(x.numPr is not None for x in ppr):  # bullet or number set by hand or by the style
         return f"- {txt}"
     return txt
+
+
+def _docx_cell_text(cell: Any) -> str:
+    """Paragraphs and nested tables of a cell in order (cell.text leaves nested tables out)."""
+    from docx.table import Table
+
+    return "\n".join("; ".join(" ".join(dict.fromkeys(_docx_cell_text(c) for c in r.cells)) for r in x.rows) if isinstance(x, Table) else x.text
+                     for x in cell.iter_inner_content())
 
 
 def _docx_table_lines(table: Any) -> list[str]:
@@ -542,7 +577,7 @@ def _docx_table_lines(table: Any) -> list[str]:
             if id(cell._tc) in seen:  # merged cells repeat the same underlying element
                 continue
             seen.add(id(cell._tc))
-            cells.append(re.sub(r"\s+", " ", cell.text).replace("|", "\\|").strip())
+            cells.append(re.sub(r"\s+", " ", _docx_cell_text(cell)).replace("|", "\\|").strip())
         rows.append(cells)
     if not rows:
         return []
@@ -553,6 +588,16 @@ def _docx_table_lines(table: Any) -> list[str]:
     return lines + [""]
 
 
+def _docx_blocks(parent: Any) -> Any:
+    """Block elements in order, including those inside content controls (w:sdt), except an automatic table of contents."""
+    for child in parent.iterchildren():
+        if not child.tag.endswith("}sdt"):
+            yield child
+        elif not any(e.tag.endswith("}docPartGallery") and "Table of Contents" in e.values() for e in child.iter()):
+            for content in (e for e in child.iterchildren() if e.tag.endswith("}sdtContent")):
+                yield from _docx_blocks(content)
+
+
 def _docx_to_text(data: bytes) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
@@ -561,7 +606,7 @@ def _docx_to_text(data: bytes) -> str:
 
     doc = Document(io.BytesIO(data))
     lines: list[str] = []
-    for child in doc.element.body.iterchildren():
+    for child in _docx_blocks(doc.element.body):
         if child.tag.endswith("}p"):
             lines.append(_docx_paragraph_line(Paragraph(child, doc)))
         elif child.tag.endswith("}tbl"):

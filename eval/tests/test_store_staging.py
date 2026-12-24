@@ -248,16 +248,16 @@ class InjectionExamples(unittest.TestCase):
 
 
 class TooLong(unittest.TestCase):
-    """A document beyond the staging cap (200 chunks) or the PDF cap (300 pages) is never cut silently."""
+    """A document beyond the staging cap (1000 chunks) or the PDF cap (300 pages) is never cut silently."""
 
     def test_cut_document_is_flagged_and_needs_an_override(self) -> None:
         fresh_db([])
         rag.VECTORS.__init__()
-        text = "".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 206))
+        text = "".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 1006))
         out = rag.stage_document(token("L2"), doc_name="Langes_Handbuch.md", text=text, min_role="L2")
         diff = out["diff"]
-        self.assertEqual((diff["conflicts"][0]["kind"], out["stats"]["truncatedFrom"]), ("truncated", 205))
-        self.assertIn("200 von 205", diff["summary"])
+        self.assertEqual((diff["conflicts"][0]["kind"], out["stats"]["truncatedFrom"]), ("truncated", 1005))
+        self.assertIn("1000 von 1005", diff["summary"])
         with self.assertRaises(rag.ApiError) as e:
             rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual(e.exception.code, "CONFLICT_UNRESOLVED")

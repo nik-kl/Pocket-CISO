@@ -22,17 +22,17 @@ Antwort: `{ ok: false, status: 202, code: "STILL_RUNNING", error: "Das Python-Ba
 
 ## 2. Abgeschnittenes Dokument (`conflict.kind === "truncated"`)
 
-Ein Dokument mit mehr als 200 Abschnitten kommt mit einem Konflikt `kind: "truncated"` (Abschnitt „Dokumentumfang“,
-Zitat „200 von N Abschnitten“), `summary` beginnt mit „ABGESCHNITTEN: …“, `stats.truncatedFrom = N`; der Sync-Bericht
+Ein Dokument mit mehr als 1000 Abschnitten (bis 24.12.2026: 200, daher die Bilder) kommt mit einem Konflikt `kind: "truncated"` (Abschnitt „Dokumentumfang“,
+Zitat „1000 von N Abschnitten“), `summary` beginnt mit „ABGESCHNITTEN: …“, `stats.truncatedFrom = N`; der Sync-Bericht
 hat `staged[].truncated`. Der Server gibt nur mit Override und Begründung frei, auch wenn ein Ticket dazu erledigt ist.
 
 | Feld | Ist | Erwartet | Screenshot |
 |---|---|---|---|
 | Kopf der Konfliktkarte | „Cross-Document Conflict“, „similarity 1.00“ | eigener Titel („Dokument abgeschnitten“), keine Ähnlichkeit | [truncated-2](ui-shots/truncated-2-after-sync.png) |
-| Tabelle der Karte | „Staged Rule“ = erster Abschnitt, „Conflicting Existing Document“ = dasselbe Dokument | nur die Meldung und „200 von N Abschnitten“ | `truncated-2-after-sync.png` |
+| Tabelle der Karte | „Staged Rule“ = erster Abschnitt, „Conflicting Existing Document“ = dasselbe Dokument | nur die Meldung und „1000 von N Abschnitten“ | `truncated-2-after-sync.png` |
 | Knopf „Create Sync-Ticket for Conflicting Doc“ | wird angeboten; legt ein Ticket für das Dokument selbst an | für `kind` (auch `"draft"`) nicht anbieten: ein Ticket löst diesen Konflikt nie | `truncated-4-after-ticket-click.png` |
 | Zähler „ungelöster Konflikt“ | zählt einen Konflikt als gelöst, sobald sein Ticket erledigt ist (`!c.ticketResolved`) | Konflikte mit `kind` bleiben offen; sonst ist „Approve“ aktiv und der Server lehnt ab | Code `CisoDiffDashboard.tsx:62`, nicht im Browser nachgestellt |
-| Bestätigungsdialog | „Override aktiv: … bleibt widersprüchlich.“ | „… wird unvollständig übernommen (200 von N Abschnitten).“ | `truncated-6-approve-dialog.png` |
+| Bestätigungsdialog | „Override aktiv: … bleibt widersprüchlich.“ | „… wird unvollständig übernommen (1000 von N Abschnitten).“ | `truncated-6-approve-dialog.png` |
 | Toast nach „Sync Inbox“ | „1 Dokument automatisch gestaged … (1 Konflikt)“ | zusätzlich `staged[].truncated` nennen | `truncated-2-after-sync.png` |
 | Zusammenfassung | zeigt „ABGESCHNITTEN: 200 von 250 Abschnitten · …“ | in Ordnung | `truncated-2-after-sync.png` |
 | Override mit Begründung | Häkchen + Text (≥ 10 Zeichen) schaltet „Approve“ frei | in Ordnung | `truncated-5-override-reason.png` |

@@ -10,7 +10,7 @@ from collections import Counter
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
-from .ingest.chunk import chunk_document
+from .ingest.chunk import chunk_document, removed_lines
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
@@ -19,7 +19,7 @@ from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vecto
 
 
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
-MAX_STAGE_CHUNKS = 200  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
+MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
 
 
 def series_tokens(name: str) -> set[str]:
@@ -233,6 +233,7 @@ def stage_document(
     if not chunks:
         raise ApiError(422, "EMPTY_DOCUMENT", "Im Dokument wurde kein auswertbarer Text gefunden.")
     total = len(chunks)
+    removed = {"removedLines": n} if (n := removed_lines(text)) else {}  # page furniture left out of the sections, never silently
     chunks = chunks[:MAX_STAGE_CHUNKS]
     lat["chunking"] = int((time.perf_counter() - t) * 1000)
 
@@ -371,7 +372,7 @@ def stage_document(
         "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
         "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
-        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list,
+        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list, **removed,
     }
     with file_lock():
         db = read_db()
@@ -397,7 +398,7 @@ def stage_document(
         write_db(db)
     return {"ok": True, "diff": diff, "stats": {
         "chunks": len(chunks), "changed": len(hunks), "unchanged": unchanged, "conflicts": len(conflict_list),
-        "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}),
+        "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}), **removed,
     }}
 
 

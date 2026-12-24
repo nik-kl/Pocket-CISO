@@ -6,12 +6,15 @@ import unicodedata
 from typing import Any
 
 from ..config import MAX_CHUNK_CHARS
-from .parse import PAGE_FOOTER
+from .clean import TABLE_ROW, clean_lines
 from ..search.normalize import INVISIBLE, split_sentences
 
 
 HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+?)\s*$")
+# "§ 6 Abs. 1 des …" at the start of a wrapped line is a citation; "§ 2" alone has its title on the next line
+PARA_CITE = re.compile(r"^(?:(?:Abs|Absatz|Absätze|Satz|S|Nr|Nrn|Nummer|Buchst|Buchstabe|lit|Ziff|Ziffer|Var|Alt)\b|[a-zäöüß,;)])")
+PARA_ONLY = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*[a-z]?)\.?\s*$")
 HEAD_NUM = re.compile(r"^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÄÖÜ][^.!?;:]{2,80})\s*$")
 # "2 Stunden", "250.000 EUR", "36 Stunden": KPI values in tables/boxes, not numbered headings (their value would leave the chunk text).
 QUANTITY_TITLE = re.compile(r"^(stunden?|minuten?|tage[n]?|werktage[n]?|wochen?|monate[n]?|jahre[n]?|sekunden?|prozent|zeichen|versuche[n]?|mal|eur|euro|mb|gb|tb)\b", re.I)
@@ -22,7 +25,9 @@ def is_quantity_heading(number: str, title: str) -> bool:
 
 
 NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$")
-BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+BULLET = re.compile(r"^\s*(?:[-*•◦▪■●○‣➢➔\uf000-\uf0ff]|[xo](?=\s)|\d+[.)])\s+")  # U+F0xx: symbol-font bullets of Word PDFs
+MONTH_TITLE = re.compile(r"^(?:Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|January|February|"
+                         r"March|May|June|July|October|December)\b(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
 
 
 def _pack(paragraphs: list[str]) -> list[str]:
@@ -60,12 +65,21 @@ def _pack(paragraphs: list[str]) -> list[str]:
 def _body_paragraphs(lines: list[str]) -> list[str]:
     paras: list[str] = []
     buf: list[str] = []
+    in_item = False
+
+    def end_item() -> None:  # a list item ends as a sentence, but only after its last wrapped line
+        nonlocal in_item
+        if in_item and buf[-1] and buf[-1][-1] not in ".!?:;":
+            buf[-1] += "."
+        in_item = False
 
     def flush() -> None:
+        end_item()
         if buf:
             joined = buf[0]
             for nxt in buf[1:]:  # "Endgeräte-" + "Richtlinie" (line-break hyphen) → "Endgeräte-Richtlinie"
-                joined = joined + nxt if re.search(r"\w-$", joined) and nxt[:1].isalpha() else f"{joined} {nxt}"
+                glue = re.search(r"\w-$", joined) and nxt[:1].isalnum() and not re.match(r"(?:und|oder|bzw|sowie|and|or)\b", nxt)
+                joined = joined + nxt if glue else f"{joined} {nxt}"
             paras.append(joined)
             buf.clear()
 
@@ -73,15 +87,14 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if not ln.strip():
             flush()
             continue
-        item = BULLET.sub("", ln).strip()
-        if BULLET.match(ln) and item and item[-1] not in ".!?:;":
-            item += "."
-        buf.append(item)
+        if BULLET.match(ln):
+            end_item()
+            in_item = True
+        buf.append(BULLET.sub("", ln).strip())
     flush()
     return [re.sub(r"\s+", " ", p).strip() for p in paras if p.strip()]
 
 
-TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
@@ -137,13 +150,47 @@ def _section_paragraphs(lines: list[str], label: str) -> list[str]:
     return paras
 
 
+def _list_items(lines: list[str]) -> set[int]:
+    """Line numbers of "1. Kontaktdaten" / "2. Patente" directly below each other: a numbered list, not headings without text."""
+    nums = [HEAD_NUM.match(ln) for ln in lines]
+    out: set[int] = set()
+    for i, (a, b) in enumerate(zip(nums, nums[1:])):
+        if a and b and "." not in a.group(1) + b.group(1) and int(b.group(1)) == int(a.group(1)) + 1:
+            out |= {i, i + 1}
+    return out
+
+
+def _head_para(line: str) -> re.Match[str] | None:
+    m = HEAD_PARA.match(line)
+    return m if m and not PARA_CITE.match(m.group(2)) else None
+
+
+def _para_titles(lines: list[str]) -> list[str]:
+    """"§ 2" on a line of its own + "Geltungsbereich" → "§ 2 Geltungsbereich"."""
+    out = list(lines)
+    for i, ln in enumerate(lines):
+        j = next((k for k in range(i + 1, min(i + 4, len(lines))) if lines[k].strip()), None) if PARA_ONLY.match(ln) else None
+        if j is not None and len(lines[j]) <= 100 and re.match(r"\s*[^\W\d_a-zäöü]", lines[j]) and lines[j].rstrip()[-1] not in ".;:,":
+            out[i], out[j] = f"{ln.strip()} {lines[j].strip()}", ""
+    return out
+
+
+def plain_text(text: str) -> str:
+    """PDF ligatures (ﬁ → fi); no invisible format characters in stored text."""
+    return unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
+
+
+def removed_lines(text: str) -> int:
+    """Lines of page furniture (running headers, footers, table of contents) that chunk_document leaves out."""
+    return clean_lines(plain_text(text))[1]
+
+
 def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
-    # PDF ligatures (ﬁ → fi); no invisible format characters in stored text
-    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
-    lines_in = [ln for ln in text.split("\n") if not PAGE_FOOTER.search(ln)]
+    lines_in = _para_titles(clean_lines(plain_text(text))[0])
+    items = _list_items(lines_in)
     # "1. Host & VLAN Isolation" inside a §-structured document is a list/table item, not a heading
-    explicit = any(HEAD_MD.match(ln) or HEAD_PARA.match(ln) for ln in lines_in)
+    explicit = any(HEAD_MD.match(ln) or _head_para(ln) for ln in lines_in)
     title: str | None = None
     sections: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
@@ -158,7 +205,7 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
         cur = {"number": number or str(len(sections) + 1), "title": label_title or "Abschnitt", "lines": []}
         sections.append(cur)
 
-    for line in lines_in:
+    for n, line in enumerate(lines_in):
         md = HEAD_MD.match(line)
         if md:
             if len(md.group(1)) == 1 and title is None and not sections:
@@ -166,13 +213,15 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
                 continue
             start(md.group(2).strip())
             continue
-        pm = HEAD_PARA.match(line)
+        pm = _head_para(line)
         if pm:
             start(pm.group(2), pm.group(1))
             continue
-        nm = None if explicit else HEAD_NUM.match(line)
-        if nm and is_quantity_heading(nm.group(1), nm.group(2)):
+        nm = None if explicit or n in items else HEAD_NUM.match(line)
+        if nm and (is_quantity_heading(nm.group(1), nm.group(2)) or MONTH_TITLE.match(nm.group(2))):
             nm = None
+        if nm and cur and "." in cur["number"] and "." not in nm.group(1):  # after 8.7 comes 9; "1. Das Kennwort …" there is a list item
+            nm = nm if 0 < int(nm.group(1)) - int(cur["number"].split(".")[0]) <= 2 else None
         if nm:
             start(nm.group(2), nm.group(1))
             continue
@@ -183,7 +232,7 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
 
     chunks: list[dict[str, str]] = []
     for sec in sections:
-        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}")) if len(p) >= 15]
+        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}")) if re.search(r"\w", p)]
         for k, content in enumerate(parts, start=1):
             suffix = f" (Teil {k})" if k > 1 else ""
             chunks.append({"section": f"§{sec['number']} {sec['title']}{suffix}", "number": sec["number"], "content": content})

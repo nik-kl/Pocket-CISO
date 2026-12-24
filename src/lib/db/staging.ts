@@ -127,7 +127,7 @@ function authorLabel(a: Actor, p: StageInput): string {
   return (p.trustedAuthor ? p.author : `${base} · angegeben: ${p.author}`).slice(0, 120);
 }
 
-const MAX_STAGE_CHUNKS = 200; // per document; more is reported as a conflict, never cut silently (same in engine/staging.py)
+const MAX_STAGE_CHUNKS = 1000; // per document; more is reported as a conflict, never cut silently (same in engine/staging.py)
 
 // Core of Pipeline A inside an open transaction (shared by manual staging and the watched-inbox connector).
 export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff; stats: StageStats }> {

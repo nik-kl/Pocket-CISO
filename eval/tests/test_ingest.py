@@ -174,6 +174,25 @@ class PdfRuledTables(unittest.TestCase):
                 out.append(dict(zip(header, cells)))
         return out
 
+    def test_text_beside_a_ruled_label_column_is_kept(self) -> None:
+        def story(st):
+            from reportlab.lib import colors
+            from reportlab.platypus import Table, TableStyle
+            t = Table([["Zweck", "", "Schutz der Tiere"], ["Dauer", "", "Unbegrenzt gültig"]], colWidths=[60, 40, 200])
+            t.setStyle(TableStyle([("GRID", (0, 0), (1, -1), 0.5, colors.black)]))
+            return [t]
+        raw = rag.parse_document("Test.pdf", ruled_pdf(story))
+        self.assertIn("Schutz der Tiere", raw)
+        self.assertIn("Unbegrenzt gültig", raw)
+
+    def test_split_words_in_cells(self) -> None:
+        def story(st):
+            from reportlab.platypus import Paragraph as P
+            return [P("Die Fütterung und die Pflege ist die Aufgabe der Leitung.", st["BodyText"]),
+                    _grid([["Aufgabe", "Wer"], ["Fütte-\nrung der Rob-\nben", "Tages-\nund Nachtdienst"]], [120, 160])]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Aufgabe: Fütterung der Robben | Wer: Tages- und Nachtdienst", text)
+
     def test_wrapped_cells_and_header_with_running_text(self) -> None:
         def story(st):
             from reportlab.platypus import Paragraph as P, Spacer
@@ -297,6 +316,98 @@ class DocumentNames(unittest.TestCase):
         self.assertEqual(out["diff"]["replacesDoc"], legacy)
         rag.approve_diff(token("L3"), out["diff"]["id"])
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
+
+
+class PageFurniture(unittest.TestCase):
+    """Running lines, tables of contents, line-end hyphens, headings of real office PDFs (invented content; a form feed separates pages)."""
+
+    @staticmethod
+    def pages(*bodies: str) -> str:
+        return "\n\n\f\n".join(f"Tierpark Seeblick\nParkordnung, Version 2.1 vom 03.05.2026\n\n{b}\n\n{n} von 9" for n, b in enumerate(bodies, start=1))
+
+    def flat(self, text: str) -> str:
+        return " ".join(f"{c['section']} {c['content']}" for c in rag.chunk_document(text)[1])
+
+    def test_running_lines_stay_once(self) -> None:
+        text = self.pages("§ 1 Zutritt\nHunde sind an der Leine zu führen, auch wenn die", "Wege leer sind.", "§ 2 Fütterung\nBesucher füttern keine Tiere.")
+        flat = self.flat(text)
+        self.assertEqual((flat.count("Tierpark Seeblick"), flat.count("Version 2.1"), flat.count("von 9")), (1, 1, 0))
+        self.assertIn("auch wenn die", flat)
+        self.assertEqual(rag.removed_lines(text), 7)  # two header lines on pages 2 and 3, three page numbers
+
+    def test_page_counter_line_stays_once_without_its_counter(self) -> None:
+        text = "Hunde an die Leine.\n\nParkordnung, Version 4 Seite 1 von 2\n\n\f\nKein Feuer.\n\nParkordnung, Version 4 Seite 2 von 2"
+        flat = self.flat(text)
+        self.assertEqual((flat.count("Version 4"), flat.count("Seite"), rag.removed_lines(text)), (1, 0, 1))
+
+    def test_section_headings_at_page_tops_stay(self) -> None:
+        text = "\n\n\f\n".join(f"Anlage {n}\nRegel Nummer {w} gilt für alle Besucher." for n, w in enumerate(("eins", "zwei", "drei"), start=1))
+        self.assertIn("Anlage 3", self.flat(text))
+
+    def test_header_inside_a_page_or_a_short_document_stays(self) -> None:
+        self.assertEqual(rag.removed_lines("Parkordnung\nErste Regel.\n\n\f\nParkordnung\nZweite Regel."), 0)
+
+    def test_table_of_contents(self) -> None:
+        body = "\n1. Zweck\nDie Ordnung schützt die Tiere.\n2. Öffnungszeiten im Winter\nDer Park schließt um 16 Uhr.\n3. Haftung\nEltern haften für ihre Kinder.\n"
+        toc = "Inhalt\n1. Zweck ........ 2\n2. Öffnungszeiten im Winter ........ 3\n3. Haftung ........ 5\n"
+        self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Öffnungszeiten im Winter", "§3 Haftung"])
+        self.assertEqual(rag.removed_lines(toc + body), 4)
+        prices = "Eintritt Erwachsene 12\nEintritt Kinder 14\nEintritt Gruppen 20\n"  # no such titles later: content, not contents
+        self.assertEqual(rag.removed_lines(prices + body), 0)
+
+    def test_split_words(self) -> None:
+        de = "Die Fütte-\nrung ist die Aufgabe der Pflege und der Leitung. Futter- und\nWasserstellen sowie Heu-\nund Strohlager sind sauber."
+        self.assertIn("Die Fütterung ist die Aufgabe", self.flat(de))
+        self.assertIn("Heu- und Strohlager", self.flat(de))
+        en = "The keeper of the park is the owner of the long-\nterm plan and of the feed-\ning list. The feeding of seals is free."
+        self.assertIn("long-term plan and of the feeding list", self.flat(en))
+        self.assertIn("Besucher-WLAN", self.flat("Das Besucher-\nWLAN ist offen."))
+
+    def test_split_word_over_a_page_break(self) -> None:
+        flat = self.flat(self.pages("Die Robben erhalten täglich eine Fütte-", "rung mit Fisch.", "Die Leitung ist zu informieren."))
+        self.assertIn("eine Fütterung mit Fisch", flat)
+
+    def test_wrapped_list_items_end_as_sentences(self) -> None:
+        flat = self.flat("Verboten sind\n• das Klettern über\nZäune und Mauern\n• offenes Feuer\n")
+        self.assertIn("das Klettern über Zäune und Mauern. offenes Feuer.", flat)
+
+    def test_numbered_list_date_and_citation_are_no_headings(self) -> None:
+        text = ("1 Zweck\nDie Ordnung gilt überall.\n2.1 Verbote\nEs gilt\n1. Das Betreten der Gehege ist nur dem\nPersonal erlaubt.\n"
+                "04. April 2026\n3 Haftung\nEltern haften.\n")
+        self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zweck", "§2.1 Verbote", "§3 Haftung"])
+        text = "§ 1\nZutritt\nDer Zutritt richtet sich nach\n§ 6 Abs. 1 des Parkgesetzes in jeder Fassung\nund der Ordnung.\n§ 2\nHaftung\nEltern haften.\n"
+        self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zutritt", "§2 Haftung"])
+
+    def test_removed_lines_are_reported(self) -> None:
+        fresh_db([])
+        text = self.pages("§ 1 Zutritt\nHunde sind an der Leine zu führen.", "§ 2 Lärm\nMusik ist verboten.", "§ 3 Fütterung\nBesucher füttern keine Tiere.")
+        out = rag.stage_document(token("L2"), doc_name="Parkordnung.md", text=text, min_role="L1")
+        self.assertEqual((out["diff"]["removedLines"], out["stats"]["removedLines"]), (7, 7))
+
+
+class WordStructure(unittest.TestCase):
+    def test_nested_table_list_and_generated_contents(self) -> None:
+        import io
+        from docx import Document
+        from docx.oxml import OxmlElement
+        doc = Document()
+        doc.add_heading("Futterplan", 1)
+        item = doc.add_paragraph("Heu nur trocken lagern")  # numbered by hand, without a list style
+        ppr = item._p.get_or_add_pPr()
+        num = OxmlElement("w:numPr")
+        num.append(OxmlElement("w:numId"))
+        ppr.append(num)
+        doc.add_paragraph("Fisch bleibt gekühlt", style="List Bullet")
+        table = doc.add_table(rows=2, cols=2)
+        for cell, text in zip((c for r in table.rows for c in r.cells), ("Tier", "Futter", "Robbe", "siehe")):
+            cell.text = text
+        inner = table.rows[1].cells[1].add_table(rows=1, cols=2)
+        inner.rows[0].cells[0].text, inner.rows[0].cells[1].text = "Hering", "4 kg"
+        buf = io.BytesIO()
+        doc.save(buf)
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1])
+        self.assertIn("Heu nur trocken lagern. Fisch bleibt gekühlt.", text)
+        self.assertRegex(text, r"Tier: Robbe \| Futter: siehe Hering 4 kg")
 
 
 class InboxFailures(unittest.TestCase):
