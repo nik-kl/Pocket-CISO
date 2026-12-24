@@ -375,8 +375,8 @@ def stage_document(
     }
     with file_lock():
         db = read_db()
-        duplicate = next((d for d in db["staged_diffs"] if d["status"] == "pending" and d["docName"] == doc_name and d["sha256"] == diff["sha256"]), None)
-        if duplicate:  # idempotent re-submit (e.g. after a gateway timeout)
+        duplicate = next((d for d in db["staged_diffs"] if d["status"] == "pending" and d["docName"] == doc_name and d["sha256"] == diff["sha256"] and d["author"] == diff["author"]), None)
+        if duplicate:  # idempotent re-submit (e.g. after a gateway timeout), only of one's own
             return {"ok": True, "diff": duplicate, "duplicate": True, "stats": {
                 "chunks": len(chunks), "changed": len(duplicate["hunks"]), "unchanged": unchanged, "conflicts": len(duplicate["conflicts"]),
                 "engineMode": label, "latencyMs": lat}}
