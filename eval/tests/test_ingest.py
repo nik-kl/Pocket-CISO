@@ -374,6 +374,8 @@ class PageFurniture(unittest.TestCase):
 
         rules = ["Futterliste aufbewahren: 10 Jahre", "Futterliste aufbewahren: 6 Jahre", "Futterliste aufbewahren: 2 Jahre", "Futterliste aufbewahren: 3 Jahre"]
         self.assertEqual([r for r in rules if r not in flat(*rules)], [])
+        rising = [f"Futterliste aufbewahren: {n} Jahre" for n in (5, 6, 7, 8)]
+        self.assertEqual([r for r in rising if r not in flat(*rising)], [])
         values = ["10 %", "25 %", "40 %", "5 %"]
         self.assertEqual([v for v in values if v not in flat(*values)], [])
         self.assertEqual(flat(*(f"Parkordnung 2026 | {n}" for n in range(7, 11))).count("Parkordnung 2026"), 1)
@@ -388,6 +390,18 @@ class PageFurniture(unittest.TestCase):
         self.assertEqual(rag.removed_lines(toc + body), 4)
         prices = "Eintritt Erwachsene 12\nEintritt Kinder 14\nEintritt Gruppen 20\n"  # no such titles later: content, not contents
         self.assertEqual(rag.removed_lines(prices + body), 0)
+
+    def test_a_list_of_values_is_no_table_of_contents(self) -> None:
+        values = "§ 1 Grenzwerte\nBesucherzahl 12\nRuhezeit 15\nFuttermenge 90\n"
+        self.assertIn("Besucherzahl 12", self.flat(values + "§ 2 Erläuterung\nDie Besucherzahl gilt je Gehege.\nDie Ruhezeit gilt nachts.\nDie Futtermenge gilt je Tier.\n"))
+        # sections named after the values: the numbers are no pages of this two-page document
+        named = values + "\n\f\n" + "".join(f"{t}\nDas regelt die Leitung.\n" for t in ("Besucherzahl", "Ruhezeit", "Futtermenge"))
+        self.assertIn("Futtermenge 90", self.flat(named))
+        pages = ["Inhalt\n1. Zweck 3\n2. Pflege 4\n3. Haftung 5"] + [f"{t}\nDas regelt {w} im Park." for t, w in (("1. Zweck", "die Leitung"), ("2. Pflege", "das Team"), ("3. Haftung", "der Anhang"))]
+        self.assertEqual([c["section"] for c in rag.chunk_document("\n\n\f\n".join(pages))[1]], ["§1 Zweck", "§2 Pflege", "§3 Haftung"])
+
+    def test_a_short_rule_before_the_first_heading_stays(self) -> None:
+        self.assertIn("Hunde nur an der Leine", self.flat("Hunde nur an der Leine.\n\n§ 1 Zweck\nDie Ordnung schützt die Tiere.\n"))
 
     def test_split_words(self) -> None:
         de = "Die Fütte-\nrung ist die Aufgabe der Pflege und der Leitung. Futter- und\nWasserstellen sowie Heu-\nund Strohlager sind sauber."
@@ -450,6 +464,22 @@ class WordStructure(unittest.TestCase):
         buf = io.BytesIO()
         doc.save(buf)
         return rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1]
+
+    def test_text_in_content_controls_and_tracked_changes(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        doc.add_heading("Zutritt", 1)
+        p = doc.add_paragraph("Der Zutritt ist ")
+        p._p.append(parse_xml(f'<w:del {nsdecls("w")} w:id="1" w:author="x"><w:r><w:delText>immer </w:delText></w:r></w:del>'))
+        p._p.append(parse_xml(f'<w:ins {nsdecls("w")} w:id="2" w:author="x"><w:r><w:t xml:space="preserve">nicht </w:t></w:r></w:ins>'))
+        p.add_run("erlaubt, Ausnahmen gelten ")
+        p._p.append(parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent><w:r><w:t>30 Tage</w:t></w:r></w:sdtContent></w:sdt>'))
+        contents = ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>'
+                    '<w:sdtContent><w:p><w:r><w:t>Verzeichnis</w:t></w:r></w:p></w:sdtContent></w:sdt>')
+        doc.element.body.insert(2, parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent>{contents}<w:p><w:r><w:t>Hunde bleiben an der Leine.</w:t></w:r></w:p></w:sdtContent></w:sdt>'))
+        self.assertEqual([c["content"] for c in self.chunks_of(doc)], ["Der Zutritt ist nicht erlaubt, Ausnahmen gelten 30 Tage Hunde bleiben an der Leine."])
 
     def test_automatic_heading_numbers(self) -> None:
         from docx import Document

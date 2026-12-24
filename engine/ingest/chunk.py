@@ -235,7 +235,7 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
             continue
         (cur["lines"] if cur else pre).append(line)
 
-    if sum(len(x.strip()) for x in pre) >= (15 if not sections else 40):  # headingless text becomes one "§0" chunk set
+    if sum(len(x.strip()) for x in pre) >= 15:  # headingless text becomes one "§0" chunk set
         sections.insert(0, {"number": "0", "title": "Vorbemerkung", "lines": pre})
 
     chunks: list[dict[str, str]] = []

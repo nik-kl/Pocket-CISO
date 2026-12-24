@@ -169,7 +169,7 @@ export function chunkDocument(raw: string): { title: string | null; chunks: DocC
     }
     (cur ? (cur as (typeof sections)[number]).lines : pre).push(line);
   }
-  if (pre.reduce((n, x) => n + x.trim().length, 0) >= (sections.length ? 40 : 15)) sections.unshift({ number: "0", title: "Vorbemerkung", lines: pre });
+  if (pre.reduce((n, x) => n + x.trim().length, 0) >= 15) sections.unshift({ number: "0", title: "Vorbemerkung", lines: pre });
 
   const chunks: DocChunk[] = [];
   for (const sec of sections) {

@@ -585,8 +585,18 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
+def _docx_text(p: Any) -> str:
+    """Text of a paragraph as Word shows it with all changes accepted: p.text leaves out inserted text and content controls."""
+    odd = p._p.xpath("./w:ins | ./w:sdt | ./w:moveTo | ./w:moveFrom | ./w:hyperlink/w:ins | ./w:hyperlink/w:sdt")
+    if not odd:
+        return p.text
+    return "".join("\t" if e.tag.endswith("}tab") else "\n" if e.tag.endswith("}br") else e.text or "" for e in p._p.xpath(
+        ".//w:r/w:t[not(ancestor::w:moveFrom or ancestor::w:txbxContent)] | .//w:r/w:tab[not(ancestor::w:moveFrom or ancestor::w:txbxContent)]"
+        " | .//w:r/w:br[not(ancestor::w:moveFrom or ancestor::w:txbxContent)]"))
+
+
 def _docx_paragraph_line(p: Any, numbers: _DocxNumbers) -> str:
-    txt = p.text.strip()
+    txt = _docx_text(p).strip()
     if not txt:
         return ""
     style = (p.style.name if p.style is not None else "") or ""
@@ -608,7 +618,7 @@ def _docx_cell_text(cell: Any) -> str:
     """Paragraphs and nested tables of a cell in order (cell.text leaves nested tables out)."""
     from docx.table import Table
 
-    return "\n".join("; ".join(" ".join(dict.fromkeys(_docx_cell_text(c) for c in r.cells)) for r in x.rows) if isinstance(x, Table) else x.text
+    return "\n".join("; ".join(" ".join(dict.fromkeys(_docx_cell_text(c) for c in r.cells)) for r in x.rows) if isinstance(x, Table) else _docx_text(x)
                      for x in cell.iter_inner_content())
 
 
@@ -725,7 +735,7 @@ def _docx_blocks(parent: Any) -> Any:
     for child in parent.iterchildren():
         if not child.tag.endswith("}sdt"):
             yield child
-        elif not any(e.tag.endswith("}docPartGallery") and "Table of Contents" in e.values() for e in child.iter()):
+        elif not any(e.tag.endswith("}docPartGallery") and "Table of Contents" in e.values() for pr in child if pr.tag.endswith("}sdtPr") for e in pr.iter()):
             for content in (e for e in child.iterchildren() if e.tag.endswith("}sdtContent")):
                 yield from _docx_blocks(content)
 

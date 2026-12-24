@@ -2,6 +2,7 @@
 line-end hyphens. Rules of layout and typography only, never of content; what is removed stands elsewhere in the document."""
 from __future__ import annotations
 
+import itertools
 import re
 from collections import Counter
 
@@ -13,6 +14,7 @@ TOC_LINE = re.compile(r"^(?P<title>.*?[^\W\d_].*?)(?:\s*(?:\.\s?){2,}\s*|\s+)(?P
 TOC_TITLE = re.compile(r"^#*\s*(?:inhalt|inhaltsverzeichnis|inhaltsübersicht|(?:table of )?contents)\s*:?$", re.I)
 SPLIT_WORD = re.compile(r"([^\W\d_]+)-$")
 SECTION_MARK = re.compile(r"^\s*(?:§|(?:abschnitt|anhang|anlage|artikel|kapitel|teil|annex|appendix|article|chapter|part|schedule|section)\b)", re.I)
+PAGE_PLACE = re.compile(r"^\W*(\d+)\b|\b(?:Seite|Page|S\.|p\.)\s*(\d+)|(\d+)(?:\s*(?:[/|]|von|of)\s*(\d+))?\W*$", re.I)  # first, last, "Seite 3", "3 / 9"
 AND_OR = {"und", "oder", "bzw", "sowie", "and", "or"}  # "Informations- und …": a suspended hyphen stays
 
 
@@ -23,11 +25,14 @@ def _key(line: str) -> str:
 
 
 def _same(a: str, b: str, pages: int) -> bool:
-    """Two lines with the same key, `pages` apart: all numbers equal, or the only one that differs counts the pages. Any other
-    number is content ("aufbewahren: 10 Jahre" / "aufbewahren: 6 Jahre")."""
+    """Two lines with the same key, `pages` apart: all numbers equal, or the only one that differs counts the pages and stands
+    where a page number does. Any other number is content ("aufbewahren: 10 Jahre" / "aufbewahren: 6 Jahre")."""
     x, y = (Counter(int(n) for n in re.findall(r"\d+", ln)) for ln in (a, b))
     old, new = sorted((x - y).elements()), sorted((y - x).elements())
-    return len(old) == len(new) and {m - n for n, m in zip(old, new)} <= {pages} and len(set(new)) <= 1
+    if not old and not new:
+        return True
+    places = {int(n) for m in PAGE_PLACE.finditer(b) for n in m.groups() if n}
+    return len(old) == len(new) and {m - n for n, m in zip(old, new)} == {pages} and len(set(new)) == 1 and set(new) <= places
 
 
 def _head(line: str) -> str:
@@ -87,10 +92,32 @@ def _squeeze(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).casefold()
 
 
+def _is_toc(lines: list[str], on_page: list[int], end: int, block: list[tuple[int, str]]) -> bool:
+    """Half of the titles stand after `end` as one or more whole lines, a section number aside; with pages: at the distance
+    from the printed page number that most of them share (a cover shifts all alike). Else it is a list of values."""
+    bare = lambda t: _squeeze(re.sub(r"^\W*(?:\d+(?:\.\d+)*\.?\s)?", "", t))  # noqa: E731
+    text, starts, stops = "", [], set()
+    for k in range(end + 1, len(lines)):
+        if whole := _squeeze(lines[k]):
+            starts += [(len(text), on_page[k]), (len(text) + len(whole) - len(bare(lines[k])), on_page[k])]
+            text += whole
+            stops.add(len(text))
+    shifts: dict[int, set[int]] = {}
+    for n, title in block:
+        page = TOC_LINE.match(" ".join(lines[n].strip().strip("|").split("|")))
+        want = _squeeze(title)
+        for at, p in starts if want else ():
+            if text.startswith(want, at) and at + len(want) in stops:
+                shifts.setdefault(p - int(page["page"]) if page and on_page[-1] else 0, set()).add(n)
+    best = max(shifts, key=lambda s: len(shifts[s]), default=0)
+    return len(set().union(*(shifts.get(best + d, set()) for d in (-1, 0, 1)))) >= len(block) / 2
+
+
 def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
     """Block of ≥ 3 lines "title … page number" with rising page numbers: each line goes whose title comes again later. One
     line without a number inside the block is the first half of a wrapped title."""
     out = list(lines)
+    on_page = list(itertools.accumulate(ln == "\f" for ln in lines))
     removed = i = 0
     while i < len(lines):
         block: list[tuple[int, str]] = []  # line number, title
@@ -115,7 +142,7 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
         rest = [_squeeze(ln) for ln in lines[end + 1:]]
         later = "\n".join(rest) + "\n" + "".join(rest)  # a long title may be wrapped there
         gone = [n for n, title in block if _squeeze(title) and _squeeze(title) in later]
-        if len(gone) >= len(block) / 2:
+        if len(gone) >= len(block) / 2 and _is_toc(lines, on_page, end, block):
             above = next((n for n in range(i - 1, -1, -1) if lines[n].strip()), None)
             if above is not None and TOC_TITLE.match(lines[above].strip()):
                 gone.append(above)
