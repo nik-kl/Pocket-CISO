@@ -68,6 +68,7 @@ Both engines read/write the same data/pocket-ciso-db.json (+ data/vectors.json f
 | `engine/__init__.py` | Public interface of the engine package (used by api, eval, tests) |
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
 | `engine/model_queue.py` | Queue in front of the model (order: answer checks, questions, imports) |
+| `engine/backup.py` | `npm run backup`: checked archive of the data folder while running |
 | `engine/accounts.py`, `src/lib/db/accounts.ts` | Commands for personal accounts · password check and signature in the gateway |
 | `engine/ingest/parse.py`, `isolated.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · uploads, inbox files and pasted texts over 100,000 characters are read and split into sections in a process of their own (`python -m engine.ingest`, 180 s computing time, 2 GB, else 413 `TOO_COMPLEX`; at most two at a time; stopped from outside = 503, the inbox tries three times per start) · heading-based chunker with table row statements |
 | `engine/ingest/clean.py` | Page furniture out before chunking: running headers/footers (kept once), table of contents, line-end hyphens; count of removed lines in `removedLines` (diff, stats, sync report) |

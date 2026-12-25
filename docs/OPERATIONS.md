@@ -186,8 +186,22 @@ curl -s http://127.0.0.1:8000/health
 
 Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
 (`pocket-ciso-db.json`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
-sich neu berechnen) und der Eingangsordner. Sichern bei gestoppter Engine oder über
-einen Dateisystem-Snapshot:
+sich neu berechnen) und der Eingangsordner. Sichern im laufenden Betrieb, mit geladener `.env`:
+
+```bash
+npm run backup -- /Volumes/Sicherung/pocket-ciso --keep 14
+```
+
+Der Befehl schreibt ein Archiv mit Prüfsumme, entpackt es wieder und prüft die Kopie wie unten in Schritt 3 (ohne Frage). Erst danach
+löscht er geprüfte Archive über `--keep` hinaus. Rückgabewert 1 und `SICHERUNG FEHLGESCHLAGEN`: Die alten Sicherungen bleiben, ein
+Archiv mit Befund endet auf `.fehlerhaft`. Verknüpfungen (Symlinks) und ein Eingangsordner außerhalb des Datenordners sind nicht
+enthalten. Täglich um 2 Uhr, als Zeile in `crontab -e` (auf macOS nicht ausprobiert, `cron` braucht dort vermutlich Festplattenvollzugriff):
+
+```
+0 2 * * * cd /pfad/Pocket-CISO && set -a && . ./.env && set +a && npm run backup -- /Volumes/Sicherung/pocket-ciso >> "$HOME/pocket-ciso-backup.log" 2>&1
+```
+
+Von Hand, nur bei gestoppter Engine und gestopptem Gateway oder über einen Dateisystem-Snapshot:
 
 ```bash
 tar -czf pocket-ciso-data-$(date +%F).tgz -C "$(dirname "$POCKET_CISO_DATA_DIR")" "$(basename "$POCKET_CISO_DATA_DIR")"
