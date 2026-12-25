@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from helpers import fresh_db, rag, split_sentences, token
+from helpers import fresh_db, rag, split_sentences, stub_llm, token
 from engine import inbox, staging
 from engine.answer import verify
 from engine.search import facts, lexical, normalize
@@ -480,6 +480,14 @@ class LimitsSaySo(unittest.TestCase):
     def test_conflict_scan_out_of_time(self) -> None:
         with mock.patch.object(staging, "CONFLICT_SCAN_S", -1):
             self.assertIn("Konfliktsuche unvollständig", self.staged()["summary"])
+
+    def test_a_fifth_question_is_named_as_open(self) -> None:
+        fresh_db([("Kantine.md", "§1 Zeiten", "L1", "Die Kantine öffnet um 11 Uhr.")])
+        q = "Wann öffnet die Kantine? Wer putzt? Wo parke ich? Wie zahle ich? Wer hat den Schlüssel?"
+        with stub_llm("NEIN"):
+            answer = rag.run_query(None, q)["answer"]
+        self.assertIn("Wer hat den Schlüssel?", answer)
+        self.assertNotIn("Wo parke ich?", answer)
 
 
 if __name__ == "__main__":

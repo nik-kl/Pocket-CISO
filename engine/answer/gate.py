@@ -84,7 +84,7 @@ class Part:
     reason: str = ""
 
 
-def question_parts(question: str) -> tuple[list[str], list[str], bool]:
+def question_parts(question: str, most: int = MAX_PARTS) -> tuple[list[str], list[str], bool]:
     """→ (question parts, context sentences, injection_removed). Instructions to the assistant are dropped before analysis."""
     sentences: list[str] = []
     for x in SENT_SPLIT.split(question.strip()):
@@ -113,7 +113,7 @@ def question_parts(question: str) -> tuple[list[str], list[str], bool]:
     context = [p for p in clean if p not in parts]
     if not parts and context:
         parts, context = context, []
-    return parts[:MAX_PARTS], context, removed
+    return parts[:most], context, removed
 
 
 def section_seq(idx: "LexIndex", view: RoleView, i: int) -> list[tuple[int, int]]:

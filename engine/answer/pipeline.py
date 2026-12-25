@@ -6,14 +6,14 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .compose import CONTRADICTION_LABEL, display_span, search_hits
 from .contradictions import find_contradiction
 from .evidence import entry_path, entry_sentences, evidence_pack, pack_prompt
 from .gate import (
-    DOC_REF, GATE_COVERAGE, GATE_MISSING, NO_ANSWER, Part, SEARCH_LABEL, UNCONFIRMED_LABEL, VALUE_Q, WHO_Q,
+    DOC_REF, GATE_COVERAGE, GATE_MISSING, MAX_PARTS, NO_ANSWER, Part, SEARCH_LABEL, UNCONFIRMED_LABEL, VALUE_Q, WHO_Q,
     dense_window, fact_chunks, fix_function_words, question_parts, select_windows, window_terms,
 )
 from .keysentence import key_sentence, question_kind
@@ -57,6 +57,7 @@ class Retrieval:
     candidate_docs: list[str]
     ms: int
     cached: bool = False
+    left_out: list[str] = field(default_factory=list)  # question parts beyond MAX_PARTS
 
 
 # retrieval of stage 1 reused by stage 2 of the same question: key = (corpus signature, role, question, embedding model),
@@ -99,7 +100,8 @@ def retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", role: str, q
 
 def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> Retrieval:
     t = time.perf_counter()
-    texts, context, injection = question_parts(q)
+    texts, context, injection = question_parts(q, len(q))
+    texts, left_out = texts[:MAX_PARTS], texts[MAX_PARTS:]
     ctx_weights: dict[str, float] = {}
     for c in context:
         for x, w in key_terms(c, view).weights.items():
@@ -156,7 +158,7 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
                 part.dense_ok, part.windows = True, [dw[0]]
                 part.features["densePath"] = round(dw[1], 4)
         parts.append(part)
-    return Retrieval(texts, context, injection, parts, dense_all is not None, best_dense, candidate_docs, int((time.perf_counter() - t) * 1000))
+    return Retrieval(texts, context, injection, parts, dense_all is not None, best_dense, candidate_docs, int((time.perf_counter() - t) * 1000), left_out=left_out)
 
 
 def run_query(token: str | None, question: str) -> dict[str, Any]:
@@ -193,6 +195,8 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
 
     def done(kind: str, segments: list[dict[str, str]], cited: list[str], spans: dict[str, Any] | None = None, hits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         lat["total"] = int((time.perf_counter() - t_all) * 1000)
+        if ret.left_out:
+            segments = [*segments, {"type": "note", "text": f"Nur die ersten {MAX_PARTS} Teilfragen wurden bearbeitet. Bitte einzeln fragen: „{' '.join(ret.left_out)}“"}]
         plain = " ".join(s["text"].strip() for s in segments if s["type"] in ("text", "note"))
         citations = {cid: idx.quotable(by_id[cid]) for cid in dict.fromkeys(cited)}
         telemetry = {"rewrittenQuery": trace["rewrite"], "rbacFilter": trace["rbacFilter"], "topScore": trace["topScore"], "nliVerified": trace["nliVerified"],
