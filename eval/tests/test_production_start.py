@@ -558,6 +558,76 @@ class ProductionStart(unittest.TestCase):
             ids = [stage("Erlaubt", "L1"), stage("Verboten", "L1"), stage("Verboten", "L3"), stage("Verboten", "L3")]
             self.assertEqual((len(set(ids)), ids[2] == ids[3]), (3, True))
 
+    def test_a_dropped_section_is_a_change(self) -> None:  # Node engine
+        """Nothing else changed: the diff has no hunk, still shows what ends, and ends it with the approval."""
+        rules = {n: f"## §{n} {t}\n{r}\n\n" for n, t, r in ((1, "Tresor", "Der Tresor wird jeden Abend verschlossen."), (2, "Besuch", "Besucher tragen sichtbar einen Ausweis."), (3, "Drohnen", "Drohnenflüge über dem Gelände sind verboten."))}
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+
+            def submit(name: str, *numbers: int) -> dict:
+                (inbox / name).write_text("".join(rules[n] for n in numbers), encoding="utf-8")
+                return post({"action": "sync_inbox"}, tok["L3"])[1]["report"]
+
+            def diffs(role: str) -> list[dict]:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[role]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())["diffs"]
+
+            def live(name: str) -> list[str]:
+                db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+                return sorted(c["section"] for c in db["live_chunks"] if c["docName"] == name)
+
+            for name, role in (("Hausordnung.md", "L1"), ("Geheimschutz.md", "L3")):
+                first = submit(name, 1, 2, 3)["staged"][0]["diffId"]
+                self.assertEqual(post({"action": "approve", "diffId": first, "minRole": role, "override": True, "overrideReason": "für den Test freigegeben"}, tok["L3"])[0], 200)
+                [staged] = submit(name, 1, 2)["staged"]
+                self.assertEqual(live(name), ["§1 Tresor", "§2 Besuch", "§3 Drohnen"])  # until the approval
+                [diff] = [d for d in diffs("L3") if d["id"] == staged["diffId"]]
+                self.assertEqual((diff["hunks"], len(diff["removedChunkIds"]), diff["replacesDoc"]), ([], 1, name))
+                self.assertIn("1 entfallen", diff["summary"])
+                self.assertEqual([d["id"] for d in diffs("L2") if d["id"] == diff["id"]], [diff["id"]] if role == "L1" else [])
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, tok["L3"])[0], 200)
+                self.assertEqual(live(name), ["§1 Tresor", "§2 Besuch"])
+                (inbox / name).write_text(rules[1] + rules[2] + "\n\n", encoding="utf-8")  # other bytes, same text
+                self.assertEqual(post({"action": "sync_inbox"}, tok["L3"])[1]["report"]["staged"], [])
+                self.assertEqual([d for d in diffs("L3") if d["docName"] == name], [])
+
+            # an unchanged document ends no similarly named one
+            path = data / "pocket-ciso-db.json"
+            db = json.loads(path.read_text(encoding="utf-8"))
+            db["live_chunks"].append({**db["live_chunks"][0], "id": "chk-lager", "docName": "Hausordnung_Lager.md", "section": "§9 Lager", "content": "Gabelstapler fahren im Schritttempo.", "minRole": "L1"})
+            path.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(submit("Hausordnung.md", 1, 2)["staged"], [])
+
+            # a retry is the diff that already waits, another dropped section is not
+            def upload(*numbers: int) -> dict:
+                fields = {"action": "stage_file", "minRole": "L1", "replaces": "Hausordnung.md"}
+                body = "".join(f'--x\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
+                body += '--x\r\nContent-Disposition: form-data; name="file"; filename="Hausordnung_v2.md"\r\nContent-Type: text/markdown\r\n\r\n' + "".join(rules[n] for n in numbers) + "\r\n--x--\r\n"
+                req = urllib.request.Request(f"{self.base}/api/v1", data=body.encode(), headers={"Content-Type": "multipart/form-data; boundary=x", "Authorization": f"Bearer {tok['L3']}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())["diff"]["id"]
+            ids = [upload(1), upload(2), upload(2)]
+            self.assertEqual((len(set(ids)), ids[1] == ids[2]), (2, True))
+
+    def test_conflicts_beyond_the_shown_ones_are_counted(self) -> None:  # Node engine
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            text = "Protokolle der Schleuse werden {} Tage im Archiv aufbewahrt."
+            words = "Amsel Biber Dachs Eule Falke Gams Hase Igel".split()
+            ids = [post({"action": "stage_policy", "title": "Test", "targetDoc": f"{w}.md", "newText": f"## §1 Archiv\n{text.format(n + 10)}", "minRole": "L3"}, l3)[1]["diff"]["id"] for n, w in enumerate(words)]
+            for i in ids:  # each later one meets those already in force: seen at the second attempt
+                for _ in range(2):
+                    status = post({"action": "approve", "diffId": i, "override": True, "overrideReason": "für den Test freigegeben"}, l3)[0]
+                self.assertIn(status, (200, 404))
+            diff = post({"action": "stage_policy", "title": "Test", "targetDoc": "Zebra.md", "newText": f"## §1 Archiv\n{text.format(99)}", "minRole": "L3"}, l3)[1]["diff"]
+            self.assertEqual(len(diff["conflicts"]), 6)
+            self.assertIn("6 Konflikt(e), 2 weitere nicht gezeigt", diff["summary"])
+            blocked = post({"action": "approve", "diffId": diff["id"], "override": True, "overrideReason": "für den Test freigegeben"}, l3)[1]
+            self.assertEqual((blocked["code"], blocked["error"][:1]), ("CONFLICTS_ADDED", "2"))  # nothing is released unseen
+
     def test_question_notices_a_changed_database_file(self) -> None:
         """The gateway parses the file before a question only when it changed; a lost or damaged one is still reported."""
         class Engine(http.server.BaseHTTPRequestHandler):

@@ -141,7 +141,7 @@ function authorLabel(a: Actor, p: StageInput): string {
 
 // A heading without its number, part and spelling: "§4 Erlaubt" = "7. ERLAUBT:", but not "§4 Verboten".
 const headingWords = (section: string) => (norm(section.replace(/^§\S+\s*/, "").replace(/\s*\(Teil \d+\)$/, "")).match(/[\p{L}\p{N}\p{S}]+/gu) ?? []).join(" ");
-const stagedText = (hunks: DiffHunk[]) => JSON.stringify(hunks.map((h) => [h.section, h.minRole, h.newContent]));
+const stagedText = (hunks: DiffHunk[], removed: string[] = []) => JSON.stringify([hunks.map((h) => [h.section, h.minRole, h.newContent]), removed]);
 
 const MAX_STAGE_CHUNKS = 1000; // per document; more is reported as a conflict, never cut silently (same in engine/staging.py)
 
@@ -203,14 +203,17 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
       oldSection: old?.section ?? null, oldContent: old?.content ?? null, newContent: ch.content,
     });
   });
-  if (!hunks.length) return fail(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.");
-  const removedChunkIds = p.partial ? [] : series.filter((_, j) => !usedOld.has(j)).map((c) => c.id);
+  // a dropped section alone is a change too, but only of the document that was submitted again: an unchanged one ends no similarly named one
+  const matchedDocs = new Set([...usedOld].map((j) => series[j].docName));
+  const removedChunkIds = p.partial ? [] : series.filter((c, j) => !usedOld.has(j) && (hunks.length || matchedDocs.has(c.docName))).map((c) => c.id);
+  if (!hunks.length && !removedChunkIds.length) return fail(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.");
 
   const merged = new Map<string, Conflict>();
   for (const h of hunks)
     for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), seriesDocs, docFamily(p.docName), ROLE_RANK[a.role]))
       if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, c);
   const conflicts = [...merged.values()].sort((x, y) => y.similarity - x.similarity).slice(0, 6);
+  const unshown = merged.size - conflicts.length; // approveDiff adds them before anything is released
   if (chunks.length > MAX_STAGE_CHUNKS) // never cut silently: shown first, released only by an override with a reason
     conflicts.unshift({
       id: uid("cf"), kind: "truncated", chunkId: "", docName: p.docName, section: "Dokumentumfang", quote: `${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
@@ -237,15 +240,15 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
-    sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt (kommen bei der Freigabe dazu)` : ""} · Engine: ${LOCAL_ENGINE}`,
+    sha256: sha256(hunks.length ? hunks.map((h) => h.newContent).join("\n") : p.text), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
-  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && stagedText(d.hunks) === stagedText(hunks) && d.author === diff.author);
+  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && stagedText(d.hunks, d.removedChunkIds) === stagedText(hunks, removedChunkIds) && d.author === diff.author);
   if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);
-  appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Chunk(s), ${conflicts.length} Konflikt(e), SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
+  appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Chunk(s), ${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt` : ""}, SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
   return {
     ok: true as const, diff,
     stats: { chunks: picked.length, changed: hunks.length, unchanged, conflicts: conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) }, ...(chunks.length > MAX_STAGE_CHUNKS ? { truncatedFrom: chunks.length } : {}) },
@@ -324,7 +327,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
 
     // the reading role of a NEW document may be set here (the inbox stages all of them as L2); mirrors approve_diff in engine/staging.py
     let roleNote = "";
-    const stagedRole = diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
+    const stagedRole = diff.hunks.map((h) => h.minRole).reduce<Role>((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x), "L1");
     if (minRole && minRole !== stagedRole) {
       if (!Object.hasOwn(ROLE_RANK, minRole)) return fail(400, "BAD_ROLE", "Ungültige Min-Role.");
       if (diff.replacesDoc || diff.hunks.some((h) => h.oldChunkId || h.oldMinRole))
@@ -336,7 +339,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     }
 
     // a withdrawn document (or one named like it) comes back under the role it had: below it, the CISO says why
-    const lowest = roleNote ? (minRole as Role) : diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x));
+    const lowest = roleNote ? (minRole as Role) : diff.hunks.map((h) => h.minRole).reduce<Role>((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x), "L3");
     if (!db.live_chunks.some((c) => diff.removedChunkIds?.includes(c.id) || diff.hunks.some((h) => h.oldChunkId === c.id))) {
       const floor = withdrawn(db).filter((w) => sameSeries(w.docName, diff.docName) || sameWords(w.docName, diff.docName)).reduce<Role>((r, w) => (ROLE_RANK[w.role] > ROLE_RANK[r] ? w.role : r), "L1");
       if (ROLE_RANK[lowest] < ROLE_RANK[floor]) {

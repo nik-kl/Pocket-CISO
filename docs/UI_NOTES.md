@@ -79,3 +79,9 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
   Fassung samt `chunks`. `intact: false` heißt: Datei fehlt oder wurde verändert, als Fehler hervorheben.
 - `withdraw` (L3): `docName`, `reason` (≥ 10 Zeichen, sonst 400 `BAD_REASON`). Vorher bestätigen lassen: „wird aus allen Antworten entfernt“.
 - Neue Audit-Aktion `DOCUMENT_WITHDRAWN`.
+
+## 8. Entwurf, der nur Abschnitte streicht
+
+- `diff.hunks` kann leer sein, dann steht die Änderung allein in `removedChunkIds`. Die Oberfläche zeigt die entfallenden Klauseln, darüber
+  aber „0 Chunk Modified“. Erwartet: bei leeren `hunks` diese Überschrift weglassen.
+- `summary` nennt die Zahl der Konflikte über die sechs gezeigten hinaus. Sie kommen beim ersten Freigabeversuch dazu (Abschnitt 5).
