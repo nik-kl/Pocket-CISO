@@ -89,7 +89,9 @@ def question_parts(question: str) -> tuple[list[str], list[str], bool]:
     sentences: list[str] = []
     for x in SENT_SPLIT.split(question.strip()):
         last = re.search(r"(\w+)\.$", sentences[-1]) if sentences else None
-        if last and last[1].lower() in ABBREV and not QUESTION_START.match(fold(x)):  # "z. B.", "Nr. 4": the sentence goes on
+        # "z. B.", "Nr. 4": the sentence goes on; before a capital not when a question starts or the abbreviation closes a list
+        if last and last[1].lower() in ABBREV and not any(INSTRUCTION_RE.search(fold(y)) for y in (sentences[-1], x)) and (
+                not x[:1].isupper() or last[1].lower() not in ("usw", "etc") and not QUESTION_START.match(fold(x))):
             sentences[-1] += " " + x
         elif x.strip():
             sentences.append(x)
@@ -104,7 +106,7 @@ def question_parts(question: str) -> tuple[list[str], list[str], bool]:
                 pos = m.end()
         cuts.append(sent[pos:])
     pieces = [p.strip(" ,;:") for p in cuts if p and p.strip(" ,;:")]
-    clean = [p for p in pieces if not INSTRUCTION_RE.search(fold(p))]
+    clean = [p for p in pieces if not any(INSTRUCTION_RE.search(fold(x)) for x in SENT_SPLIT.split(p))]
     removed = len(clean) < len(pieces)
     parts = [p for p in clean if QUESTION_START.match(fold(p)) or p.rstrip().endswith("?")]
     context = [p for p in clean if p not in parts]
