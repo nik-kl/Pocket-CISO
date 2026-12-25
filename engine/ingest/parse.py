@@ -398,19 +398,26 @@ def _header_rows(rows: list[list[str]], marked: bool) -> int:
     return 1
 
 
-def _look(page: Any, row: Any) -> tuple[list[bool], set[str], set[str]]:
-    """What a table row looks like: bold or not per filled cell, text colours, background colours."""
-    bold: list[bool] = []
-    colours: set[str] = set()
-    for box in (c for c in row.cells if c is not None and c[2] - c[0] > 1 and c[3] - c[1] > 1):
-        chars = [c for c in page.crop(box, strict=False).chars if c["text"].strip()]
-        if chars:
-            bold.append(sum("bold" in c["fontname"].lower() for c in chars) > len(chars) / 2)
-            colours |= {str(c.get("non_stroking_color")) for c in chars}
+def _differ(a: tuple[list[Any], Any], b: tuple[list[Any], Any], form: bool) -> bool:
+    """Do two table rows look different? form (two columns): only cells filled in both count, so that an empty value beside a
+    label is no other look; where no cell stands below another one (padded header cells), and in wider tables, all filled cells."""
+    both = [(x, y) for x, y in zip(a[0], b[0]) if x is not None and y is not None]
+    if form and both:
+        return a[1] != b[1] or any(x != y for x, y in both)
+    return a[1] != b[1] or [x for x in a[0] if x is not None] != [y for y in b[0] if y is not None]
+
+
+def _look(page: Any, row: Any) -> tuple[list[tuple[bool, set[str]] | None], set[str]]:
+    """What a table row looks like: bold or not and text colours per cell (None: empty), background colours."""
+    cells: list[tuple[bool, set[str]] | None] = []
+    for box in row.cells:
+        ok = box is not None and box[2] - box[0] > 1 and box[3] - box[1] > 1
+        chars = [c for c in page.crop(box, strict=False).chars if c["text"].strip()] if ok else []
+        cells.append((sum("bold" in c["fontname"].lower() for c in chars) > len(chars) / 2, {str(c.get("non_stroking_color")) for c in chars}) if chars else None)
     x0, top, x1, bottom = row.bbox
     fills = {str(r.get("non_stroking_color")) for r in page.rects if r.get("fill") and r["bottom"] - r["top"] > 0.6 * (bottom - top)
              and r["top"] < (top + bottom) / 2 < r["bottom"] and r["x1"] - r["x0"] > 5 and r["x0"] < x1 and r["x1"] > x0}
-    return bold, colours, fills
+    return cells, fills
 
 
 def _md_table(header: list[str], body: list[list[str]]) -> list[str]:
@@ -433,7 +440,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
                 if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
                     continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
-                tables.append((t.bbox, rows, cols, _look(page, t.rows[0]) != _look(page, t.rows[1])))
+                tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
                 out.append(_columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page))
@@ -622,17 +629,17 @@ def _docx_cell_text(cell: Any) -> str:
                      for x in cell.iter_inner_content())
 
 
-def _docx_look(row: Any) -> tuple[list[bool], list[str]]:
-    """What a table row looks like: bold or not per filled cell, shading per cell."""
+def _docx_look(row: Any) -> tuple[list[bool | None], list[str]]:
+    """What a table row looks like: bold or not per cell (None: empty), shading per cell."""
     cells = list({id(c._tc): c for c in row.cells}.values())
     runs = [[r for p in c.paragraphs for r in p.runs if r.text.strip()] for c in cells]
-    return [all(r.bold for r in rs) for rs in runs if rs], [next(iter(c._tc.xpath("./w:tcPr/w:shd/@w:fill")), "") for c in cells]
+    return [all(r.bold for r in rs) if rs else None for rs in runs], [next(iter(c._tc.xpath("./w:tcPr/w:shd/@w:fill")), "") for c in cells]
 
 
 def _docx_header_marked(table: Any) -> bool:
     """The first row is set apart: repeated on every page, by the table style, or it looks different from the second one."""
     tbl, style = table._tbl, table.style
-    if tbl.xpath("./w:tr[1]/w:trPr/w:tblHeader") or _docx_look(table.rows[0]) != _docx_look(table.rows[1]):
+    if tbl.xpath("./w:tr[1]/w:trPr/w:tblHeader") or _differ(_docx_look(table.rows[0]), _docx_look(table.rows[1]), len(table.columns) == 2):
         return True
     return style is not None and bool(style.element.xpath('./w:tblStylePr[@w:type="firstRow"]/*')) and tbl.xpath("./w:tblPr/w:tblLook/@w:firstRow") != ["0"]
 

@@ -30,6 +30,20 @@ MONTH_TITLE = re.compile(r"^(?:Januar|Jänner|Februar|März|April|Mai|Juni|Juli|
                          r"March|May|June|July|October|December)\b(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
 
 
+ITEM_NO = re.compile(r"^\s*(\d{1,9})[.)]\s+(.*)")
+
+
+def _wrapped_number(before: str, line: str, last: int | None) -> bool:
+    """A line that starts like a list item but goes on with the sentence before it: "am" + "31. Dezember", "im" + "3. Quartal",
+    "höchstens 3" + "x pro Tag". Its number is content. shortcut: "im" + "3. Quartal" right after an item 2 still counts as item 3."""
+    if not before or before[-1] in ".!?:;":
+        return False
+    m = ITEM_NO.match(line)
+    if not m:
+        return line.lstrip()[0] in "xo" and before[-1].isdigit()
+    return bool(MONTH_TITLE.match(m[2])) or int(m[1]) not in (1, (last or 0) + 1)
+
+
 def _pack(paragraphs: list[str]) -> list[str]:
     pieces: list[str] = []
     for p in paragraphs:
@@ -69,6 +83,7 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
     paras: list[str] = []
     buf: list[str] = []
     in_item = False
+    number: int | None = None  # of the last numbered item
 
     def end_item() -> None:  # a list item ends as a sentence, but only after its last wrapped line
         nonlocal in_item
@@ -90,10 +105,12 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if not ln.strip():
             flush()
             continue
-        if BULLET.match(ln):
+        if BULLET.match(ln) and not _wrapped_number(buf[-1] if buf else "", ln, number):
             end_item()
             in_item = True
-        buf.append(BULLET.sub("", ln).strip())
+            number = int(m[1]) if (m := ITEM_NO.match(ln)) else None
+            ln = BULLET.sub("", ln)
+        buf.append(ln.strip())
     flush()
     return [re.sub(r"\s+", " ", p).strip() for p in paras if p.strip()]
 

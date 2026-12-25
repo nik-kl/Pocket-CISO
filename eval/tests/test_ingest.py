@@ -251,6 +251,13 @@ class PdfRuledTables(unittest.TestCase):
             text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
             self.assertEqual([n for n in range(1, 131) if f"Gehege: Gehege {n} | Reinigung: {n % 7} Tage | Kontrolle: Team {n % 5}." not in text], [], first)
 
+    def test_an_empty_value_makes_no_header(self) -> None:
+        def story(st):
+            return [_grid([["Version", "2.1"], ["Ersetzt", ""], ["Futterfrist", "24 Stunden"]], [150, 150])]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Form.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Futterfrist: 24 Stunden", text)
+        self.assertNotIn("Version: Futterfrist", text)
+
     def test_two_row_header_and_row_span(self) -> None:
         def story(st):
             rows = [["Artikel", "Preis", ""], ["", "netto", "brutto"], ["Brezel", "1 EUR", "1,07 EUR"], ["Semmel", "2 EUR", "2,14 EUR"]]
@@ -422,6 +429,12 @@ class PageFurniture(unittest.TestCase):
         self.assertEqual(self.flat("\n\n\f\n".join(bodies)).count("24 h"), 3)
         self.assertEqual(rag.removed_lines("\n\n\f\n".join(f"Gehege {w}\n- {n} -" for n, w in enumerate(("Nord", "Süd", "Ost"), start=1))), 3)
 
+    def test_a_wrapped_date_or_number_is_no_list_item(self) -> None:
+        for text in ("Die Übergangszeit endet am\n31. Dezember 2026.", "Die Prüfung folgt im\n3. Quartal.", "Gefüttert wird höchstens 3\nx pro Tag."):
+            self.assertIn(" ".join(text.split()), self.flat(text))
+        self.assertIn("Apfel. Birne. Kürbis.", self.flat("Erlaubt sind\n1. Apfel\n2. Birne\n3. Kürbis\n"))
+        self.assertIn("Apfel. Birne.", self.flat("Erlaubt sind\nx Apfel\nx Birne\n"))
+
     def test_a_short_rule_before_the_first_heading_stays(self) -> None:
         self.assertIn("Hunde nur an der Leine", self.flat("Hunde nur an der Leine.\n\n§ 1 Zweck\nDie Ordnung schützt die Tiere.\n"))
 
@@ -545,6 +558,7 @@ class WordStructure(unittest.TestCase):
             return t
 
         table([["Dokument", "Parkordnung"], ["Version", "2.1"]])
+        table([["Fassung", "7"], ["Ersetzt", ""], ["Futterfrist", "24 Stunden"]])
         t = table([["", "Empfänger", ""], ["Ereignis", "Polizei", "Presse"], ["Brand", "sofort", ""], ["Flucht", "", "später"]])
         t.rows[0].cells[1].merge(t.rows[0].cells[2])
         long = "Einweisung in die Brandmeldeanlage und in alle Fluchtwege des Parks"
@@ -552,6 +566,7 @@ class WordStructure(unittest.TestCase):
         text = " ".join(c["content"] for c in self.chunks_of(doc))
         self.assertIn("Dokument: Parkordnung.", text)
         self.assertIn("Version: 2.1.", text)
+        self.assertIn("Futterfrist: 24 Stunden.", text)
         self.assertIn("Ereignis: Brand | Empfänger Polizei: sofort.", text)
         self.assertIn("Ereignis: Flucht | Empfänger Presse: später.", text)
         self.assertIn("Kasse | Kassenschulung | einmalig.", text)
