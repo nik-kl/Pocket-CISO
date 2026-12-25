@@ -55,8 +55,8 @@ export function recordedLiveHash(db: Db): string | null {
 export const recordLiveBaseline = (db: Db) =>
   void appendAudit(db, { actor: "system@pocket-ciso", role: "SYSTEM", action: "LIVE_BASELINE", target: COLLECTION, status: "INFO", detail: `${db.live_chunks.length} Abschnitte erstmals festgehalten; Bestand ${liveHash(db)}` });
 
-export function verifyChain(logs: AuditLog[]) {
-  let prev = GENESIS;
+export function verifyChain(logs: AuditLog[], start = GENESIS) {
+  let prev = start;
   for (const l of logs) {
     if (l.prevHash !== prev || l.hash !== hashEntry(l)) return { valid: false, entries: logs.length, brokenAt: l.id };
     prev = l.hash;

@@ -90,11 +90,11 @@ export default function Page() {
     else setElevate(r);
   };
 
-  const submitElevation = async (password: string): Promise<string | null> => {
-    const res = await callApi<{ token: string; session: Omit<Session, "token"> }>("authenticate", { role: elevate, password }, session.token);
+  const submitElevation = async (login: { password: string; email: string; newPassword: string }): Promise<{ code: string; error: string } | null> => {
+    const res = await callApi<{ token: string; session: Omit<Session, "token"> }>("authenticate", { role: elevate, ...login }, session.token);
     if (!res.ok) {
       void refresh();
-      return res.error;
+      return res;
     }
     const next: Session = { ...res.session, token: res.token };
     applySession(next);
@@ -216,7 +216,7 @@ export default function Page() {
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px] font-medium leading-4">{ROLE_META[r].id}</span>
                       <span className="block text-[11px] leading-4 text-faint">{ROLE_META[r].sub}</span>
-                      {active && <span className="block truncate font-mono text-[10px] leading-4 text-brand-fg">{ROLE_META[r].group}</span>}
+                      {active && <span className="block truncate font-mono text-[10px] leading-4 text-brand-fg">{snap?.personalLogin.includes(r) ? session.email : ROLE_META[r].group}</span>}
                     </span>
                     {!active && ROLE_META[r].needsPassword && <Lock size={12} className="text-faint" />}
                     {active && r !== "L1" && <span className="w-5" aria-hidden />}
@@ -270,7 +270,7 @@ export default function Page() {
         </main>
       </div>
 
-      <ElevationModal role={elevate} onClose={() => setElevate(null)} onSubmit={submitElevation} />
+      <ElevationModal role={elevate} personal={!!elevate && !!snap?.personalLogin.includes(elevate)} onClose={() => setElevate(null)} onSubmit={submitElevation} />
       <Toast toast={toast} onDone={() => setToast(null)} />
     </div>
   );

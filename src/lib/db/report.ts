@@ -1,5 +1,6 @@
 // SERVER ONLY. Snapshot for the UI, audit export (NIS-2 / ISO 27001 evidence) and the demo reset.
 import { ROLE_RANK, type AuditReport, type DiffHunk, type Snapshot, type StagedDiff } from "../mock-store";
+import { hasAccounts } from "./accounts";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { canRead, canSeeTicket } from "./tickets";
@@ -32,6 +33,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       : null;
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },
+      personalLogin: (["L2", "L3"] as const).filter((r) => hasAccounts(db, r)),
       collection: COLLECTION,
       liveVersion: db.meta.liveVersion,
       pendingCount: db.staged_diffs.filter((d) => d.status === "pending").length,
@@ -95,7 +97,7 @@ export function resetDemo(token: string | null): Promise<R<object>> {
     if (isFail(a)) return a;
     const fresh = seedDb();
     appendAudit(fresh, { actor: a.email, role: a.role, action: "DEMO_RESET", target: COLLECTION, status: "INFO", detail: "Datenbank auf Seed-Zustand zurückgesetzt" });
-    Object.assign(db, fresh);
+    Object.assign(db, { accounts: undefined }, fresh);
     return { ok: true as const };
   });
 }

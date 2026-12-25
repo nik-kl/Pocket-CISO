@@ -547,10 +547,10 @@ class Rbac(unittest.TestCase):
         from engine.store import verify_token
         ok = token("L3")
         role, exp, sig = ok.split(".")
-        self.assertEqual(verify_token(SECRET, ok), "L3")
+        self.assertEqual(verify_token(SECRET, ok), ("L3", None))
         expired = f"L3.{int(exp) - 7_200_000}"
         expired = f"{expired}.{hmac.new(SECRET.encode(), expired.encode(), hashlib.sha256).hexdigest()}"
-        for bad in (expired, f"L3.{exp}.{'0' * 64}", f"L2.{exp}.{sig}", f"L3.{exp}.{sig}x", "L3.x.y"):
+        for bad in (expired, f"L3.{exp}.{'0' * 64}", f"L2.{exp}.{sig}", f"L3.{exp}.{sig}x", "L3.x.y", f"L3.{exp}.YUBiLmF0.{sig}"):
             self.assertIsNone(verify_token(SECRET, bad), bad)
 
     def test_l1_gets_nothing_from_l2_documents(self) -> None:

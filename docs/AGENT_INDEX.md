@@ -22,7 +22,7 @@ First-time setup: `npm install` · `python3 -m venv engine/.venv && engine/.venv
 | `POCKET_CISO_ENV=production` (or `NODE_ENV=production`) | Node, Python | Production mode: demo flags are ignored, no seed data, passwords/secret mandatory, `reset_demo` → 403 |
 | `POCKET_CISO_DEMO=1` (alias `POCKET_CISO_DEMO_MODE=1`) | Node, Python | Demo mode (only when not production): seed data, demo passwords, `reset_demo`, secret auto-generated in `data/.auth-secret` (0600) |
 | `POCKET_CISO_SECRET` | Node, Python | HMAC secret for session tokens **and** the audit head anchor; ≥ 32 chars; required outside demo; never stored in the DB |
-| `POCKET_CISO_L2_PASSWORD`, `POCKET_CISO_L3_PASSWORD` | Node | Role passwords; ≥ 14 chars outside demo; hashed with scrypt + per-process salt in memory only |
+| `POCKET_CISO_L2_PASSWORD`, `POCKET_CISO_L3_PASSWORD` | Node | Shared role passwords, not needed for a role with personal accounts (`npm run accounts`); ≥ 14 chars outside demo; hashed with scrypt + per-process salt in memory only |
 | `POCKET_CISO_DATA_DIR` | Node, Python | Data dir (default `./data`): `pocket-ciso-db.json`, `vectors.json`, `.db.lock/` |
 | `WATCHED_INBOX_DIR` | Node, Python | Connector folder (default `data/inbox`) |
 | `PYTHON_BACKEND_URL` | Node | default `http://127.0.0.1:8000` |
@@ -66,6 +66,7 @@ Both engines read/write the same data/pocket-ciso-db.json (+ data/vectors.json f
 | `engine/api.py` | FastAPI HTTP layer (size/auth pre-checks, 422 for malformed JSON, `/health`) — run `python -m engine.api` |
 | `engine/__init__.py` | Public interface of the engine package (used by api, eval, tests) |
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
+| `engine/accounts.py`, `src/lib/db/accounts.ts` | Commands for personal accounts · password check and signature in the gateway |
 | `engine/ingest/parse.py`, `isolated.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · uploads and inbox files are read in a process of their own (`python -m engine.ingest`, 180 s computing time, 2 GB, else 413 `TOO_COMPLEX`; at most two at a time; stopped from outside = 503, the inbox tries three times per start) · heading-based chunker with table row statements |
 | `engine/search/normalize.py`, `facts.py`, `lexical.py`, `dense.py` | Folding, CISTEM, compounds, glossary, instruction spans · facts and unit-aware values · lexical index, role views, key terms, coverage · bge-m3 dense scores, RRF, diversified candidates |
 | `engine/answer/gate.py`, `evidence.py`, `structured.py`, `verify.py`, `compose.py`, `contradictions.py`, `keysentence.py`, `pipeline.py` | Parts, windows, gate · evidence pack · structured call + guarantees + subject check call · answer checks (numbers, negation, modality, roles, values) · search hits · contradiction rule · key sentence per question type · `retrieve` (cached, no LLM), `run_fast` (stage 1), `run_query` (stage 2) |
@@ -95,7 +96,7 @@ Both engines read/write the same data/pocket-ciso-db.json (+ data/vectors.json f
 Errors: `{ok:false, code, error}`.
 
 ## Gateway actions (`POST /api/v1`)
-`health` · `authenticate{role,password}` · `logout` · `query_fast{question}` (stage 1) · `query{question}` · `create_ticket{question,reason}` (L1 allowed by design: idempotent per question, ≤ 100 open per actor) · `stage_policy{title,targetDoc,newText,minRole}` (L2; text 10–2000 chars) · `stage_file` (multipart, L2) · `create_sync_ticket{diffId,conflictId}` (L3) · `resolve_ticket{ticketId,resolutionNote}` (L2+) · `sync_inbox` (L2+) · `approve{diffId,override?,overrideReason?}` (L3) · `reject{diffId,reason}` (L3) · `export_report` (L2+; audited) · `reset_demo` (L3, demo mode only, else 403 `DISABLED_IN_PRODUCTION`).
+`health` · `authenticate{role,password}` or, for a personal account, `authenticate{email,password,newPassword?}` (403 `PASSWORD_CHANGE_REQUIRED` for an initial password) · `logout` · `query_fast{question}` (stage 1) · `query{question}` · `create_ticket{question,reason}` (L1 allowed by design: idempotent per question, ≤ 100 open per actor) · `stage_policy{title,targetDoc,newText,minRole}` (L2; text 10–2000 chars) · `stage_file` (multipart, L2) · `create_sync_ticket{diffId,conflictId}` (L3) · `resolve_ticket{ticketId,resolutionNote}` (L2+) · `sync_inbox` (L2+) · `approve{diffId,override?,overrideReason?}` (L3) · `reject{diffId,reason}` (L3) · `export_report` (L2+; audited) · `reset_demo` (L3, demo mode only, else 403 `DISABLED_IN_PRODUCTION`).
 
 ## DB schema (`data/pocket-ciso-db.json`, owner-only 0600)
 `meta{liveVersion,nextTicket,nextAudit,seededAt,ingestedFiles{file→sha256},auditAnchor,revokedTokens,passwordMarks}` · `users[]` (`passwordHash` is just the marker `"env-managed"`: credentials live in the environment; `meta.passwordMarks` keeps a scrypt mark per role, salted from the secret, so a new password ends the role's sessions) · `live_chunks[]{id,docName,section,minRole,content,updatedAt,sha256,approvedBy}` · `staged_diffs[]{…,hunks[],removedChunkIds[],conflicts[]}` · `tickets[]` · `audit_logs[]`.
