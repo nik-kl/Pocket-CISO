@@ -7,6 +7,7 @@ import numpy as np
 import re
 import time
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
@@ -36,7 +37,13 @@ def name_words(name: str) -> set[str]:
 def name_version(name: str) -> tuple[int, ...]:
     """Numbers of a file name, a date as year, month, day; without any it is the first version ("Mail.md" before "Mail_v2.md")."""
     stem_ = re.sub(r"\b(\d{1,2})[._-](\d{1,2})[._-](\d{4})\b", r"\3.\2.\1", re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).replace("_", " "))
+    stem_ = re.sub(r"(?<![\d.-])(\d{1,2})[._-](\d{4})\b", r"\2.\1", stem_)
     return tuple(int(n) for n in re.findall(r"\bv?(\d+)\b", stem_.lower()))
+
+
+def same_document(a: str, b: str) -> bool:
+    """One document under two names: they differ in version, year or status only."""
+    return a.lower() == b.lower() or bool(name_words(a)) and name_words(a) == name_words(b)
 
 
 def series_tokens(name: str) -> set[str]:
@@ -44,9 +51,9 @@ def series_tokens(name: str) -> set[str]:
 
 
 def same_series(a: str, b: str) -> bool:
-    """Versions of one document by name. When each name has a word the other lacks (another house, site, department), they are
-    two documents: a wrong match would replace every section of the first one."""
-    if a.lower() == b.lower():
+    """The same document or one of a similar name, which counts only together with its text. When each name has a word the other lacks
+    (another house, site, department), they are two documents: a wrong match would replace every section of the first one."""
+    if same_document(a, b):
         return True
     sa, sb = series_tokens(a), series_tokens(b)
     return bool(sa and sb) and (sa <= sb or sb <= sa) and len(sa & sb) / len(sa | sb) >= 0.5
@@ -140,6 +147,16 @@ def _base(live: list[dict[str, Any]], docs: list[str]) -> str:
     Any change since makes the draft stale. Byte-identical in the Node engine (JSON.stringify): both read the same drafts."""
     rows = sorted([c["id"], c["docName"], c["section"], c["minRole"], c["content"]] for c in live if c["docName"] in docs)
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest()
+
+
+def next_iso(db: dict[str, Any]) -> str:
+    """Now, but later than every live section and draft, also after the clock was set back: is_stale asks which came first."""
+    last = max([c["updatedAt"] for c in db["live_chunks"]] + [d["uploadedAt"] for d in db["staged_diffs"]], default="")
+    now = now_iso()
+    if now > last:
+        return now
+    after = datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(milliseconds=1)
+    return after.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
@@ -250,12 +267,13 @@ def check_conflict(a: dict[str, str], b: dict[str, str]) -> tuple[dict[str, Any]
     return {"has_conflict": False, "severity": "Medium", "explanation": "", "conflicting_quote": ""}, "llm" if llm else "rules"
 
 
-def drop_stale_connector_drafts(db: dict[str, Any], doc_name: str) -> None:
+def drop_stale_connector_drafts(db: dict[str, Any], doc_name: str) -> bool:
     """The file still lies in the inbox and was compared again; its outdated draft could never be released. Drafts of people stay."""
     old = [d for d in db["staged_diffs"] if stale_connector_draft(d, doc_name, db["live_chunks"])]
     db["staged_diffs"] = [d for d in db["staged_diffs"] if d not in old]
     for d in old:
         append_audit(db, CONNECTOR_ACTOR["email"], "SYSTEM", "STAGING_REFRESHED", doc_name, "INFO", f"Veralteter Entwurf {d['id']} aus dem Eingangsordner verworfen")
+    return bool(old)
 
 
 def stale_connector_draft(diff: dict[str, Any], doc_name: str, live: list[dict[str, Any]]) -> bool:
@@ -325,7 +343,7 @@ def stage_document(
             raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
     else:  # a document marked as not released is never proposed as the new version of a released one
         old_doc = None if draft else (next((d for d in names if d == doc_name), None) or next((d for d in names if d.lower() == doc_name.lower()), None)
-                                      or newest([d for d in names if same_series(d, doc_name) and series_tokens(d) == series_tokens(doc_name)]))
+                                      or newest([d for d in names if same_document(d, doc_name)]))
     if _name_taken(doc_name, [old_doc] if old_doc else [], visible):  # a hidden document of that name is reported at approval only
         raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(doc_name))
 
@@ -410,7 +428,7 @@ def stage_document(
     # pasted rule text (partial) updates single clauses; only complete documents may remove the clauses they no longer contain
     removed_chunk_ids = [] if partial else [c["id"] for j, c in enumerate(series) if j not in used_old]
     if not hunks:  # nothing new: only this document can have lost sections, not one with a similar name ("Mail", "Mail_Anhang")
-        same = replaces or old_doc and (old_doc.lower() == doc_name.lower() or series_tokens(old_doc) == series_tokens(doc_name))
+        same = replaces or old_doc and same_document(old_doc, doc_name)
         removed_chunk_ids = removed_chunk_ids if same else []
     if not hunks and not removed_chunk_ids:
         raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.")
@@ -460,7 +478,7 @@ def stage_document(
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}",
             "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
-    if old_doc and name_words(old_doc) == name_words(doc_name) and name_version(doc_name) < name_version(old_doc):  # an old file may still lie in the inbox
+    if old_doc and same_document(old_doc, doc_name) and name_version(doc_name) < name_version(old_doc):  # an old file may still lie in the inbox
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "older", "chunkId": "", "docName": doc_name, "section": "Fassung", "quote": f"{old_doc} → {doc_name}",
             "message": f"Dem Namen nach ältere Fassung: {doc_name} würde {old_doc} ersetzen. Freigabe nur per Override mit Begründung.",
@@ -505,7 +523,7 @@ def stage_document(
         if _base(db["live_chunks"], base_docs) != base or (not old_doc and not draft and any(
                 c["id"] not in seen and same_series(c["docName"], doc_name) for c in db["live_chunks"])):  # a first version went live during the analysis
             raise ApiError(409, "STALE_BASE", "Die Live-Version hat sich während der Analyse geändert. Bitte erneut einreichen.")
-        diff["uploadedAt"] = max([now_iso(), *(c["updatedAt"] for c in db["live_chunks"])])  # never older than the live text, also after the clock was set back
+        diff["uploadedAt"] = next_iso(db)
         if connector:
             drop_stale_connector_drafts(db, doc_name)
         db["staged_diffs"].append(diff)
@@ -577,11 +595,18 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
                 }
     replaced = diff.get("replacesDoc")
-    if unseen and not any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff["submitterRole"]]) and series_tokens(replaced or "") != series_tokens(diff["docName"]):  # the submitter saw only a part of the document that ends here
-        out.setdefault(unseen[0]["id"], {
+    if unseen and not any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff["submitterRole"]]) and not same_document(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
+        out["unseen"] = {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": unseen[0]["id"], "docName": replaced, "section": unseen[0]["section"], "minRole": unseen[0]["minRole"], "quote": unseen[0]["content"],
             "message": f"{len(unseen)} Abschnitt(e) von {replaced} waren beim Einreichen nicht sichtbar. Sie gelten nach der Freigabe unverändert unter dem Namen {diff['docName']} weiter.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
+    # another version the submitter could not see is not replaced: both would be valid side by side without a word
+    beside = next((c for c in live if c["docName"] not in own and same_document(c["docName"], diff["docName"]) and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")]), None)
+    if beside and not any(c["docName"] == beside["docName"] for c in diff["conflicts"]):
+        out["beside"] = {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": beside["id"], "docName": beside["docName"], "section": beside["section"], "minRole": beside["minRole"], "quote": beside["content"],
+            "message": f"{beside['docName']} ist dem Namen nach dasselbe Dokument, war beim Einreichen nicht sichtbar und gilt neben {diff['docName']} weiter.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
     return sorted(out.values(), key=lambda c: -c["similarity"])
 
 
@@ -636,7 +661,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
 
         unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0
-        ts = now_iso()
+        ts = next_iso(db)
         with VECTORS.lock:
             VECTORS.reload()
             removed_ids = set(diff.get("removedChunkIds", []))

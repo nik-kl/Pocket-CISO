@@ -149,6 +149,13 @@ class Values(unittest.TestCase):
 
 
 class AnswerCheck(unittest.TestCase):
+    def test_a_period_is_no_frequency_and_a_verb_no_link_to_a_role(self) -> None:
+        for answer, quote in (("Das Audit findet zweimal im Jahr statt.", "Das Audit findet jährlich statt, Mängel sind innerhalb von 6 Monaten zu beheben."),
+                              ("Geprüft wird viermal im Jahr.", "Geprüft wird jährlich, Berichte werden drei Monate aufbewahrt."),
+                              ("Der IT-Leiter informiert den Betrieb.", "Die Leiter informieren IT und Betrieb."), ("Die IT-Leitung entscheidet.", "Die Leitung der externen IT entscheidet.")):
+            with self.subTest(answer):
+                self.assertTrue(verify.answer_problems(answer, [quote]))
+
     def test_a_twisted_bound_number_word_or_office_is_noticed(self) -> None:
         for answer, quote in (("Das Kennwort hat höchstens 12 Zeichen.", "Das Kennwort hat mindestens 12 Zeichen."),
                               ("The password has at least 12 characters.", "The password has at most 12 characters."),
@@ -184,7 +191,7 @@ class AnswerCheck(unittest.TestCase):
                               ("Mindestens 10 Jahre.", "Es sind 10 Jahre, die Löschung erfolgt binnen 3 Monaten."), ("Sieben Tage.", "Eine Woche."), ("Eine Woche.", "7 Tage."),
                               ("Zwei Stunden.", "120 Minuten."), ("Zwei Tage.", "Zwei bis drei Tage."), ("Zwei Tage.", "Zwei (2) volle Tage."), ("Zwei Tage.", "2 Kalendertage."),
                               ("Mindestens alle 12 Monate.", "Spätestens alle 12 Monate."), ("Mindestens 14 Tage im Voraus.", "Spätestens 14 Tage im Voraus."),
-                              ("Zweimal im Jahr.", "Halbjährlich."), ("Zweimal im Jahr.", "Alle sechs Monate."), ("Das IT-Team hilft.", "Das Team der zentralen IT hilft."), ("Höchstens zwei Jahre.", "Höchstens 24 Monate."), ("Viermal im Jahr.", "Vierteljährlich."), ("Höchstens 3 Versuche.", "Nach 10 min. 3 Versuche, höchstens 3 Versuche."), ("Ein Jahr.", "Die Prüfung erfolgt jährlich."), ("Eine Liste wird geführt.", "Die Liste wird geführt."),
+                              ("Zweimal im Jahr.", "Halbjährlich."), ("Zweimal im Jahr.", "Alle sechs Monate."), ("Höchstens zwei Jahre.", "Höchstens 24 Monate."), ("Viermal im Jahr.", "Vierteljährlich."), ("Höchstens 3 Versuche.", "Nach 10 min. 3 Versuche, höchstens 3 Versuche."), ("Ein Jahr.", "Die Prüfung erfolgt jährlich."), ("Eine Liste wird geführt.", "Die Liste wird geführt."),
                               ("Zwei Faktoren.", "Zweifaktor-Anmeldung."), ("Die Leitung IT gibt frei.", "Die IT-Leitung gibt frei."), ("IT gibt frei.", "Die It-Abteilung gibt frei.")):
             self.assertEqual(verify.answer_problems(answer, [quote]), [], answer)
 
@@ -429,7 +436,7 @@ class NewVersion(unittest.TestCase):
     def test_an_older_version_replaces_a_newer_one_only_with_a_reason(self) -> None:
         text = "## §1 Zugang\nDer Zugang ist {}.\n"
         for live, name, older in (("Mail_v2.md", "Mail_v1.md", True), ("Mail_v2.md", "Mail.md", True), ("Mail_v10.md", "Mail_v9.md", True), ("Mail_1.10.md", "Mail_1.9.md", True),
-                                  ("Mail_01.03.2026.md", "Mail_15.02.2026.md", True), ("Mail_15.02.2026.md", "Mail_01.03.2026.md", False), ("Mail_v1.md", "Mail_v2.md", False), ("Mail.md", "Mail_2026.md", False),
+                                  ("Mail_01.03.2026.md", "Mail_15.02.2026.md", True), ("Mail_15.02.2026.md", "Mail_01.03.2026.md", False), ("Mail_12-2025.md", "Mail_01-2026.md", False), ("Mail_01-2026.md", "Mail_12-2025.md", True), ("Mail_v1.md", "Mail_v2.md", False), ("Mail.md", "Mail_2026.md", False),
                                   ("Mail_v2.md", "Mail_v2.md", False)):
             with self.subTest(name, live=live):
                 fresh_db([(live, "§1 Zugang", "L1", "Der Zugang ist frei.")])
@@ -441,6 +448,66 @@ class NewVersion(unittest.TestCase):
                     with self.assertRaises(rag.ApiError) as ctx:
                         rag.approve_diff(token("L3"), diff["id"])
                     self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
+
+    def test_only_version_year_and_status_make_the_same_document(self) -> None:
+        old = "Kennwörter haben 12 Zeichen."
+        for live, name, replaced in (("Passwort-Richtlinie.md", "Passwort-Handbuch.md", None), ("Policy_v1.md", "Policy_v2.md", "Policy_v1.md"), ("Handbuch.md", "Handbuch_2026_final.md", "Handbuch.md"),
+                                     ("2024.md", "2025.md", None), ("Policy_v1.md", "Handbuch_v2.md", None)):
+            with self.subTest(name, live=live):
+                fresh_db([(live, "§1 Zugang", "L1", old)])
+                diff = rag.stage_document(token("L3"), doc_name=name, text="## §4 Lager\nPakete stehen im Keller neben der Heizung.\n")["diff"]
+                self.assertEqual((diff["replacesDoc"], len(diff["removedChunkIds"])), (replaced, int(bool(replaced))))
+
+    def test_the_inbox_proposes_the_reading_role_of_the_replaced_version(self) -> None:
+        fresh_db([("Policy_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
+        self.inbox_file("Policy_v2.md", "## §1 Boni\nBoni sind sehr geheim.\n")()
+        diff = rag.read_db()["staged_diffs"][0]
+        self.assertEqual((diff["replacesDoc"], diff["hunks"][0]["minRole"]), ("Policy_v1.md", "L3"))
+
+    def test_two_first_versions_are_not_both_released_after_the_clock_ran_ahead(self) -> None:
+        fresh_db([("Lager.md", "§1 Ort", "L1", "Pakete liegen im Lager.")])
+        with staging.locked_db() as db:
+            db["live_chunks"][0]["updatedAt"] = "2099-06-01T00:00:00.000Z"
+        first, second = (rag.stage_document(token("L3"), doc_name=n, text=f"## §1 Zugang\nDer Zugang ist {t}.\n")["diff"]["id"] for n, t in (("Mail_v1.md", "frei"), ("Mail_v2.md", "offen")))
+        rag.approve_diff(token("L3"), first)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), second)
+        self.assertEqual(ctx.exception.code, "STALE_DIFF")
+
+    def test_a_hidden_version_that_stays_valid_is_named_at_approval(self) -> None:
+        fresh_db([("Bonus_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
+        diff = rag.stage_document(token("L2"), doc_name="Bonus_v2.md", text="## §1 Ort\nPakete liegen im Lager.\n")["diff"]
+        self.assertEqual((diff["replacesDoc"], diff["conflicts"]), (None, []))
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        self.assertIn("Bonus_v1.md", rag.read_db()["staged_diffs"][0]["conflicts"][0]["message"])
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
+
+    def test_a_conflict_does_not_hide_the_notice_about_unseen_sections(self) -> None:
+        fresh_db([("Mail.md", "§1 Geltung", "L1", "Die Regel gilt für alle."), ("Mail.md", "§2 Archiv", "L3", "Postfächer werden 10 Jahre archiviert."), ("Mail.md", "§4 Revision", "L3", "Die Revision liest mit.")])
+        diff = rag.stage_document(token("L2"), doc_name="Mail_Anhang.md", text="## §1 Geltung\nDie Regel gilt für alle.\n## §2 Archiv\nPostfächer werden 5 Jahre archiviert.\n")["diff"]
+        with self.assertRaises(rag.ApiError):
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(sorted("nicht sichtbar" in c["message"] for c in rag.read_db()["staged_diffs"][0]["conflicts"]), [False, True])
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
+
+    def test_a_file_is_read_again_once_its_name_is_free(self) -> None:
+        fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
+        sync = self.inbox_file("Mail.md", "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist gesperrt.\n")
+        self.assertEqual(len(sync()["failed"]), 1)
+        self.assertNotIn("Dokument", next(e["detail"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"))  # L2 reads the audit
+        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail_v2.md", text="## §1 Zugang\nDer Zugang ist offen.\n")["diff"]["id"])
+        self.assertEqual([s["file"] for s in sync()["staged"]], ["Mail.md"])
+
+    def test_a_failed_file_does_not_take_the_draft_of_another_with_it(self) -> None:
+        fresh_db([])
+        sync = self.inbox_file("Mail+x.md", "## §1 Zugang\nDer Zugang ist gesperrt.\n")
+        sync()
+        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail_x.md", text="## §1 Zugang\nDer Zugang ist frei.\n")["diff"]["id"], override=True, override_reason="geprüft und gewollt")
+        self.inbox_file("Mail!x.md", "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist zu.\n")()
+        sync()
+        self.assertEqual(len([d for d in rag.read_db()["staged_diffs"] if d["replacesDoc"] == "Mail_x.md"]), 1)
 
     def test_a_stale_draft_never_comes_back_as_the_duplicate(self) -> None:
         fresh_db([])

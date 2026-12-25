@@ -257,7 +257,7 @@ class FirstImport(unittest.TestCase):
     def test_inbox_keeps_the_role_of_a_document_with_a_general_name(self) -> None:
         old = "## §1 Besuch\nBesucher tragen einen Ausweis.\n"
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
-        for live, name, replaces in (("Handbuch.md", "Handbuch.md", "Handbuch.md"), ("Handbuch.md", "handbuch.md", "Handbuch.md"), ("Policy_v1.md", "Policy_v2.md", None)):
+        for live, name, replaces in (("Handbuch.md", "Handbuch.md", "Handbuch.md"), ("Handbuch.md", "handbuch.md", "Handbuch.md"), ("Policy_v1.md", "Policy_v2.md", "Policy_v1.md")):
             with self.subTest(name):
                 fresh_db([])
                 rag.approve_diff(token("L3"), self.stage(live, old + "## §2 Tresor\nDer Tresor wird täglich geprüft.\n", "L3"))

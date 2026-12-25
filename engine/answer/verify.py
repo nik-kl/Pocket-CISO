@@ -102,7 +102,7 @@ def _in_words(answer: str, src: str) -> list[str]:
     often = {NUMBER_WORDS[w] for w in re.findall(rf"\b({_WORD})mal", src)} | {NUMBER_WORDS.get(n) or int(n) for n in re.findall(rf"\b(\d+|{_WORD})\s+(?:mal|times)\b", src)}
     often |= {n for w, n in (("twice", 2), ("halbjahrlich", 2), ("semiannual", 2), ("vierteljahrlich", 4), ("quarterly", 4), ("quartalsweise", 4), ("monatlich", 12), ("monthly", 12)) if w in words}
     if re.search(r"\b(?:(?:im|pro|je|a|per) (?:jahr|year)|jahrlich|yearly|annually)\b", answer):  # "alle sechs Monate" is twice a year
-        often |= {round(DURATION_MIN["y"] / v) for d, v in _times(src) if d == "time" and v and abs(DURATION_MIN["y"] / v - round(DURATION_MIN["y"] / v)) < 0.02}
+        often |= {round(DURATION_MIN["y"] / v) for part in re.findall(r"\b(?:alle|jede[nrs]?|every)\s+(?:[\w-]+\s+)?[\w-]+", src) for d, v in _times(part) if d == "time" and v and abs(DURATION_MIN["y"] / v - round(DURATION_MIN["y"] / v)) < 0.02}
     tens = rf"\b({_WORD})und({'|'.join(w for w, n in NUMBER_WORDS.items() if n >= 20)})\b"
     compound = lambda text: {NUMBER_WORDS[a] + NUMBER_WORDS[b]: f"{a}und{b}" for a, b in re.findall(tens, text)}  # noqa: E731 "funfunddreissig"
     known |= set(compound(src))
@@ -126,7 +126,7 @@ def _named(entity: str, quotes: str) -> bool:
     if not rest:
         return bool(re.search(word, quotes))
     stem = re.escape(re.sub(r"(?:en|es|er|[ens])$", "", rest) if len(rest) > 5 else rest)
-    return bool(re.search(rf"{word}[-\s_]+(?i:{stem})|\b(?i:{stem})\w*\s+(?:(?:der|des|die|das|den|dem|fur|für|von|vom|of|the)\s+){{0,2}}(?:(?<=\s)[a-zäöüß]+en\s+)?{word}(?!-)", quotes))
+    return bool(re.search(rf"{word}[-\s_]+(?i:{stem})|\b(?i:{stem})\w*\s+(?:(?:der|des|die|das|den|dem|fur|für|von|vom|of|the)\s+){{0,2}}{word}(?!-)", quotes))
 
 
 def modal_classes(text: str) -> frozenset[str]:
