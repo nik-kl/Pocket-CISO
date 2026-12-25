@@ -514,6 +514,12 @@ class ProtectedText(unittest.TestCase):
                           ("Tabelle [§3 Codes]: Raum: Keller | Etage: 2 | Code: 1411.", "Tabelle [§2 Codes]: Raum: Keller | Code: 1411.")):
             with self.subTest(old, text=text[-40:]):
                 self.assertEqual(role(text, ("L1", long), ("L3", f"Der Tresor ist zu. {old}")), "L3")
+        for text, old in (("Vorstand 40 Prozent.", "Es gilt: Vorstand 40 Prozent. Leitung 20 Prozent."), ("Der Bonus beträgt 1.200 Euro.", "Der Bonus beträgt 900 Euro."), ("Es sind 40,5 Prozent.", "Es sind 40 Prozent."),
+                          ("Passwort: Sommerregen.", "Passwort: Sommerregen."), ("Boni entfallen.", "Boni entfallen."), ("40 Prozent vom Gewinn.", "Tabelle [§1 Geheim [intern]]: 40 Prozent vom Gewinn | Rest.")):
+            with self.subTest(old):
+                self.assertEqual(role(f"{long} {text}", ("L1", long), ("L3", old)), "L3")
+        rules = [("L1", "A gilt.", "§1 Regeln für Reisen im Ausland"), ("L3", "B gilt.", "§2 Regeln für Reisen")]
+        self.assertEqual(role("A gilt.", *rules, section="§3 Regeln für Reisen im Ausland", match=0), "L1")  # nothing changed but the number
         self.assertEqual(role("Der Code hat 16 Zeichen. Neu ist B.", ("L1", "Der Code hat 12 Zeichen."), ("L3", "Der Code hat 16 Zeichen.")), "L3")  # the number is the secret
         self.assertEqual(role(long, ("L3", "X gilt.", "§1 Vorstandsboni 40 Prozent"), ("L1", long), section="§2 Vorstandsboni 40 Prozent", match=1), "L3")  # a heading counts
 
@@ -550,6 +556,21 @@ class ProtectedText(unittest.TestCase):
         for c in old:
             staging.source_role(c["section"], c["content"] + " Neu.", c, [], old, known, 0.9)
         self.assertLess(time.perf_counter() - t, 5)  # was over a minute
+        same = [{"docName": "a", "section": "§1 T", "minRole": "L1", "content": " ".join(f"Es gilt {word(i, k)} {word(k, i)} {word(i // 7, k)}." for k in range(20))} for i in range(600)]
+        t = time.perf_counter()
+        known = staging.protected_text(same, {"a"})
+        for c in same:
+            staging.taken_roles(c["content"], known)
+        self.assertLess(time.perf_counter() - t, 5)  # every sentence begins alike
+
+    def test_a_lower_role_chosen_at_the_release_is_checked(self) -> None:
+        fresh_db([("Technik.md", "§1 Netz", "L2", "Der Wartungszugang läuft über Port neun.")])
+        diff = rag.stage_document(token("L2"), doc_name="Kantine.md", text="## §1 Essen\nDie Küche öffnet mittags für alle.\n## §2 Technik\nDer Wartungszugang läuft über Port neun.\n", min_role="L2")["diff"]
+        decide(diff["id"])
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), diff["id"], min_role="L1", override=True, override_reason="geprüft und gewollt")
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        rag.approve_diff(token("L3"), diff["id"], min_role="L1", override=True, override_reason="geprüft und gewollt")
 
 
 class Replacement(unittest.TestCase):

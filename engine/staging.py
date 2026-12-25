@@ -311,41 +311,45 @@ def stage_author_label(actor: dict[str, str], claimed: str | None, trusted: bool
 
 def _tokens(text: str) -> tuple[str, ...]:
     """The words alone: a full stop that became a semicolon does not hide a sentence. Without the label of a table row and the number of a section."""
-    return tuple(re.findall(r"\w+", re.sub(r"Tabelle \[[^\]]*\]: |^§\S+ | \(Teil \d+\)$", " ", text).lower()))
+    return tuple(re.findall(r"\d+(?:[.,]\d+)*|\w+", re.sub(r"Tabelle \[.*?\]: |^§\S+ | \(Teil \d+\)$", " ", text).lower()))
 
 
 def _any_number(words: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(re.sub(r"\d+", "#", w) for w in words)
+    return tuple(re.sub(r"\d+(?:[.,]\d+)*", "#", w) for w in words)
 
 
 def protected_text(live: list[dict[str, Any]], near: set[str | None]) -> tuple[dict[Any, Any], dict[Any, Any]]:
-    """Word sequences of the live sections → the lowest role that reads them today: whole sentences, and of the documents `near` also
-    headings, table cells and the same words with another number. By their first two words, so that a long document stays fast."""
-    exact: dict[Any, Any] = {}
-    loose: dict[Any, Any] = {}
+    """Word sequences of the live sections → the lowest role that reads them today: whole sentences and items of a list, and of the
+    documents `near` also headings, table cells and the same words with another number. The first two words → the lengths that follow."""
+    known: dict[Any, Any] = {}
+    starts: dict[Any, Any] = {}
     for c in live:
-        units = {_tokens(x) for s in split_sentences(c["content"]) for x in (s, *re.split(r"[;\n•]", s))}  # items of a list wander alone
-        if c["docName"] in near:
-            units |= {_tokens(c["section"]), *(_tokens(x) for s in split_sentences(c["content"]) if s.startswith("Tabelle [") for x in s.split(" | "))}
-        for u in units:
-            if len(u) < 2 or len(u) == 2 and not any(re.search(r"\d", w) for w in u):  # no sentence: "Allgemeine Hinweise"
-                continue
-            for table, words in ((exact, u), *([(loose, _any_number(u))] if c["docName"] in near else [])):
-                there = table.setdefault(words[:2], {})
-                there[words] = min(there.get(words, "L3"), c["minRole"])
-    return exact, loose
+        near_by = c["docName"] in near
+        whole, parts = set(), {_tokens(c["section"])} if near_by else set()
+        for s in split_sentences(c["content"]):
+            whole.add(_tokens(s))
+            if near_by and s.startswith("Tabelle ["):
+                whole |= {_tokens(x) for x in s.split(" | ")}
+            parts |= {_tokens(x) for x in re.split(r"[;\n•]|: ", s)}
+        # two words are a sentence ("Boni entfallen."), but as a part only with a number ("Es gilt: …", "Allgemeine Hinweise")
+        for u in {u for u in whole if len(u) > 1} | {u for u in parts if len(u) > 2 or len(u) == 2 and any(w[0].isdigit() for w in u)}:
+            for words in {u, _any_number(u)} if near_by else {u}:
+                known[words] = min(known.get(words, "L3"), c["minRole"])
+                starts.setdefault(words[:2], set()).add(len(words))
+    return known, starts
 
 
-def taken_roles(text: str, known: tuple[dict[Any, Any], dict[Any, Any]]) -> list[str]:
-    """The roles of the live word sequences that stand in this text."""
-    exact, loose = known
+def taken_roles(text: str, found: tuple[dict[Any, Any], dict[Any, Any]]) -> list[str]:
+    """The roles of the live word sequences that stand in this text; with another number only where the text itself is not live."""
+    known, starts = found
     words = _tokens(text)
     blurred = _any_number(words)
     out = []
     for i in range(len(words) - 1):
-        out += [role for u, role in exact.get(words[i : i + 2], {}).items() if words[i : i + len(u)] == u]
-        out += [role for u, role in loose.get(blurred[i : i + 2], {}).items()
-                if blurred[i : i + len(u)] == u and words[i : i + len(u)] not in exact.get(words[i : i + 2], {})]
+        for n in starts.get(words[i : i + 2], set()) | starts.get(blurred[i : i + 2], set()):
+            role = known.get(words[i : i + n]) or known.get(blurred[i : i + n])
+            if role:
+                out.append(role)
     return out
 
 
@@ -353,8 +357,12 @@ def source_role(section: str, text: str, match: dict[str, Any] | None, sims: Any
     """The role that protects a text in the document it comes from, wherever it stands there now. The same text: that of its section. A
     changed one: the highest of the section it replaces, the most similar one and everything it takes over word for word."""
     same = [c["minRole"] for c in series if c["content"].strip() == text.strip()]
-    if same:
-        roles = [match["minRole"] if match and match["content"].strip() == text.strip() else min(same)]
+    if match and match["content"].strip() == text.strip():
+        roles = [match["minRole"]]
+        if _tokens(match["section"]) == _tokens(section):
+            return match["minRole"]
+    elif same:
+        roles = [min(same)]
     else:
         best = int(np.argmax(sims)) if len(sims) else -1
         roles = [*([match["minRole"]] if match else []), *([series[best]["minRole"]] if best >= 0 and sims[best] >= align else []), *taken_roles(text, known)]
@@ -699,7 +707,7 @@ def decide_replacement(token: str | None, diff_id: str, replaces: str | None = N
     return {"ok": True, "diff": shown_diff(diff, "L3")}
 
 
-def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]], min_role: str = "") -> list[dict[str, Any]]:
     """Rule conflicts with chunks that went live after staging: documents imported together saw no live text to compare with.
     No LLM (the DB lock is held). Compared with every role: staging by L2 saw no L3 text, only L3 approves, and the snapshot hides
     conflicts with clauses above the reader's role."""
@@ -732,10 +740,10 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
     known_text = protected_text(live, own | set(diff["similarDocs"]))
     sims = _similarities([vecs.get(f"stg:{h['id']}") for h in diff["hunks"]], [vecs.get(c["id"]) for c in mine])
     align = params_for(VECTORS.engine or "")["align"]
-    rose = [(h, r) for h, s in zip(diff["hunks"], sims) if (r := source_role(h["section"], h["newContent"], ours.get(h.get("oldChunkId")), s, mine, known_text, align)) and r > h["minRole"]]
+    rose = [(h, r) for h, s in zip(diff["hunks"], sims) if (r := source_role(h["section"], h["newContent"], ours.get(h.get("oldChunkId")), s, mine, known_text, align)) and r > (min_role or h["minRole"])]
     was = max((r for _, r in rose), default="L1")
     if was > max((c.get("minRole", "L1") for c in diff["conflicts"] if c.get("kind") == "downgrade"), default="L1"):
-        out["role"] = _downgrade(diff["docName"], len(rose), was, min(h["minRole"] for h, _ in rose))
+        out["role"] = _downgrade(diff["docName"], len(rose), was, min_role or min(h["minRole"] for h, _ in rose))
     replaced = diff.get("replacesDoc")
     said = any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")])
     if unseen and not said and not same_name(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
@@ -767,7 +775,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         if undecided(diff, diff["similarDocs"]):  # stops even an override
             blocked("Vor der Freigabe fehlt eine Entscheidung")
             raise ApiError(409, "REPLACEMENT_UNDECIDED", "Es gibt ähnliche gültige Dokumente. Bitte zuerst entscheiden, ob dieser Entwurf eines davon ersetzt.")
-        found = approval_conflicts(diff, db["live_chunks"])
+        found = approval_conflicts(diff, db["live_chunks"], min_role)
         if found:  # stops even an override: nobody has seen these yet; the next attempt knows them
             diff["conflicts"] += found
             append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", f"{len(found)} neue(r) Konflikt(e) seit dem Staging: {', '.join(c['id'] for c in found)}")
