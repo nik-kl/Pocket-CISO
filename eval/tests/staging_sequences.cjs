@@ -1,4 +1,4 @@
-// Random sequences of submit, change, drop, rename, withdraw and approve against the real Node staging code (src/lib/db/staging.ts).
+// Random sequences of submit (also by the inbox folder), change, drop, rename, withdraw, decide and approve against the real Node staging code (src/lib/db/staging.ts).
 // After every approval the live text must be exactly the submitted version, and no other document may have changed.
 // With a Python interpreter, each step runs in one of the two engines at random, all on one database.
 // Usage: node staging_sequences.cjs [sequences] [seed] [python]   (called by test_production_start.py)
@@ -19,13 +19,14 @@ store.transact = async (fn) => fn(db);
 auth.authorize = auth.actorFor = (_db, role) => ({ email: `${role}@test`, role });
 lib("credentials").authSecret = () => "pocket-ciso-eval-secret-0123456789abcdef"; // as in helpers.py
 const { stageDocument, stagePolicy, approveDiff, decideReplacement, rejectDiff, baseHash } = lib("staging");
+const { syncWatchedInbox } = lib("inbox");
 const { withdrawDocument } = lib("history");
 const { getSnapshot, exportReport } = lib("report");
 const { chunkDocument } = lib("chunk");
 
 let python = null; // the Python engine, same calls and results as the three functions of Node
 if (process.argv[4]) {
-  const child = require("child_process").spawn(process.argv[4], [path.join(__dirname, "staging_worker.py")], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = require("child_process").spawn(process.argv[4], [path.join(__dirname, "staging_worker.py"), process.env.WATCHED_INBOX_DIR], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = require("readline").createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   python = async (op, role, args) => {
     child.stdin.write(`${JSON.stringify({ db, op, role, args })}\n`);
@@ -42,18 +43,21 @@ const node = {
   paste: (role, a) => stagePolicy(role, { title: a.title, targetDoc: a.target_doc, newText: a.new_text, minRole: a.min_role }),
   approve: (role, a) => approveDiff(role, a.diff_id, a.override, a.override_reason),
   decide: (role, a) => decideReplacement(role, a.diff_id, a.replaces, a.beside),
+  sync: (role) => syncWatchedInbox(role),
 };
 
 const SEQUENCES = Number(process.argv[2] ?? 300), SEED = Number(process.argv[3] ?? 1);
-const NAMES = ["Hausordnung.md", "Hausordnung_v2.md", "Hausordnung_v3.md", "Hausordnung_Lager.md", "Lager.md", "Zutritt_2025.md", "Zutritt_2026.md", "Policy_v1.md", "Policy_v2.md", "Passwort-Richtlinie.md", "Passwort-Handbuch.md", "ZUTRITT_2026.md"];
+const NAMES = ["Hausordnung.md", "Hausordnung_v2.md", "Hausordnung_v3.md", "Hausordnung_Lager.md", "Lager.md", "Zutritt_2025.md", "Zutritt_2026.md", "Policy_v1.md", "Policy_v2.md", "Passwort-Richtlinie.md", "Passwort-Handbuch.md", "ZUTRITT_2026.md", "Richtlinie_01.md", "Richtlinie_02.md", "Richtlinie_03.md", "ISO_27001.md", "ISO_27002.md"];
+const INBOX = process.env.WATCHED_INBOX_DIR;
 const TOPICS = [
   ["Tresor", "Der Tresor wird nach # Minuten automatisch verschlossen."], ["Besuch", "Besucher warten höchstens # Minuten am Empfang."],
   ["Drohnen", "Drohnenflüge über dem Gelände sind verboten."], ["Schlüssel", "Verlorene Schlüssel werden binnen # Stunden gemeldet."],
   ["Lager", "Gabelstapler fahren in der Halle im Schritttempo."], ["Parken", "Fahrräder stehen ausschließlich im überdachten Hof."],
   ["Kantine", "Speisen werden nur in der Kantine verzehrt."], ["Protokoll", "Protokolle der Schleuse bleiben # Tage im Archiv."],
 ];
-const key = (section, content) => `${section.replace(/^§\S+\s*/, "")}|${content}`; // the number alone is no change
+const key = (section, content) => `${content.startsWith("Status:") ? "" : section.replace(/^§\S+\s*/, "")}|${content}`; // the number alone is no change; a cover page has no heading
 const keys = (chunks) => chunks.map((c) => key(c.section, c.content)).sort();
+const version = (n) => n.toLowerCase().replace(/_v?\d+(?=\.)/, ""); // Richtlinie_01 and _02, ISO_27001 and _27002: nobody can tell, so L3 is asked
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const liveDocs = () => {
   const docs = {};
@@ -72,16 +76,23 @@ async function sequence(seed, stats) {
   const seen = {}; // what each diff was made from
   const log = [];
   db = emptyDb();
+  fs.rmSync(INBOX, { recursive: true, force: true });
+  fs.mkdirSync(INBOX);
   let last = [part(), part(), part()];
   for (let step = 0; step < 14; step++) {
     const docs = liveDocs();
-    const op = rnd(12);
-    if (op < 6) {
+    const op = rnd(14);
+    if (op < 6 || op > 11) {
       const from = Object.keys(docs).length && rnd(4) ? pick(Object.keys(docs)) : null; // mostly a version of something in force
       let parts = from ? docs[from].map((c) => [c.section.replace(/^§\S+\s*/, ""), c.content]) : rnd(2) ? last : Array.from({ length: 1 + rnd(4) }, part);
       for (let n = rnd(3); n >= 0; n--) {
-        const how = rnd(4);
-        if (how === 0 && parts.length > 1) parts = parts.filter((_, i) => i !== n % parts.length);
+        const how = rnd(9), at = rnd(parts.length), other = rnd(parts.length), split = parts[at][1].split(/(?<=\.) /);
+        if (how === 4) parts = [part(), ...parts]; // all numbers move
+        else if (how === 5) parts = [...parts.slice(at), ...parts.slice(0, at)];
+        else if (how === 6 && split.length > 1) parts = parts.flatMap((x, i) => (i === at ? [[x[0], split[0]], [`${x[0]} Teil`, split.slice(1).join(" ")]] : [x]));
+        else if (how === 7 && at !== other && !parts[at][1].includes(parts[other][1])) parts = parts.map((x, i) => (i === at ? [x[0], `${x[1]} ${parts[other][1]}`] : x)).filter((_, i) => i !== other);
+        else if (how === 8 && split.length > 1) parts = parts.map((x, i) => (i === at ? [x[0], [...split.slice(1), part()[1]].join(" ")] : x)); // one sentence changed
+        else if (how === 0 && parts.length > 1) parts = parts.filter((_, i) => i !== n % parts.length);
         else if (how === 1) parts = [...parts, part()];
         else if (how === 2) parts = parts.map((x, i) => (i === n % parts.length ? part() : x));
       }
@@ -89,15 +100,36 @@ async function sequence(seed, stats) {
       const name = from && rnd(3) ? from : pick(NAMES);
       const replaces = from && !rnd(5) ? from : null;
       const role = pick(["L2", "L3", "L3"]);
-      const minRole = role === "L3" ? pick(["L1", "L1", "L3"]) : pick(["L1", "L2"]);
-      const partial = from && !rnd(5);
+      const minRole = role === "L3" ? pick(["L1", "L3"]) : pick(["L1", "L2"]);
+      const mark = !rnd(8); // "Entwurf" on the first page: never replaces by itself
+      const body = `${mark ? "Status: Entwurf\n\n" : ""}${text(parts)}`;
+      if (op > 11) { // a file in the folder; the other engine finds nothing left to do
+        fs.writeFileSync(path.join(INBOX, name), body);
+        const before = new Set(db.staged_diffs.map((d) => d.id));
+        const { report } = await run("sync", role, {});
+        const by = engine, all = JSON.stringify(db);
+        const again = (await node.sync(role)).report;
+        if (again.staged.length || JSON.stringify(db) !== all) return { why: "a second look at the folder changed something", log };
+        if (python && ((await python("sync", role, {})).report.staged.length || JSON.stringify(db) !== all)) return { why: "a second look at the folder changed something (Python)", log };
+        for (const f of report.failed) stats[`inbox: ${f.error}`] = (stats[`inbox: ${f.error}`] ?? 0) + 1;
+        for (const d of db.staged_diffs.filter((x) => !before.has(x.id))) {
+          const content = fs.readFileSync(path.join(INBOX, d.docName), "utf8");
+          stats.inbox = (stats.inbox ?? 0) + 1;
+          // nobody named a role: that of the replaced sections, or the highest one of the documents like it
+          const like = Object.keys(docs).filter((n) => version(n) === version(d.docName)).flatMap((n) => docs[n].map((c) => c.minRole));
+          seen[d.id] = { chunks: keys(chunkDocument(content).chunks), docs, role: d.submitterRole, draft: content.startsWith("Status"), inbox: like.includes("L3") ? "L3" : "L2" };
+          log.push(`${by}: the folder submits ${d.docName} ${JSON.stringify(content)} → ${d.id}, replaces ${d.replacesDoc}`);
+        }
+        continue;
+      }
+      const partial = from && !rnd(4);
       const out = partial
         ? await run("paste", role, { title: "Test", target_doc: from, new_text: text([part()]), min_role: minRole })
-        : await run("stage", role, { doc_name: name, text: text(parts), min_role: minRole, replaces });
+        : await run("stage", role, { doc_name: name, text: body, min_role: minRole, replaces });
       stats[out.ok ? "staged" : out.code] = (stats[out.ok ? "staged" : out.code] ?? 0) + 1;
       if (out.ok) {
-        seen[out.diff.id] ??= { minRole, chunks: partial ? null : keys(chunkDocument(text(parts)).chunks), docs, role, replaces: partial ? from : replaces };
-        log.push(`${engine}: ${role} submits ${out.diff.docName} ${partial ? "(clause)" : JSON.stringify(parts.map((p) => p.join(": ")))}${replaces ? ` for ${replaces}` : ""} as ${minRole} → ${out.diff.id}, replaces ${out.diff.replacesDoc}`);
+        seen[out.diff.id] ??= { minRole, chunks: partial ? null : keys(chunkDocument(body).chunks), draft: mark && !partial, docs, role, replaces: partial ? from : replaces };
+        log.push(`${engine}: ${role} submits ${out.diff.docName} ${partial ? "(clause)" : (mark ? "Entwurf " : "") + JSON.stringify(parts.map((p) => p.join(": ")))}${replaces ? ` for ${replaces}` : ""} as ${minRole} → ${out.diff.id}, replaces ${out.diff.replacesDoc}`);
       }
     } else if (op < 7 && Object.keys(docs).length) {
       const name = pick(Object.keys(docs));
@@ -106,16 +138,18 @@ async function sequence(seed, stats) {
     } else if (db.staged_diffs.some((d) => d.status === "pending")) {
       const { id } = pick(db.staged_diffs.filter((d) => d.status === "pending"));
       const get = () => db.staged_diffs.find((d) => d.id === id);
-      const decide = async (names) => {
-        const replaces = rnd(3) ? null : pick(names), ok = (await run("decide", "L3", { diff_id: id, replaces, beside: names })).ok;
+      const decide = async (names, must) => {
+        const replaces = rnd(3) && !must ? null : pick(names), ok = (await run("decide", "L3", { diff_id: id, replaces, beside: names })).ok;
         if (ok) Object.assign(seen[id], { decided: true, shown: names });
         log.push(`${engine}: L3 decides ${id} ${replaces ? `replaces ${replaces}` : "stands beside"} ${names} → ${ok}`);
       };
       if (!rnd(8) && Object.keys(docs).length) await decide(Object.keys(docs)); // unasked, any document
       const diff = structuredClone(get());
       let out;
-      for (let i = 0; i < 4 && get(); i++) {
-        if (out?.code === "REPLACEMENT_UNDECIDED") await decide(get().similarDocs), Object.assign(diff, structuredClone(get()));
+      for (let i = 0; i < 5 && get(); i++) {
+        if (out?.code === "NAME_TAKEN") await decide(Object.keys(docs).filter((n) => n.toLowerCase() === diff.docName.toLowerCase()), true);
+        if (out?.code === "REPLACEMENT_UNDECIDED") await decide(get().similarDocs);
+        if (out) Object.assign(diff, structuredClone(get()));
         out = await run("approve", "L3", { diff_id: diff.id, override: true, override_reason: "für den Test freigegeben" });
       }
       // each engine may add conflicts once; similar documents need a decision
@@ -128,13 +162,22 @@ async function sequence(seed, stats) {
       }
       log.push(`${engine}: approve ${diff.id}`);
       const now = liveDocs(), was = seen[diff.id], old = diff.replacesDoc;
+      const update = old?.toLowerCase() === diff.docName.toLowerCase();
       const base = old ? docs[old] ?? [] : [];
       const hidden = was.role === "L2" && !was.decided ? base.filter((c) => c.minRole === "L3") : []; // the author did not see them: they stay
       const got = keys(now[diff.docName] ?? []);
       if (was.chunks && !same(got, [...was.chunks, ...keys(hidden)].sort())) return { why: `${diff.docName} is not the submitted version: ${JSON.stringify(got)}`, log };
       const kept = new Set([...hidden, ...(was.chunks ? [] : base)].map((c) => c.id));
-      const roles = now[diff.docName].filter((c) => !kept.has(c.id) && c.minRole !== was.minRole);
-      if (roles.length) return { why: `${diff.docName} has a reading role nobody chose: ${roles[0].section} ${roles[0].minRole} instead of ${was.minRole}`, log };
+      const roles = now[diff.docName].filter((c) => !kept.has(c.id) && (was.inbox ? !old && c.minRole < was.inbox : c.minRole !== was.minRole));
+      if (was.inbox && old) { // the inbox keeps the role of the text
+        roles.push(...now[diff.docName].filter((c) => { const had = base.filter((x) => x.content === c.content).map((x) => x.minRole).sort(); return had.length && had[0] > c.minRole; }));
+      }
+      if (roles.length) return { why: `${diff.docName} has a reading role nobody chose: ${roles[0].section} ${roles[0].minRole} instead of ${was.minRole ?? was.inbox}`, log };
+      // no sentence of the replaced document ends up on a lower role unless the CISO was told
+      const lowest = {};
+      for (const c of base) if (!hidden.includes(c)) for (const x of c.content.split(/(?<=\.) /)) lowest[x] = [lowest[x] ?? "L3", c.minRole].sort()[0];
+      const open = now[diff.docName].find((c) => c.content.split(/(?<=\.) /).some((x) => lowest[x] > c.minRole));
+      if (open && !(diff.conflicts.some((c) => c.kind === "downgrade") && diff.hunks.some((h) => h.newContent === open.content && h.oldMinRole > h.minRole))) return { why: `${diff.docName} opens a sentence to a lower role, nobody was told: ${open.section} ${open.minRole}`, log };
       if (!was.chunks) { // a clause: the rest of the document as its author saw it
         const gone = new Set(diff.hunks.map((h) => h.oldChunkId));
         const want = [...base.filter((c) => !gone.has(c.id)).map((c) => key(c.section, c.content)), ...diff.hunks.map((h) => key(h.section, h.newContent))].sort();
@@ -145,8 +188,8 @@ async function sequence(seed, stats) {
         if (name === old ? now[name] : !same(docs[name], now[name])) return { why: `${name} changed with the approval of ${diff.docName}`, log };
       }
       if (docs[diff.docName] && old !== diff.docName) return { why: `${diff.docName} was overwritten, nobody was told`, log };
-      const version = (n) => n.toLowerCase().replace(/_v\d+(?=\.)/, "").replace(/_\d{4}(?=\.)/, "");
-      const update = old?.toLowerCase() === diff.docName.toLowerCase();
+      if (base.some((c) => !now[diff.docName].some((x) => x.id === c.id)) && !/; alte Fassung [0-9a-f]{64}(, [0-9a-f]{64})*(; Bestand [0-9a-f]{64})?$/.test(db.audit_logs.findLast((x) => x.action === "APPROVED_AND_MERGED").detail)) return { why: `the old version of ${old} is not on record`, log };
+      if (update && was.draft && !was.decided && !was.replaces) return { why: `a draft replaced ${old}, nobody decided that`, log };
       if (old && !update && !was.replaces && !was.decided) return { why: `${diff.docName} replaced ${old}, nobody decided that`, log };
       const unasked = update ? null : Object.keys(docs).find((n) => n !== old && !was.shown?.includes(n) && version(n) === version(diff.docName));
       if (unasked) return { why: `${diff.docName} stands beside ${unasked}, nobody was asked`, log };
@@ -226,6 +269,39 @@ async function hiddenFromL2() {
   }
 }
 
+// The role belongs to the text, not to the section number: inserted, moved, changed, split and merged sections keep it.
+async function rolesMoveWithTheText() {
+  const [yard, safe, hall] = ["Fahrräder stehen im überdachten Hof.", "Der Tresorcode gilt für die Geschäftsführung. Er wird monatlich geändert.", "Gabelstapler fahren im Schritttempo."];
+  const [a, b] = safe.split(/(?<=\.) /), added = "Besucher warten am Empfang.";
+  const cases = {
+    inserted: [[added, "L1"], [yard, "L1"], [safe, "L3"], [hall, "L1"]],
+    changed: [[added, "L1"], [yard, "L1"], [safe.replace("monatlich", "täglich"), "L3"], [hall, "L1"]],
+    moved: [[hall, "L1"], [yard, "L1"], [safe, "L3"]],
+    split: [[a, "L3"], [yard, "L1"], [b, "L3"], [hall, "L1"]],
+    merged: [[`${yard} ${b}`, "L3"], [hall, "L1"]],
+    "one sentence in a long section": [[yard, "L1"], [hall, "L1"], [`${added} ${TOPICS.slice(2, 6).map((t) => t[1]).join(" ")} ${b}`, "L3"]],
+  };
+  for (const [name, parts] of Object.entries(cases)) for (const by of ["inbox", "L3"]) {
+    db = emptyDb();
+    await live("Haus.md", "L1", text([["Parken", yard], ["Tresor", safe], ["Lager", hall]]));
+    db.live_chunks.find((c) => c.content === safe).minRole = "L3";
+    const body = text(parts.map(([t], i) => [`Punkt ${i}`, t]));
+    if (by === "inbox") {
+      fs.rmSync(INBOX, { recursive: true, force: true });
+      fs.mkdirSync(INBOX);
+      fs.writeFileSync(path.join(INBOX, "Haus.md"), body);
+      await syncWatchedInbox("L3");
+    } else await stageDocument("L3", { docName: "Haus.md", title: "", text: body, minRole: "L1" });
+    const [{ id, hunks, conflicts }] = db.staged_diffs;
+    if (by === "L3") { // a person chose L1: the CISO is told, at the right sections
+      assert.deepEqual([conflicts.filter((c) => c.kind).map((c) => c.quote), hunks.filter((h) => h.oldMinRole === "L3").map((h) => h.newContent)], [["L3 → L1"], parts.filter((p) => p[1] === "L3").map((p) => p[0])], name);
+      continue;
+    }
+    await approveDiff("L3", id, true, "für den Test freigegeben");
+    assert.deepEqual(db.live_chunks.map((c) => [c.content, c.minRole]).sort(), parts.map(([t, r]) => [t, t === added ? "L3" : r]).sort(), name); // a new section: as strict as the document
+  }
+}
+
 // Both engines write and check `base` in the same database: this value is also a test of the Python engine.
 function sharedHash() {
   const n = "Prüf „Ä“.md";
@@ -243,7 +319,11 @@ async function asInPython() {
   await go([["Mail.md", "L1", one + two]]);
   assert.equal((await send("L3", "Mail_Auszug.md", one)).diff.replacesDoc, null); // a similar name alone ends nothing
   assert.equal((await send("L3", "Mail.md", one)).diff.removedChunkIds.length, 1);
-  assert.equal((await send("L3", "Mail.md", `Status: Entwurf\n\n${other}`)).code, "NAME_TAKEN"); // a draft never replaces the released one
+  const { diff: marked } = await send("L3", "Mail.md", `Status: Entwurf\n\n${other}`); // a draft never replaces the released one by itself
+  const go2 = () => approveDiff("L3", marked.id, true, "geprüft und gewollt");
+  assert.deepEqual([marked.replacesDoc, (await go2()).code, (await decideReplacement("L3", marked.id, null, ["Mail.md"])).code], [null, "NAME_TAKEN", "NAME_TAKEN"]);
+  assert.equal((await decideReplacement("L3", marked.id, "mail.MD", [])).diff.removedChunkIds.length, 2); // any spelling
+  assert.equal((await go2()).ok, true);
   const archive = (years) => `## §2 Archiv\nPostfächer werden ${years} Jahre archiviert.\n`; // L3 text the author does not see
   await go([["Mail.md", "L1", one]]);
   db.live_chunks.push({ ...db.live_chunks[0], id: "chk-l3", section: "§2 Archiv", content: "Postfächer werden 10 Jahre archiviert.", minRole: "L3" });
@@ -258,20 +338,15 @@ async function asInPython() {
   await go([["Vorstand_Reisen.md", "L3", one]]);
   assert.equal((await stagePolicy("L2", { title: "Regel", targetDoc: "vorstand_reisen.md", newText: "Anhänge sind verboten.", minRole: "L1" })).diff.replacesDoc, null);
 
-  // a file under the name of another document fails once; its outdated draft goes, drafts of people stay
-  const { syncWatchedInbox } = lib("inbox");
-  fs.mkdirSync(process.env.WATCHED_INBOX_DIR);
+  // a file marked as a draft waits for the decision, also when a document of that name goes live meanwhile
+  fs.mkdirSync(INBOX, { recursive: true });
   await go([]);
-  fs.writeFileSync(path.join(process.env.WATCHED_INBOX_DIR, "Mail.md"), `Status: Entwurf\n\n${other}`);
+  fs.writeFileSync(path.join(INBOX, "Mail.md"), `Status: Entwurf\n\n${other}`);
   assert.equal((await syncWatchedInbox("L3")).report.staged.length, 1);
   const { diff } = await send("L3", "Mail.md", one);
-  const person = (await send("L3", "Mail.md", one + two)).diff.id;
   await approveDiff("L3", diff.id, true, "geprüft und gewollt");
-  assert.equal((await syncWatchedInbox("L3")).report.failed.length, 1);
-  assert.deepEqual(db.staged_diffs.map((d) => d.id), [person]);
-  await rejectDiff("L3", person, "veraltet");
-  for (let i = 0; i < 2; i++) assert.equal((await syncWatchedInbox("L3")).report.failed.length, 1);
-  assert.equal(db.audit_logs.filter((a) => a.action === "INBOX_FAILED").length, 1);
+  assert.equal((await syncWatchedInbox("L3")).report.skipped.length, 1);
+  assert.equal((await approveDiff("L3", db.staged_diffs[0].id, true, "geprüft und gewollt")).code, "NAME_TAKEN");
 }
 
 (async () => {
@@ -279,7 +354,7 @@ async function asInPython() {
   await replacement();
   await hiddenFromL2();
   await asInPython();
-
+  await rolesMoveWithTheText();
 
   const stats = {}, kinds = {};
   let first = null, bad = 0;

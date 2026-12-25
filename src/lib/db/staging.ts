@@ -165,6 +165,7 @@ function authorLabel(a: Actor, p: StageInput): string {
 
 // A heading without its number, part and spelling: "§4 Erlaubt" = "7. ERLAUBT:", but not "§4 Verboten".
 const headingWords = (section: string) => (norm(section.replace(/^§\S+\s*/, "").replace(/\s*\(Teil \d+\)$/, "")).match(/[\p{L}\p{N}\p{S}]+/gu) ?? []).join(" ");
+const sentences = (text: string) => text.split(/(?<=[.!?;])\s+|\n+/).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x));
 const stagedText = (d: StagedDiff) => JSON.stringify(d.submitted ? [d.submitted.minRole, d.submitted.partial, d.submitted.sections.map((x) => [x.section, x.content])]
   : [d.hunks.map((h) => [h.section, h.minRole, h.newContent]), d.removedChunkIds]);
 
@@ -179,14 +180,21 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   const baseDocs = replacesDoc ? [replacesDoc] : [];
   const series = visible.filter((c) => c.docName === replacesDoc);
 
-  // align each new chunk to at most one old chunk (same § number first, then token overlap)
+  // align each new chunk to at most one old chunk (the same text first: a new section moves all numbers; then the § number, then token overlap)
   const pairs: [number, number, number][] = [];
   const tokens = series.map((c) => contentTokens(c.content));
+  const said = series.map((c) => new Set(sentences(c.content)));
+  const like: number[][] = []; // the old sections each new one holds text of, also after a split, a merge or a move
   sections.forEach((ch, i) => {
     const mine = contentTokens(ch.content);
+    const text = ch.content.trim();
+    const equal = series.flatMap((old, j) => (old.content.trim() === text ? [j] : []));
+    like[i] = equal.length ? equal : series.flatMap((_, j) => (overlapOf(mine, tokens[j]) >= 0.5 || sentences(text).some((x) => said[j].has(x)) ? [j] : []));
     series.forEach((old, j) => {
       const num = /^§(\d+(?:\.\d+)*)/.exec(old.section)?.[1];
-      if (num !== undefined && num === /^§(\d+(?:\.\d+)*)/.exec(ch.section)?.[1]) return pairs.push([2, i, j]);
+      const sameNumber = num !== undefined && num === /^§(\d+(?:\.\d+)*)/.exec(ch.section)?.[1];
+      if (equal.includes(j)) return pairs.push([sameNumber ? 4 : 3, i, j]);
+      if (sameNumber) return pairs.push([2, i, j]);
       const ov = overlapOf(mine, tokens[j]);
       if (ov >= 0.5) pairs.push([ov, i, j]);
     });
@@ -202,10 +210,13 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   const seriesRoles = series.map((c) => c.minRole).sort((x, y) => ROLE_RANK[x] - ROLE_RANK[y]);
   sections.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
-    // role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
-    const oldMinRole = old?.minRole ?? seriesRoles[0] ?? null;
+    // role that protects this text today: the highest one of the same text, else of the replaced chunk and those it holds text of; a clause new to an existing document: the document's lowest
+    const sources = like[i].map((j) => series[j]);
+    if (old && !sources.some((c) => c.content.trim() === ch.content.trim())) sources.push(old);
+    const protectedBy = sources.length ? sources.map((c) => c.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x)) : undefined;
+    const oldMinRole = protectedBy ?? seriesRoles[0] ?? null;
     // the inbox names no role: a new version keeps the role of what it replaces
-    const minRole = trusted ? (old?.minRole ?? seriesRoles.at(-1) ?? submitted.minRole) : submitted.minRole;
+    const minRole = trusted ? (protectedBy ?? seriesRoles.at(-1) ?? submitted.minRole) : submitted.minRole;
     const sameHeading = !!old && (ch.section.startsWith("§0 Vorbemerkung") || headingWords(old.section) === headingWords(ch.section));
     if (old && sameHeading && old.content.trim() === ch.content.trim()) {
       if (old.minRole === minRole) return void unchanged++;
