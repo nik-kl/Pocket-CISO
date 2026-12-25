@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 from ..config import MAX_CHUNK_CHARS
 from .clean import TABLE_ROW, clean_lines
 from .parse import TextBudget
-from ..search.normalize import INVISIBLE, split_sentences
+from ..search.normalize import INVISIBLE, MONTHS, split_sentences
 
 
 MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
@@ -42,8 +42,7 @@ def is_quantity_heading(number: str, title: str) -> bool:
 
 NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$")
 BULLET = re.compile(r"^\s*(?:[-*•◦▪■●○‣➢➔\uf000-\uf0ff]|[xo](?=\s)|\d+[.)])\s+")  # U+F0xx: symbol-font bullets of Word PDFs
-MONTH_TITLE = re.compile(r"^(?:Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|January|February|"
-                         r"March|May|June|July|October|December)\b(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
+MONTH_TITLE = re.compile("^" + MONTHS + r"(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
 
 
 ITEM_NO = re.compile(r"^\s*(\d{1,9})[.)]\s+(.*)")
@@ -160,6 +159,18 @@ def _cell_pair(header: list[str], i: int, cell: str) -> str:
     return cell
 
 
+def _row_parts(pairs: list[str], room: int) -> list[list[str]]:
+    """A row too long for one section goes on in the next with its first cell, which says what the row is about."""
+    if sum(len(p) + 3 for p in pairs) <= room or len(pairs) < 3 or len(pairs[0]) > room // 2:
+        return [pairs] if pairs else []
+    parts = [pairs[:2]]
+    for p in pairs[2:]:
+        if sum(len(x) + 3 for x in parts[-1]) + len(p) > room:
+            parts.append([pairs[0]])
+        parts[-1].append(p)
+    return parts
+
+
 def _table_statements(rows: list[str], label: str, budget: TextBudget) -> list[str]:
     """Markdown table → one self-contained statement per data row: 'Tabelle [§2 Titel]: Spalte: Wert | Spalte: Wert.'"""
     has_header = len(rows) >= 2 and _is_separator(rows[1])
@@ -173,9 +184,9 @@ def _table_statements(rows: list[str], label: str, budget: TextBudget) -> list[s
         if not has_header and len(cells) == 2 and all(cells):  # a form: label and value
             cells = [f"{cells[0].rstrip(':')}: {cells[1]}"]
         pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(cells) if cell]
-        if pairs:
-            budget.take(len(label) + sum(map(len, pairs)))
-            out.append(f"Tabelle [{label}]: {' | '.join(pairs).rstrip('.;')}.")
+        for part in _row_parts(pairs, MAX_CHUNK_CHARS - len(label) - 13):
+            budget.take(len(label) + sum(map(len, part)))
+            out.append(f"Tabelle [{label}]: {' | '.join(part).rstrip('.;')}.")
     return out
 
 
