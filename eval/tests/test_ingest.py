@@ -113,12 +113,49 @@ class DocxLimits(unittest.TestCase):
 
     def test_interrupted_reading_is_no_fault_of_the_file(self) -> None:
         import signal
-        import subprocess
         from unittest import mock
         for code, status in ((-signal.SIGKILL, 503), (-signal.SIGTERM, 503), (1, 503), (3, 413), (-signal.SIGXCPU, 413), (-signal.SIGSEGV, 413)):
-            with self.subTest(code), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], code, b"")), self.assertRaises(rag.ApiError) as ctx:
+            with self.subTest(code), mock.patch("engine.ingest.isolated._read", return_value=(code, b"")), self.assertRaises(rag.ApiError) as ctx:
                 rag.parse_upload("a.md", b"x")
             self.assertEqual(ctx.exception.status, status)
+
+    def test_stopping_the_engine_ends_reading(self) -> None:
+        import signal
+        import subprocess
+        import sys
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        reader = "import engine.ingest.parse as p, runpy, sys, time; p.parse_document = lambda *a: time.sleep(60); sys.argv = ['x', 'x.md', '60', '2048', sys.argv[1]]; runpy.run_module('engine.ingest.__main__', run_name='__main__')"
+        engine = f"""import subprocess, sys, threading, time
+import engine.api as api, engine.ingest.isolated as i, uvicorn
+start = subprocess.Popen
+i.subprocess.Popen = lambda cmd, **kw: start([sys.executable, "-B", "-c", {reader!r}, cmd[-1]], **kw)
+def read():
+    try: i.parse_upload("a.md", b"x")
+    except api.rag.ApiError as e: print(e.status, flush=True)
+t = threading.Thread(target=read); t.start()
+while not i.READERS: time.sleep(0.01)
+print(next(iter(i.READERS)).pid, flush=True)
+if sys.argv[1] == "stop":
+    api.Server(uvicorn.Config(api.app)).handle_exit(15, None); t.join()
+else: time.sleep(60)
+"""
+        for way in ("stop", "kill"):  # a signal that uvicorn handles, and an engine that is gone at once
+            with self.subTest(way), subprocess.Popen([sys.executable, "-B", "-c", engine, way], stdout=subprocess.PIPE, text=True, cwd=root) as run:
+                pid = int(run.stdout.readline())
+                if way == "kill":
+                    run.send_signal(signal.SIGKILL)
+                else:
+                    self.assertEqual(run.stdout.readline(), "503\n")
+                run.wait(10)
+                for _ in range(100):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    self.fail("the reader is still running")
 
     def test_reading_waits_for_a_free_place_only_for_a_while(self) -> None:
         import threading
@@ -135,7 +172,7 @@ class DocxLimits(unittest.TestCase):
         import sys
         code = ("import runpy, sys, engine.ingest.parse as p\n"
                 "def broken(*a): raise {}\n"
-                "p.parse_document = broken; sys.argv = ['x', 'x.md', '60', '2048']\n"
+                "p.parse_document = broken; sys.argv = ['x', 'x.md', '60', '2048', str(__import__('os').getppid())]\n"
                 "runpy.run_module('engine.ingest.__main__', run_name='__main__')")
         for error, status, reply in (("RecursionError()", 0, b'{"error": [422, "UNREADABLE"'), ("MemoryError()", 1, b"")):
             with self.subTest(error):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import uvicorn
 from fastapi import FastAPI, Header, Request
@@ -201,5 +201,14 @@ def approve(diff_id: str, body: ApproveBody | None = None, authorization: str | 
     return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
 
 
+class Server(uvicorn.Server):
+    def handle_exit(self, sig: int, frame: Any) -> None:
+        rag.stop_reading()
+        super().handle_exit(sig, frame)
+
+
 if __name__ == "__main__":
-    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8000")))
+    try:
+        Server(uvicorn.Config(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8000")))).run()
+    except KeyboardInterrupt:  # Ctrl-C, after an orderly end
+        pass
