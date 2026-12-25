@@ -2,6 +2,7 @@
 // action (src/app/api/v1/route.ts). Zero native deps: fs/promises + path + crypto.
 
 export { ensureDb } from "./store";
+export { DbDamaged } from "./types";
 export { authenticate, checkRole, logout } from "./auth";
 export { runQuery } from "./search";
 export { resolveTicket, createTicket, createSyncTicket } from "./tickets";

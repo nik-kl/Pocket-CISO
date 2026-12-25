@@ -56,3 +56,12 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
 - Die Audit-Aktion `ANCHOR_BROKEN` erscheint im Audit-Log als gewöhnliche Zeile (Status `FAILED`);
   eine eigene Hervorhebung fehlt. Nicht im Browser geprüft.
 - `main` muss `next` auf 16.4.5 nachziehen (siehe Commit 8a4c3f6).
+
+## 5. Freigabe: neue Konflikte und Leserolle
+
+- `approve` prüft gegen alles, was seit dem Einreichen live ging. Bei neuen Konflikten: 409 `CONFLICTS_ADDED`, auch mit
+  Override. Sie stehen danach in `diff.conflicts`; die Oberfläche lädt nach und zeigt sie. Die zweite Freigabe läuft wie bisher.
+- `approve` nimmt optional `minRole` (nur neue Dokumente, sonst 400 `ROLE_FIXED`). Unter einer von einer Person gewählten Rolle
+  ist `overrideReason` Pflicht (400 `ROLE_REASON_REQUIRED`), bei Inbox-Dokumenten nicht. Der Dialog fragt „Wer darf dieses Dokument lesen?“.
+- 503 `DB_MISSING` / `DB_CORRUPT`: `fetchSnapshot` verwirft den Text und zeigt „Backend nicht erreichbar“. Erwartet: `error` der
+  Antwort anzeigen.

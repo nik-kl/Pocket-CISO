@@ -64,9 +64,16 @@ export function authSecret(): string {
   throw new Error("Auth-Secret ist noch nicht initialisiert.");
 }
 
+// The same password gives the same mark after a restart (salt from the secret), so a changed one is noticed at the next start.
+const passwordMark = (role: "L2" | "L3"): string =>
+  ((g.__pcMark ??= {})[role] ??= crypto.scryptSync(configuredPassword(role), crypto.createHmac("sha256", authSecret()).update(`password-mark|${role}`).digest(), 32).toString("hex"));
+
 export function applyCredentialPolicy(db: Db): void {
   for (const role of ["L2", "L3"] as const) {
     configuredPassword(role); // throws on missing / too short non-demo passwords
     db.users.find((u) => u.role === role)!.passwordHash = ENV_MANAGED;
+    const known = db.meta.passwordMarks?.[role];
+    const mark = passwordMark(role);
+    if (known?.mark !== mark) (db.meta.passwordMarks ??= {})[role] = { mark, since: known ? Date.now() : 0 };
   }
 }

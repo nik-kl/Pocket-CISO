@@ -33,6 +33,7 @@ function reportToCsv(r: AuditReport): string {
     csvRow(["# ACTIVE POLICIES"]),
     csvRow(["id", "docName", "section", "minRole", "contentHash(sha256 recomputed)", "approvedAt", "approvedBy"]),
     ...r.activePolicies.map((p) => csvRow([p.id, p.docName, p.section, p.minRole, p.contentHash, p.approvedAt, p.approvedBy])),
+    ...(r.omittedPolicies ? [csvRow(["# NICHT ENTHALTEN (Leserolle zu niedrig)", r.omittedPolicies])] : []),
     "",
     csvRow(["# AUDIT LOG"]),
     csvRow(["id", "timestamp", "actor", "role", "action", "target", "status", "detail", "prevHash", "hash", "hashVersion"]),
@@ -463,7 +464,7 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
             <div className="rounded-lg border border-zinc-200 p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Aktive Richtlinien-Chunks</div>
               <div className="mt-1 text-sm font-semibold">{report.activePolicies.length}</div>
-              <div className="mt-0.5 text-[11px] text-zinc-600">{new Set(report.activePolicies.map((p) => p.docName)).size} Dokumente</div>
+              <div className="mt-0.5 text-[11px] text-zinc-600">{new Set(report.activePolicies.map((p) => p.docName)).size} Dokumente{report.omittedPolicies ? ` · ${report.omittedPolicies} weitere nur für L3` : ""}</div>
             </div>
             <div className="rounded-lg border border-zinc-200 p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Offene Tickets</div>

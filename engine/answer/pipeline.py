@@ -194,7 +194,7 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
     def done(kind: str, segments: list[dict[str, str]], cited: list[str], spans: dict[str, Any] | None = None, hits: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         lat["total"] = int((time.perf_counter() - t_all) * 1000)
         plain = " ".join(s["text"].strip() for s in segments if s["type"] in ("text", "note"))
-        citations = {cid: by_id[cid] for cid in dict.fromkeys(cited)}
+        citations = {cid: idx.quotable(by_id[cid]) for cid in dict.fromkeys(cited)}
         telemetry = {"rewrittenQuery": trace["rewrite"], "rbacFilter": trace["rbacFilter"], "topScore": trace["topScore"], "nliVerified": trace["nliVerified"],
                      "latencyMs": lat, "engineMode": label, "rbacDenied": False, "requiredRole": None}
         result = {"kind": kind, "requiredRole": None, "segments": segments, "citations": citations,
@@ -355,7 +355,7 @@ def run_fast(token: str | None, question: str) -> dict[str, Any]:
     best_cov = max((p.coverage for p in ret.parts), default=0.0)
     by_id = {c["id"]: c for c in idx.chunks}
     return {"ok": True, "fast": {
-        "hits": hits, "citations": {h["chunkId"]: by_id[h["chunkId"]] for h in hits},
+        "hits": hits, "citations": {h["chunkId"]: idx.quotable(by_id[h["chunkId"]]) for h in hits},
         "trace": {"original": q, "rewrite": " | ".join(ret.texts) if ret.texts else q, "rbacFilter": f"min_role <= {role}", "searched": view.n,
                   "total": len(idx.chunks), "injectionRemoved": ret.injection, "engineMode": engine_label(), "latencyMs": lat,
                   "retrievalScore": round(ret.best_dense if ret.dense_on else best_cov, 3), "lexicalSupport": round(best_cov, 2),

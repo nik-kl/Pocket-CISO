@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import engine as rag  # noqa: E402
 from engine.config import VEC_PATH, ApiError, sha256  # noqa: E402
-from engine.store import GENESIS, audit_anchor  # noqa: E402
+from engine.store import GENESIS, audit_anchor, live_hash, recorded_live_hash  # noqa: E402
 
 
 def problem(question: str = "") -> str:
@@ -44,6 +44,9 @@ def _problem(question: str) -> str:
     bad = [c["id"] for c in db["live_chunks"] if c["sha256"] != sha256(f"{c['docName']}|{c['section']}|{c['content']}")]
     if bad:
         return f"{len(bad)} Abschnitt(e) mit falschem Inhalts-Hash, erster: {bad[0]}"
+    recorded = recorded_live_hash(db)  # absent before the first start of a version that records it
+    if recorded and recorded != live_hash(db["live_chunks"]):
+        return "Richtlinientexte weichen vom Stand im Audit-Log ab"
     if VEC_PATH.exists():
         try:
             json.loads(VEC_PATH.read_text(encoding="utf-8"))

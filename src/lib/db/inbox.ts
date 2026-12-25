@@ -2,13 +2,13 @@
 import { promises as fs } from "fs";
 import path from "path";
 import crypto from "crypto";
-import { type SyncReport } from "../mock-store";
+import { type Role, type SyncReport } from "../mock-store";
 import { appendAudit } from "./audit";
 import { authorize } from "./auth";
 import { LOCAL_ENGINE } from "./search";
-import { safeDocName, stageInTx } from "./staging";
+import { safeDocName, sameSeries, stageInTx } from "./staging";
 import { transact } from "./store";
-import { Actor, Db, R, isFail, DATA_DIR } from "./types";
+import { CONNECTOR_AUTHOR, Actor, Db, R, isFail, DATA_DIR } from "./types";
 
 /* ── Zero-touch connector: data/inbox/ → staging queue (mirrors engine/inbox.py → sync_watched_inbox) ── */
 
@@ -17,7 +17,6 @@ const INBOX_EXT = /\.(pdf|docx|md|txt)$/i;
 const TEXT_EXT = /\.(md|txt)$/i;
 const MAX_INBOX_BYTES = 10 * 1024 * 1024;
 const CONNECTOR: Actor = { email: "auto-connector@watched_inbox", role: "L2" };
-const CONNECTOR_AUTHOR = "Auto-Connector (watched_inbox)";
 
 type IngestOutcome =
   | { kind: "staged"; file: string; diffId: string; conflicts: number; truncated?: string }
@@ -39,6 +38,13 @@ function failedOnce(db: Db, file: string, digest: string, error: string): Ingest
   return { kind: "failed", file, error };
 }
 
+// L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role
+// (mirrors _inbox_role in engine/inbox.py).
+function inboxRole(db: Db, docName: string): Role {
+  const l3 = [...db.live_chunks.filter((c) => c.minRole === "L3"), ...db.staged_diffs.filter((d) => d.status === "pending" && d.hunks.some((h) => h.minRole === "L3"))];
+  return l3.some((x) => sameSeries(x.docName, docName)) ? "L3" : CONNECTOR.role;
+}
+
 // One transaction per file: dedupe by hash / pending diff → stage → remember hash → audit.
 function ingestInTx(db: Db, file: string, digest: string, text: string, trigger: string): IngestOutcome {
   const docName = safeDocName(file);
@@ -47,7 +53,8 @@ function ingestInTx(db: Db, file: string, digest: string, text: string, trigger:
   const known = db.meta.failedFiles?.[file];
   if (known?.sha256 === digest) return { kind: "failed", file, error: known.error }; // same bytes fail the same way: not staged again
 
-  const out = stageInTx(db, CONNECTOR, { docName, title: "", text, minRole: "L2", author: CONNECTOR_AUTHOR, trustedAuthor: true });
+  const role = inboxRole(db, docName);
+  const out = stageInTx(db, { ...CONNECTOR, role }, { docName, title: "", text, minRole: role, author: CONNECTOR_AUTHOR, trustedAuthor: true });
   if (isFail(out) && out.code === "NO_CHANGES") {
     db.meta.ingestedFiles[file] = digest;
     return { kind: "skipped", file, reason: "identisch mit der Live-Version" };
