@@ -253,19 +253,20 @@ interface ResultProps {
   onElevate: (r: Role) => void;
 }
 
-type Status = "checking" | "confirmed" | "unconfirmed" | "incomplete";
+type Status = "checking" | "confirmed" | "unconfirmed" | "incomplete" | "overloaded";
 
 const STATUS: Record<Status, { label: string; tone: "neutral" | "ok" | "warn"; icon: ReactNode }> = {
   checking: { label: "wird geprüft", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> },
   confirmed: { label: "bestätigte Antwort", tone: "ok", icon: <Check size={11} /> },
   unconfirmed: { label: "nicht als Antwort bestätigt", tone: "warn", icon: <AlertTriangle size={11} /> },
   incomplete: { label: "Prüfung nicht abgeschlossen", tone: "warn", icon: <Clock size={11} /> },
+  overloaded: { label: "System ausgelastet", tone: "warn", icon: <Clock size={11} /> },
 };
 
 function ResultView(p: ResultProps) {
   const { result, fast, role } = p;
   const details = ROLE_RANK[role] >= ROLE_RANK.L2; // L1 sees the simple card only
-  const status: Status = result ? (result.kind === "answer" ? "confirmed" : "unconfirmed") : p.timedOut ? "incomplete" : "checking";
+  const status: Status = result ? (result.kind === "answer" ? "confirmed" : result.trace.overloaded ? "overloaded" : "unconfirmed") : p.timedOut ? "incomplete" : "checking";
   const st = STATUS[status];
   const citations = { ...(fast?.citations ?? {}), ...(result?.citations ?? {}) };
   // stage-1 hits stay on screen; without stage 1 (local engine) the stage-2 search hits are shown the same way, without a key sentence
@@ -352,11 +353,16 @@ function ResultView(p: ResultProps) {
         ) : (
           !answer && (
             <p className="text-[15px] leading-7 text-muted">
-              {status === "checking" ? "Noch keine wörtliche Fundstelle – die Prüfung läuft." : result?.segments[0]?.type === "text" ? result.segments[0].text : "Keine Fundstelle im freigegebenen Bestand."}
+              {status === "checking" ? "Noch keine wörtliche Fundstelle – die Prüfung läuft." : result?.segments[0]?.type === "text" ? result.segments[0].text : status === "overloaded" ? "Es liegt noch kein Ergebnis vor." : "Keine Fundstelle im freigegebenen Bestand."}
             </p>
           )
         )}
 
+        {status === "overloaded" && (
+          <p role="status" className="mt-4 flex gap-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-[13px] leading-5 text-warn-fg">
+            <Clock size={14} className="mt-0.5 shrink-0" /> Gerade laufen zu viele Anfragen, deshalb wurde keine Antwort geprüft. Bitte in einer Minute noch einmal fragen.
+          </p>
+        )}
         {hits.length > 0 && status !== "confirmed" && (
           <p className="mt-3 text-[11px] text-faint">Wörtliche Auszüge aus freigegebenen Dokumenten · {status === "checking" ? "die Antwort wird noch geprüft" : "keine bestätigte Antwort"}.</p>
         )}

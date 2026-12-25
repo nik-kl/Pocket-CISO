@@ -70,15 +70,12 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
 
 - `query` kann bis zu 60 s warten (`LLM_QUEUE_WAIT`). Die Oberfläche zeigt nach 8 s „Prüfung nicht abgeschlossen“ und ersetzt das, sobald
   die Antwort da ist. Erwartet: „wartet auf das Modell“, solange die Anfrage läuft.
-- `trace.overloaded: true` mit einem `note`-Segment: Es wurde keine Antwort geprüft, weil das Modell ausgelastet war. Bei `kind: "search"`
-  zeigt die Oberfläche `note`-Segmente nicht, es sieht aus wie „keine bestätigte Antwort“. Erwartet: den Hinweis anzeigen.
+- Erledigt: `trace.overloaded: true` zeigt „System ausgelastet“ mit der Bitte, noch einmal zu fragen.
 
-## 7. Alte Fassungen und Zurückziehen (nur Schnittstelle, noch keine Oberfläche)
+## 7. Alte Fassungen und Zurückziehen (erledigt, nur L3)
 
-- `history` (L3): `versions[]` mit `docName`, `endedAt`, `endedBy`, `cause` (`replaced`/`withdrawn`), `replacedBy`, `intact`; mit `id` eine
-  Fassung samt `chunks`. `intact: false` heißt: Datei fehlt oder wurde verändert, als Fehler hervorheben.
-- `withdraw` (L3): `docName`, `reason` (≥ 10 Zeichen, sonst 400 `BAD_REASON`). Vorher bestätigen lassen: „wird aus allen Antworten entfernt“.
-- Neue Audit-Aktion `DOCUMENT_WITHDRAWN`.
+- „Knowledge DB“: Abschnitt öffnen, „Ganzes Dokument zurückziehen“, Begründung. Reiter „Alte Fassungen“: Liste, Text erst beim Öffnen.
+  `intact: false` ist als Fehler hervorgehoben, dann ohne Text.
 
 ## 8. Entwurf, der nur Abschnitte streicht
 

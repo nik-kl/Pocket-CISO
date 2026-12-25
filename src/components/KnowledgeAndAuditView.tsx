@@ -2,8 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, ChevronDown, ChevronRight, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
-import { ROLE_RANK, buildTicketPayload, callApi, formatTime, shortHash, type AuditLog, type AuditReport, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
+import { CheckCircle2, ChevronDown, ChevronRight, Archive, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
+import { ROLE_RANK, buildTicketPayload, callApi, formatTime, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
 
 interface Props {
@@ -61,9 +61,13 @@ const DEFAULT_RESOLUTION = "Dokument angepasst, Konflikt behoben.";
 const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
 const td = "border-b border-line px-4 py-2.5 align-top";
 
+type Tab = "chunks" | "audit" | "history";
+
 // View 3: inspect the Live Vector DB (RBAC-filtered), the hash-chained audit trail and all tickets.
 export default function KnowledgeAndAuditView({ session, snap, refresh, notify }: Props) {
-  const [tab, setTab] = useState<"chunks" | "audit">("chunks");
+  const [tab, setTab] = useState<Tab>("chunks");
+  const [withdraw, setWithdraw] = useState<string | null>(null); // document to withdraw
+  const [reason, setReason] = useState("");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
@@ -74,6 +78,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const [resolving, setResolving] = useState<string | null>(null);
   const [attestation, setAttestation] = useState<AuditReport | null>(null);
 
+  const isCiso = session.role === "L3";
+  const shown: Tab = tab === "history" && !isCiso ? "chunks" : tab; // after a role change
   const privileged = ROLE_RANK[session.role] >= ROLE_RANK.L2;
   const chunks = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -90,6 +96,16 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     setResetOpen(false);
     if (r.ok) notify("Demo-Datenbank zurückgesetzt.", "ok");
     else notify(r.error, "bad");
+    await refresh();
+  };
+
+  const doWithdraw = async () => {
+    setBusy(true);
+    const r = await callApi<{ docName: string; withdrawn: number }>("withdraw", { docName: withdraw, reason }, session.token);
+    setBusy(false);
+    if (!r.ok) return notify(r.error, "bad"); // the reason stays in the dialog
+    setWithdraw(null);
+    notify(`${r.docName} ist nicht mehr in Kraft (${r.withdrawn} Abschnitt${r.withdrawn === 1 ? "" : "e"}).`, "ok");
     await refresh();
   };
 
@@ -119,12 +135,12 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     await refresh();
   };
 
-  const tabBtn = (id: "chunks" | "audit", label: string, count?: number) => (
+  const tabBtn = (id: Tab, label: string, count?: number) => (
     <button
       role="tab"
-      aria-selected={tab === id}
+      aria-selected={shown === id}
       onClick={() => setTab(id)}
-      className={`-mb-px flex items-center gap-2 border-b-2 px-1 pb-3 text-[13px] font-medium transition-colors ${tab === id ? "border-brand text-fg" : "border-transparent text-faint hover:text-fg"}`}
+      className={`-mb-px flex items-center gap-2 border-b-2 px-1 pb-3 text-[13px] font-medium transition-colors ${shown === id ? "border-brand text-fg" : "border-transparent text-faint hover:text-fg"}`}
     >
       {label}
       {count !== undefined && <Badge>{count}</Badge>}
@@ -180,11 +196,13 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
         <div role="tablist" className="flex gap-6 border-b border-line">
           {tabBtn("chunks", "Live Vector Chunks", snap?.chunks.length)}
           {tabBtn("audit", "Audit Log (Hash-Kette) & Tickets", privileged ? (snap?.auditTotal ?? snap?.audit?.length) : undefined)}
+          {isCiso && tabBtn("history", "Alte Fassungen")}
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-        {tab === "chunks" && (
+        {shown === "history" && <OldVersions key={snap?.liveVersion} token={session.token} />}
+        {shown === "chunks" && (
           <div className="animate-fade-in space-y-4">
             <div className="relative max-w-md">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
@@ -207,7 +225,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                     <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Chunks gefunden.</td></tr>
                   )}
                   {chunks.map((c) => (
-                    <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}>
+                    <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}
+                      onWithdraw={isCiso ? () => { setReason(""); setWithdraw(c.docName); } : undefined}>
                       <td className={`${td} font-mono text-fg`}>{c.docName}</td>
                       <td className={`${td} text-muted`}>{c.section}</td>
                       <td className={td}><Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></td>
@@ -227,7 +246,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           </div>
         )}
 
-        {tab === "audit" &&
+        {shown === "audit" &&
           (!privileged ? (
             <div className="mx-auto max-w-sm space-y-3 py-20 text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-surface"><Lock size={20} className="text-faint" /></div>
@@ -336,6 +355,27 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
       {attestation && <AttestationSheet report={attestation} onClose={() => setAttestation(null)} />}
 
       <Modal
+        open={withdraw !== null && isCiso}
+        title="Dokument zurückziehen"
+        onClose={() => setWithdraw(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setWithdraw(null)}>Abbrechen</Button>
+            <Button variant="danger" onClick={doWithdraw} disabled={busy || reason.trim().length < 10}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <Archive size={14} />} Zurückziehen
+            </Button>
+          </>
+        }
+      >
+        <p>
+          <span className="break-all font-mono text-fg">{withdraw}</span> gilt danach nicht mehr und kommt in keiner Antwort mehr vor, mit allen Abschnitten.
+          Der Text bleibt unter „Alte Fassungen“ für L3 lesbar. Wieder in Kraft setzen heißt: neu einreichen und freigeben.
+        </p>
+        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit Log)</label>
+        <textarea id="withdraw-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} className={inputCls} placeholder="z. B. Ersetzt durch die Konzernrichtlinie vom 1. Januar." />
+      </Modal>
+
+      <Modal
         open={resetOpen}
         title="Demo-Daten zurücksetzen"
         onClose={() => setResetOpen(false)}
@@ -353,7 +393,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 }
 
 // Table row that expands to show the full chunk text.
-function FragmentRow({ children, open, onToggle, content, id }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string }) {
+function FragmentRow({ children, open, onToggle, content, id, onWithdraw }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string; onWithdraw?: () => void }) {
   return (
     <>
       <tr onClick={onToggle} className="cursor-pointer hover:bg-raised/40" aria-expanded={open}>
@@ -364,10 +404,95 @@ function FragmentRow({ children, open, onToggle, content, id }: { children: Reac
           <td colSpan={6} className="border-b border-line bg-surface px-4 py-3">
             <div className="mb-1 font-mono text-[10px] text-faint">chunk_id: {id}</div>
             <p className="max-w-3xl text-[13px] leading-6 text-fg">{content}</p>
+            {onWithdraw && <Button variant="outline" className="mt-3" onClick={onWithdraw}><Archive size={13} /> Ganzes Dokument zurückziehen</Button>}
           </td>
         </tr>
       )}
     </>
+  );
+}
+
+// Versions that are no longer in force (L3). The text is fetched when a row is opened and dropped with this tab.
+function OldVersions({ token }: { token: string | null }) {
+  const [versions, setVersions] = useState<OldVersion[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [texts, setTexts] = useState<Record<string, OldVersion>>({});
+
+  useEffect(() => {
+    let current = true;
+    void callApi<{ versions: OldVersion[] }>("history", {}, token).then((r) => {
+      if (!current) return;
+      if (r.ok) setVersions(r.versions);
+      else setError(r.error);
+    });
+    return () => { current = false; };
+  }, [token]);
+
+  const toggle = async (v: OldVersion) => {
+    if (open === v.id) return setOpen(null);
+    setOpen(v.id);
+    setError(null);
+    if (texts[v.id] || !v.intact) return;
+    const r = await callApi<{ versions: OldVersion[] }>("history", { id: v.id }, token);
+    if (r.ok) setTexts((t) => ({ ...t, [v.id]: r.versions[0] }));
+    else setError(r.error);
+  };
+
+  return (
+    <div className="animate-fade-in space-y-4">
+      {error && <p role="alert" className="rounded-lg border border-bad/30 bg-bad/5 p-3 text-[13px] text-bad-fg">{error}</p>}
+      <div className="overflow-hidden rounded-xl border border-line shadow-card">
+        <table className="w-full border-separate border-spacing-0 text-xs">
+          <thead>
+            <tr><th className={th}>Dokument</th><th className={th}>Gültig bis</th><th className={th}>Grund</th><th className={th}>Beendet von</th><th className={th}>Datei</th></tr>
+          </thead>
+          <tbody>
+            {!versions?.length && (
+              <tr><td colSpan={5} className="px-4 py-10 text-center text-faint">{versions ? "Noch keine alten Fassungen. Sie entstehen, sobald ein Dokument ersetzt oder zurückgezogen wird." : error ? "Nicht geladen." : "Wird geladen …"}</td></tr>
+            )}
+            {versions?.map((v) => (
+              <Fragment key={v.id}>
+                <tr onClick={() => void toggle(v)} className="cursor-pointer hover:bg-raised/40">
+                  <td className={`${td} font-mono text-fg`}>
+                    <button aria-expanded={open === v.id} className="flex items-center gap-1.5 text-left">
+                      {open === v.id ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />} {v.docName}
+                    </button>
+                  </td>
+                  <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(v.endedAt)}</td>
+                  <td className={`${td} text-muted`}>{v.cause === "withdrawn" ? "zurückgezogen" : v.replacedBy ? <>ersetzt durch <span className="font-mono">{v.replacedBy}</span></> : "ersetzt"}</td>
+                  <td className={`${td} text-muted`}>{v.endedBy}</td>
+                  <td className={td}>{v.intact ? <Badge tone="ok"><ShieldCheck size={11} /> unverändert</Badge> : <Badge tone="bad"><ShieldAlert size={11} /> fehlt oder verändert</Badge>}</td>
+                </tr>
+                {open === v.id && (
+                  <tr>
+                    <td colSpan={5} className="border-b border-line bg-surface px-4 py-3">
+                      {!v.intact ? (
+                        <p className="text-[13px] text-bad-fg">Die Datei fehlt oder passt nicht mehr zum Audit Log (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</p>
+                      ) : !texts[v.id] ? (
+                        <p className="text-[13px] text-faint">{error ? "Nicht geladen." : "Wird geladen …"}</p>
+                      ) : !texts[v.id].intact ? (
+                        <p className="text-[13px] text-bad-fg">Die Datei wurde inzwischen verändert. Ihr Text wird deshalb nicht gezeigt.</p>
+                      ) : (
+                        <div className="max-w-3xl space-y-3">
+                          <p className="text-[11px] font-medium text-warn-fg">Nicht mehr in Kraft</p>
+                          {[...(texts[v.id].chunks ?? [])].sort((x, y) => x.section.localeCompare(y.section, "de", { numeric: true })).map((c) => (
+                            <div key={c.id}>
+                              <div className="flex items-center gap-2 text-xs font-medium text-fg">{c.section} <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></div>
+                              <p className="mt-0.5 text-[13px] leading-6 text-muted">{c.content}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
