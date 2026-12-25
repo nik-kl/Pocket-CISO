@@ -1,11 +1,17 @@
 // SERVER ONLY. CISO-office tickets: fallback tickets, sync tickets for conflicts, resolution.
-import { type Ticket } from "../mock-store";
+import { ROLE_RANK, type Role, type Ticket } from "../mock-store";
 import { appendAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { transact } from "./store";
 import { Db, R, fail, isFail, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Tickets ───────────────────────── */
+
+export const canRead = (role: Role, ...needs: (Role | null | undefined)[]) => needs.every((r) => !r || ROLE_RANK[r] <= ROLE_RANK[role]);
+
+// A sync ticket names its target document and clause: only for roles that may read both.
+export const canSeeTicket = (db: Db, role: Role, t: Ticket) =>
+  role === "L3" || !t.targetDoc || (canRead(role, t.minRole) && db.live_chunks.some((c) => c.docName === t.targetDoc && canRead(role, c.minRole)));
 
 const SLA_DAYS: Record<Ticket["type"], number> = { POLICY_SYNC: 5, KNOWLEDGE_GAP: 2 };
 
@@ -27,7 +33,7 @@ export function resolveTicket(token: string | null, ticketId: string, resolution
     const a = authorize(db, token, "L2", "resolve_ticket", ticketId);
     if (isFail(a)) return a;
     const ticket = db.tickets.find((t) => t.id === ticketId);
-    if (!ticket) return fail(404, "NOT_FOUND", "Ticket nicht gefunden.");
+    if (!ticket || !canSeeTicket(db, a.role, ticket)) return fail(404, "NOT_FOUND", "Ticket nicht gefunden.");
     if (ticket.status === "resolved") return fail(409, "ALREADY_RESOLVED", "Das Ticket ist bereits erledigt.");
     const note = String(resolutionNote ?? "").trim().slice(0, 500);
     if (note.length < 3) return fail(400, "BAD_NOTE", "Lösungsnotiz erforderlich (mind. 3 Zeichen).");
@@ -75,7 +81,7 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     if (!diff || !conflict) return fail(404, "NOT_FOUND", "Diff oder Konflikt nicht gefunden.");
     if (conflict.status === "ticket") return fail(409, "ALREADY_ADDRESSED", "Für diesen Konflikt existiert bereits ein Sync-Ticket.");
     const ticket = newTicket(db, {
-      type: "POLICY_SYNC", title: `Dokument anpassen: ${conflict.docName}`, targetDoc: conflict.docName, ref: diff.id, createdBy: a.email,
+      type: "POLICY_SYNC", title: `Dokument anpassen: ${conflict.docName}`, targetDoc: conflict.docName, ...(conflict.minRole ? { minRole: conflict.minRole } : {}), ref: diff.id, createdBy: a.email,
       description: `${diff.docName} (Staging) widerspricht ${conflict.docName} ${conflict.section}. Bitte das Dokument an die neue Regelung anpassen.`, // no quote: tickets are shown to L2, the clause may be L3-only
     });
     conflict.status = "ticket";

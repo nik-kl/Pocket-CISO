@@ -1,11 +1,11 @@
 // SERVER ONLY. Pipeline A (local, md/txt): document series, conflicts, staging, approval/merge and rejection.
 import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, type StagedDiff } from "../mock-store";
-import { appendAudit } from "./audit";
+import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
-import { LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
+import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
-import { Actor, COLLECTION, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
+import { Actor, COLLECTION, CONNECTOR_AUTHOR, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
 
 /* ───────────────────────── Pipeline A: staging, merge, reject ───────────────────────── */
 
@@ -67,7 +67,7 @@ function detectConflicts(db: Db, text: string, ignoreChunkIds: string[], ignoreD
     const verdict = ruleConflict(text, c.content, overlap);
     if (!verdict) continue;
     out.push({
-      id: uid("cf"), chunkId: c.id, docName: c.docName, section: c.section, quote: c.content,
+      id: uid("cf"), chunkId: c.id, docName: c.docName, section: c.section, minRole: c.minRole, quote: c.content,
       message: `Semantischer Konflikt erkannt: Dieses Update widerspricht ${c.docName} (${c.section.split(" ")[0]}). ${verdict.explanation}`,
       similarity: Math.min(0.99, Math.round(overlap * 100) / 100), severity: verdict.severity, status: "open", ticketId: null, verifiedBy: "rules",
     });
@@ -95,11 +95,13 @@ function releaseStatus(docName: string, title: string, text: string): string | n
   return null;
 }
 
-function sameSeries(a: string, b: string): boolean {
+export function sameSeries(a: string, b: string): boolean {
   const sa = seriesTokens(a);
   const sb = seriesTokens(b);
   if (!sa.size || !sb.size) return false;
-  return [...sa].filter((t) => sb.has(t)).length / new Set([...sa, ...sb]).size >= 0.5;
+  const common = [...sa].filter((t) => sb.has(t)).length;
+  if (common < Math.min(sa.size, sb.size)) return false; // each name has a word of its own: two documents (same as same_series in Python)
+  return common / Math.max(sa.size, sb.size) >= 0.5;
 }
 
 /* ── Pipeline A core: chunk → align to series → diff → conflicts ── */
@@ -168,12 +170,21 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
 
   const hunks: DiffHunk[] = [];
   let unchanged = 0;
+  let roleChanges = 0;
+  const seriesRoles = series.map((c) => c.minRole).sort((x, y) => ROLE_RANK[x] - ROLE_RANK[y]);
   picked.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
-    if (old && old.content.trim() === ch.content.trim()) return void unchanged++;
+    // role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
+    const oldMinRole = old?.minRole ?? seriesRoles[0] ?? null;
+    // the inbox names no role: a new version keeps the role of what it replaces
+    const minRole = p.trustedAuthor ? (old?.minRole ?? seriesRoles.at(-1) ?? p.minRole) : p.minRole;
+    if (old && old.content.trim() === ch.content.trim()) {
+      if (old.minRole === minRole) return void unchanged++;
+      roleChanges++;
+    }
     const section = ch.section.startsWith("§0 Vorbemerkung") ? (old?.section ?? `§1 ${(p.title || docTitle || p.docName).slice(0, 40)}`) : ch.section;
     hunks.push({
-      id: uid("h"), section, minRole: p.minRole, oldChunkId: old?.id ?? null, oldDocName: old?.docName ?? null,
+      id: uid("h"), section, minRole, oldMinRole, oldChunkId: old?.id ?? null, oldDocName: old?.docName ?? null,
       oldSection: old?.section ?? null, oldContent: old?.content ?? null, newContent: ch.content,
     });
   });
@@ -190,6 +201,14 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
       id: uid("cf"), kind: "truncated", chunkId: "", docName: p.docName, section: "Dokumentumfang", quote: `${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
       message: `Dokument zu lang: nur die ersten ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten sind im Diff; der Rest fehlt (und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.`,
     });
+  const lowered = hunks.filter((h) => h.oldMinRole && ROLE_RANK[h.minRole] < ROLE_RANK[h.oldMinRole]);
+  if (lowered.length) { // more people could read it after the merge: only an override with a reason releases it
+    const was = lowered.map((h) => h.oldMinRole!).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
+    conflicts.unshift({
+      id: uid("cf"), kind: "downgrade", chunkId: "", docName: p.docName, section: "Leserolle", quote: `${was} → ${p.minRole}`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
+      message: `Leserolle wird herabgestuft: ${lowered.length} Abschnitt(e) bisher bis ${was}, künftig ab ${p.minRole} lesbar. Freigabe nur per Override mit Begründung.`,
+    });
+  }
   if (draft)
     conflicts.unshift({
       id: uid("cf"), kind: "draft", chunkId: "", docName: p.docName, section: "Dokumentstatus", quote: draft, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
@@ -197,10 +216,13 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     });
 
   const replacesDoc = match.size ? [...match.values()].map((j) => series[j].docName).sort((x, y) => [...match.values()].filter((v) => series[v].docName === y).length - [...match.values()].filter((v) => series[v].docName === x).length)[0] : null;
+  const aimed = hunks.filter((h) => INSTRUCTION.test(norm(`${h.section}\n${h.newContent}`))).length;
+  const aiNote = (aimed ? `ACHTUNG: ${aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · ` : "") +
+    `${hunks.length} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · `;
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
@@ -237,7 +259,7 @@ export async function stagePolicy(token: string | null, p: { title: string; targ
   });
 }
 
-export function approveDiff(token: string | null, diffId: string, override: boolean, overrideReason = ""): Promise<R<{ merged: number; superseded: number; docName: string }>> {
+export function approveDiff(token: string | null, diffId: string, override: boolean, overrideReason = "", minRole = ""): Promise<R<{ merged: number; superseded: number; docName: string }>> {
   return transact((db) => {
     const a = authorize(db, token, "L3", "approve", diffId);
     if (isFail(a)) return a;
@@ -250,13 +272,29 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     ].some(({ id, content }) => {
       const current = db.live_chunks.find((c) => c.id === id);
       return !current || (content !== null && current.content !== content);
-    });
+    }) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
+      !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") &&
+      db.live_chunks.some((c) => c.updatedAt > diff.uploadedAt && sameSeries(c.docName, diff.docName))
+    );
     if (stale) {
       appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" });
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }
+    // documents imported together saw no live text to compare with: check against what went live since (mirrors approval_conflicts in engine/staging.py)
+    const known = new Set([...diff.conflicts.map((c) => c.chunkId), ...(diff.removedChunkIds ?? [])]);
+    const own = new Set([diff.replacesDoc, ...diff.hunks.map((h) => h.oldDocName)].filter((x): x is string => !!x));
+    const found = new Map<string, Conflict>();
+    for (const h of diff.hunks) // against every role: only L3 approves, and the snapshot hides conflicts with clauses above the reader's role
+      for (const c of detectConflicts(db, h.newContent, [...known], own, "", ROLE_RANK.L3))
+        if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, c);
+    if (found.size) { // stops even an override: nobody has seen these yet; the next attempt knows them
+      const added = [...found.values()].sort((x, y) => y.similarity - x.similarity);
+      diff.conflicts.push(...added);
+      appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: `${added.length} neue(r) Konflikt(e) seit dem Staging: ${added.map((c) => c.id).join(", ")}` });
+      return fail(409, "CONFLICTS_ADDED", `${added.length} neue(r) Konflikt(e) mit inzwischen freigegebenen Dokumenten. Bitte prüfen und erneut freigeben.`);
+    }
     const open = diff.conflicts.filter((c) => {
-      if (c.status === "open" || c.kind) return true; // draft or truncated: only an override releases it
+      if (c.status === "open" || c.kind) return true; // draft, truncated or downgrade: only an override releases it
       const ticket = c.ticketId ? db.tickets.find((t) => t.id === c.ticketId) : null;
       return !ticket || ticket.status !== "resolved";
     });
@@ -267,6 +305,21 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     const overrideNote = String(overrideReason ?? "").trim().slice(0, 500);
     if (open.length && overrideNote.length < 10) return fail(400, "OVERRIDE_REASON_REQUIRED", "Für einen Override ist eine Begründung (mind. 10 Zeichen) erforderlich.");
 
+    // the reading role of a NEW document may be set here (the inbox stages all of them as L2); mirrors approve_diff in engine/staging.py
+    let roleNote = "";
+    const stagedRole = diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
+    if (minRole && minRole !== stagedRole) {
+      if (!Object.hasOwn(ROLE_RANK, minRole)) return fail(400, "BAD_ROLE", "Ungültige Min-Role.");
+      if (diff.replacesDoc || diff.hunks.some((h) => h.oldChunkId || h.oldMinRole))
+        return fail(400, "ROLE_FIXED", "Die Leserolle eines bestehenden Dokuments ändert man, indem man es mit der neuen Rolle erneut einreicht.");
+      // the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
+      if (ROLE_RANK[minRole as Role] < ROLE_RANK[stagedRole] && !(diff.author === CONNECTOR_AUTHOR && stagedRole === "L2") && overrideNote.length < 10)
+        return fail(400, "ROLE_REASON_REQUIRED", `Eingereicht als ${stagedRole}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.`);
+      for (const h of diff.hunks) h.minRole = minRole as Role;
+      roleNote = `; Leserolle ${stagedRole} → ${minRole}${overrideNote ? ` (Begründung: ${overrideNote})` : ""}`;
+    }
+
+    const unchangedLive = recordedLiveHash(db) === liveHash(db); // else the mismatch stays visible: nothing new is recorded
     let superseded = 0;
     const ts = nowIso();
     const removed = new Set(diff.removedChunkIds ?? []);
@@ -294,7 +347,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }

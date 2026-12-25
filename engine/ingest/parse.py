@@ -28,16 +28,38 @@ def safe_doc_name(name: str) -> str:
 
 
 MAX_UNZIPPED_BYTES = 64 * 1024 * 1024
+MAX_DOCX_TAGS = 3_000_000  # over all XML parts, counted before a tree is built (about 300 MB of memory)
+MAX_DOCX_PARAGRAPHS = 50_000  # far above a 1000-page document
+MAX_TEXT_CHARS = 64_000_000
+
+
+class TextBudget:
+    """Text one document may produce. Titles, table headers and merged cells are repeated, so a small file can yield a lot."""
+
+    def __init__(self) -> None:
+        self.left = MAX_TEXT_CHARS
+
+    def take(self, chars: int) -> None:
+        self.left -= chars
+        if self.left < 0:
+            raise ApiError(413, "TOO_LARGE", "Das Dokument ergibt zu viel Text. Bitte teilen.")
 
 
 def _check_zip_budget(data: bytes) -> None:
     """DOCX is a ZIP: reject archives whose declared uncompressed size is absurd *before* any parser allocates memory (zip bomb)."""
     try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        infos = archive.infolist()
     except zipfile.BadZipFile:
         raise ApiError(422, "DOCX_UNREADABLE", "DOCX konnte nicht gelesen werden: BadZipFile")
     if len(infos) > 2000 or sum(i.file_size for i in infos) > MAX_UNZIPPED_BYTES:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX entpackt zu groß (möglicher Zip-Bomb).")
+    try:
+        tags = sum(archive.read(i).count(b"<") for i in infos)  # a part may have any name
+    except Exception as e:  # noqa: BLE001 — wrong checksum or size, encrypted entry
+        raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
+    if tags > MAX_DOCX_TAGS:
+        raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
 def parse_document(filename: str, data: bytes) -> str:
@@ -67,13 +89,15 @@ def parse_document(filename: str, data: bytes) -> str:
                 return "\n\n".join(_plumber_pages(data, pages))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
                 return "\n\n".join(_pdf_page_text(p) for p in pages)
-        except ApiError:
+        except (ApiError, MemoryError):
             raise
         except Exception as e:  # noqa: BLE001
             raise ApiError(422, "PDF_UNREADABLE", f"PDF konnte nicht gelesen werden: {type(e).__name__}")
     _check_zip_budget(data)
     try:
         return _docx_to_text(data)
+    except (ApiError, MemoryError):
+        raise
     except Exception as e:  # noqa: BLE001
         raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
 
@@ -82,10 +106,14 @@ def parse_document(filename: str, data: bytes) -> str:
 # Intranet/HTML exports leave entities and line-break tags ("&nbsp;", "&amp;", "<br>"); text tables come as Markdown pipe
 # tables with blank lines between rows and wrapped cells, or as ASCII tables without outer pipes ("a | b" over "---+---").
 # Both are normalised to one Markdown table so the chunker writes one "Spalte: Wert" statement per row.
-HTML_BREAK = re.compile(r"<\s*(?:br|/p|p)\s*/?\s*>", re.I)
+HTML_BREAK = re.compile(r"<\s*(?:br|/p|p)\s*(?:/\s*)?>", re.I)
 PIPE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 MD_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
 ASCII_SEP = re.compile(r"^\s*[-=]{3,}(?:\s*[+|]\s*[-=]{3,})+\s*$")
+
+
+def _is_md_sep(line: str) -> bool:
+    return bool(MD_SEP.match(re.sub(r"\s+", " ", line)))  # linear on long lines
 
 
 def _clean_text(text: str) -> str:
@@ -122,11 +150,14 @@ def _ascii_tables(lines: list[str]) -> list[str]:
 
 
 def _merge_cells(rows: list[list[str]]) -> list[str]:
-    merged = [""] * max(len(r) for r in rows)
+    merged: list[list[str]] = [[] for _ in range(max(len(r) for r in rows))]
     for r in rows:
         for k, c in enumerate(r):
-            merged[k] = _join_cell(merged[k], c) if c else merged[k]
-    return merged
+            if c and merged[k]:  # _join_cell looks at the end of the text so far only
+                c = _join_cell(merged[k][-1][-2:], c)[len(merged[k][-1][-2:]):]
+            if c:
+                merged[k].append(c)
+    return ["".join(m) for m in merged]
 
 
 def _text_tables(text: str) -> str:
@@ -136,7 +167,7 @@ def _text_tables(text: str) -> str:
     out: list[str] = []
     i = 0
     while i < len(lines):
-        if not (PIPE_ROW.match(lines[i]) and i + 1 < len(lines) and MD_SEP.match(lines[i + 1])):
+        if not (PIPE_ROW.match(lines[i]) and i + 1 < len(lines) and _is_md_sep(lines[i + 1])):
             out.append(lines[i])
             i += 1
             continue
@@ -151,7 +182,7 @@ def _text_tables(text: str) -> str:
                 k = j
                 while k < len(lines) and not lines[k].strip():
                     k += 1
-                if k < len(lines) and PIPE_ROW.match(lines[k]) and len(_cells(lines[k])) == n and not MD_SEP.match(lines[k]):
+                if k < len(lines) and PIPE_ROW.match(lines[k]) and len(_cells(lines[k])) == n and not _is_md_sep(lines[k]):
                     gaps, j = True, k
                     if groups[-1]:
                         groups.append([])
@@ -163,12 +194,13 @@ def _text_tables(text: str) -> str:
         if gaps:
             body = [_merge_cells(g) for g in groups]
         else:
-            body = []
+            joined: list[list[list[str]]] = []
             for r in (r for g in groups for r in g):
-                if body and not r[0] and any(r):
-                    body[-1] = _merge_cells([body[-1], r])
+                if joined and not r[0] and any(r):
+                    joined[-1].append(r)
                 else:
-                    body.append(r)
+                    joined.append([r])
+            body = [_merge_cells(g) for g in joined]
         out += [lines[i], lines[i + 1]] + ["| " + " | ".join(r) + " |" for r in body]
         i = j
     return "\n".join(out)
@@ -376,6 +408,8 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
     prev: dict[str, Any] | None = None  # last table of the previous page: header + column x positions
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
+            if n:
+                pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
             tables = []
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
@@ -518,11 +552,48 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-def _docx_paragraph_line(p: Any) -> str:
-    txt = p.text.strip()
+class _DocxStyles:
+    """Name of a paragraph style by its id, looked up in one map: python-docx searches the whole style sheet per lookup."""
+
+    def __init__(self, doc: Any) -> None:
+        self.sheet = doc.styles.element
+        self.by_id: dict[str, Any] = {}
+        self.names: dict[str | None, str] = {}
+        for s in self.sheet.style_lst:
+            if s.styleId:
+                self.by_id.setdefault(s.styleId, s)
+
+    def name(self, style_id: str | None) -> str:
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.styles import BabelFish
+
+        if style_id not in self.names:
+            s = self.by_id.get(style_id)
+            if s is None or s.type != WD_STYLE_TYPE.PARAGRAPH:  # as in python-docx
+                if None not in self.names:
+                    s = self.sheet.default_for(WD_STYLE_TYPE.PARAGRAPH)
+                    self.names[None] = BabelFish.internal2ui(s.name_val or "") if s is not None else ""
+                self.names[style_id] = self.names[None]
+            else:
+                self.names[style_id] = BabelFish.internal2ui(s.name_val or "")
+        return self.names[style_id]
+
+
+def _docx_text(p: Any) -> str:
+    """Text of a paragraph element, the same as python-docx gives, in one pass over its runs."""
+    from docx.oxml.ns import qn
+
+    run, link = qn("w:r"), qn("w:hyperlink")
+    parts = {qn(f"w:{t}") for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
+    runs = (r for x in p for r in ((x,) if x.tag == run else x if x.tag == link else ()) if r.tag == run)
+    return "".join(str(e) for r in runs for e in r if e.tag in parts)
+
+
+def _docx_paragraph_line(p: Any, styles: _DocxStyles) -> str:
+    txt = _docx_text(p).strip()
     if not txt:
         return ""
-    style = (p.style.name if p.style is not None else "") or ""
+    style = styles.name(p.style)
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
@@ -532,17 +603,19 @@ def _docx_paragraph_line(p: Any) -> str:
     return txt
 
 
-def _docx_table_lines(table: Any) -> list[str]:
+def _docx_table_lines(table: Any, budget: TextBudget) -> list[str]:
     """DOCX table → Markdown table (first row = header) so the chunker can turn rows into self-contained statements."""
     rows: list[list[str]] = []
-    for row in table.rows:
-        seen: set[int] = set()
+    above: dict[int, str] = {}  # grid column → text of the cell that a vertical merge continues
+    for tr in table._tbl.tr_lst:  # not row.cells: merged cells are resolved in one pass
         cells: list[str] = []
-        for cell in row.cells:
-            if id(cell._tc) in seen:  # merged cells repeat the same underlying element
-                continue
-            seen.add(id(cell._tc))
-            cells.append(re.sub(r"\s+", " ", cell.text).replace("|", "\\|").strip())
+        col = tr.grid_before
+        for tc in tr.tc_lst:
+            if tc.vMerge != "continue" or col not in above:
+                above[col] = re.sub(r"\s+", " ", "\n".join(map(_docx_text, tc.p_lst))).replace("|", "\\|").strip()
+            cells.append(above[col])
+            budget.take(len(above[col]))  # a merged cell repeats its text in every row
+            col += tc.grid_span
         rows.append(cells)
     if not rows:
         return []
@@ -557,13 +630,16 @@ def _docx_to_text(data: bytes) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
     from docx.table import Table
-    from docx.text.paragraph import Paragraph
 
     doc = Document(io.BytesIO(data))
+    body = doc.element.body
+    if sum(1 for _ in body.iter("{*}p")) > MAX_DOCX_PARAGRAPHS:
+        raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Absätze. Bitte das Dokument teilen.")
     lines: list[str] = []
-    for child in doc.element.body.iterchildren():
+    styles, budget = _DocxStyles(doc), TextBudget()
+    for child in body.iterchildren():
         if child.tag.endswith("}p"):
-            lines.append(_docx_paragraph_line(Paragraph(child, doc)))
+            lines.append(_docx_paragraph_line(child, styles))
         elif child.tag.endswith("}tbl"):
-            lines.extend(_docx_table_lines(Table(child, doc)))
+            lines.extend(_docx_table_lines(Table(child, doc), budget))
     return "\n".join(lines)
