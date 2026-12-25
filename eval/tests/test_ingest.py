@@ -242,6 +242,15 @@ class PdfRuledTables(unittest.TestCase):
             rows = self.rows(ruled_pdf(story))
             self.assertEqual(rows, [{"Gehege": f"Gehege {n}", "Reinigung": f"{n} Tage", "Kontrolle": f"Team {n}"} for n in range(1, 61)], repeat)
 
+    def test_table_over_many_pages_keeps_its_labels(self) -> None:
+        for first in (True, False):  # the table starts on the first page, or below a heading
+            def story(st, first=first):
+                from reportlab.platypus import Paragraph as P
+                rows = [["Gehege", "Reinigung", "Kontrolle"]] + [[f"Gehege {n}", f"{n % 7} Tage", f"Team {n % 5}"] for n in range(1, 131)]
+                return ([] if first else [P("§ 2 Reinigung", st["Heading2"])]) + [_grid(rows, [150, 150, 150])]
+            text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+            self.assertEqual([n for n in range(1, 131) if f"Gehege: Gehege {n} | Reinigung: {n % 7} Tage | Kontrolle: Team {n % 5}." not in text], [], first)
+
     def test_two_row_header_and_row_span(self) -> None:
         def story(st):
             rows = [["Artikel", "Preis", ""], ["", "netto", "brutto"], ["Brezel", "1 EUR", "1,07 EUR"], ["Semmel", "2 EUR", "2,14 EUR"]]
@@ -401,6 +410,17 @@ class PageFurniture(unittest.TestCase):
         self.assertIn("Futtermenge 90", self.flat(named))
         pages = ["Inhalt\n1. Zweck 3\n2. Pflege 4\n3. Haftung 5"] + [f"{t}\nDas regelt {w} im Park." for t, w in (("1. Zweck", "die Leitung"), ("2. Pflege", "das Team"), ("3. Haftung", "der Anhang"))]
         self.assertEqual([c["section"] for c in rag.chunk_document("\n\n\f\n".join(pages))[1]], ["§1 Zweck", "§2 Pflege", "§3 Haftung"])
+
+    def test_an_overview_of_values_without_pages_stays(self) -> None:
+        rest = "".join(f"## {t}\nDas regelt die Leitung.\n\n" for t in ("Mindestalter", "Gruppengröße", "Öffnung in Tagen"))
+        for rows in ("Mindestalter 12\nGruppengröße 24\nÖffnung in Tagen 90\n", "| Wert | Zahl |\n|---|---|\n| Mindestalter | 12 |\n| Gruppengröße | 24 |\n| Öffnung in Tagen | 90 |\n"):
+            text = f"## Übersicht\n{rows}\n{rest}"
+            self.assertEqual([n for n in ("12", "24", "90") if n not in self.flat(text)], [])
+
+    def test_a_short_value_at_every_page_edge_stays(self) -> None:
+        bodies = [f"Gehege {w}\nNach einem Ausfall läuft die Pumpe {w} wieder nach höchstens\n24 h" for w in ("Nord", "Süd", "Ost")]
+        self.assertEqual(self.flat("\n\n\f\n".join(bodies)).count("24 h"), 3)
+        self.assertEqual(rag.removed_lines("\n\n\f\n".join(f"Gehege {w}\n- {n} -" for n, w in enumerate(("Nord", "Süd", "Ost"), start=1))), 3)
 
     def test_a_short_rule_before_the_first_heading_stays(self) -> None:
         self.assertIn("Hunde nur an der Leine", self.flat("Hunde nur an der Leine.\n\n§ 1 Zweck\nDie Ordnung schützt die Tiere.\n"))

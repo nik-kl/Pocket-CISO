@@ -81,7 +81,7 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if buf:
             joined = buf[0]
             for nxt in buf[1:]:  # "Endgeräte-" + "Richtlinie" (line-break hyphen) → "Endgeräte-Richtlinie"
-                glue = re.search(r"\w-$", joined) and nxt[:1].isalnum() and not re.match(r"(?:und|oder|bzw|sowie|and|or)\b", nxt)
+                glue = re.search(r"\w-$", joined[-2:]) and nxt[:1].isalnum() and not re.match(r"(?:und|oder|bzw|sowie|and|or)\b", nxt)
                 joined = joined + nxt if glue else f"{joined} {nxt}"
             paras.append(joined)
             buf.clear()

@@ -11,6 +11,7 @@ from collections import Counter
 from .parse import CELL_BREAK, PAGE_FOOTER
 
 TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_SEP = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
 LINE = 300  # a printed line is shorter; longer ones are no entry of a table of contents
 EDGE = 12  # lines at the top and bottom of a page that can belong to a running header or footer
 TOC_LINE = re.compile(r"^(?P<title>.*?[^\W\d_].*?)(?:\s*(?:\.\s?){2,}\s*|\s+)(?P<page>\d{1,3})\s*$")
@@ -59,6 +60,11 @@ def _edges(page: list[str]) -> list[str]:
     return lines if len(lines) <= 2 * EDGE else lines[:EDGE] + lines[-EDGE:]
 
 
+def _tables(page: list[str]) -> list[list[int]]:
+    """Line numbers of each block of table rows. A label row goes only when its whole table is page furniture."""
+    return [list(g) for is_row, g in itertools.groupby(range(len(page)), key=lambda i: bool(TABLE_ROW.match(page[i]))) if is_row]
+
+
 def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
     """A line at a page edge that is the same (page number aside) on ≥ 3 and ≥ half of the pages stays only where it first
     occurs, so version, date and release survive once; a bare page number stays nowhere."""
@@ -75,29 +81,38 @@ def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
     def running(line: str) -> bool:
         return full[_key(line)] >= limit or heads[_head(line)] >= limit
 
+    def same_on(n: int, line: str) -> set[int]:
+        """Other pages (the first two) whose edge has the same line, a page number aside."""
+        same: set[int] = set()
+        total, most = sum(_numbers(line).elements()), _numbers(line).total()
+        for m, ln, s in where.get(_key(line), ()):
+            # sums first, a quick no for most pairs of a long document: each differing number is n - m higher
+            if m != n and (s == total or 1 <= (total - s) / (n - m) <= most) and _same(ln, line, n - m):
+                same.add(m)
+                if len(same) == 2:
+                    break
+        return same
+
     out = []
     for n, page in enumerate(pages):
         page = list(page)
         here: set[str] = set()
+        labels = {i for t in _tables(page) if any(TABLE_SEP.match(page[i]) for i in t[1:2]) and any(len(same_on(n, page[i])) < 2 for i in t[2:]) for i in t[:2]}
         for step in (1, -1):  # from the top edge inwards, then from the bottom edge
             idx = range(len(page)) if step == 1 else range(len(page) - 1, -1, -1)
             for i in idx:
                 if not page[i].strip():
                     continue
-                if not running(page[i]):
+                if i in labels or not running(page[i]):
                     break
                 key = _key(page[i])
                 bare = sum(c.isalpha() for c in key) < 4 and "§" not in key
-                same: set[int] = set()
-                total, most = sum(_numbers(page[i]).elements()), _numbers(page[i]).total()
-                for m, ln, s in where.get(key, ()):  # in page order: the first two are enough
-                    # sums first, a quick no for most pairs of a long document: each differing number is n - m higher
-                    if m != n and (s == total or 1 <= (total - s) / (n - m) <= most) and _same(ln, page[i], n - m):
-                        same.add(m)
-                        if len(same) == 2:
-                            break
+                same = same_on(n, page[i])
+                equal = any(_same(ln, page[i], 0) for m, ln, s in where.get(key, ()) if m != n and s == sum(_numbers(page[i]).elements()))
+                if bare and equal and _numbers(page[i]) and re.search(r"[^\W\d_]|%", page[i]):
+                    break  # "24 h" at the end of several pages is a value, a page number changes
                 # equal, or counting on ≥ 3 pages: two numbers can rise by chance
-                again = len(same) >= 2 or any(_same(ln, page[i], 0) for m, ln, s in where.get(key, ()) if m < n and s == total)
+                again = len(same) >= 2 or any(_same(ln, page[i], 0) for m, ln, s in where.get(key, ()) if m < n and s == sum(_numbers(page[i]).elements()))
                 if again and (bare or (key in seen and min(same) < n)):
                     page[i] = ""
                     removed += 1
@@ -195,9 +210,12 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
             continue
         end = block[-1][0]
         gone = [n for n, title in block if _squeeze(title) and later.text.find(_squeeze(title), later.after[end]) >= 0]
-        if len(gone) >= len(block) / 2 and _is_toc(lines, on_page[-1] > 0, end, block, later):
-            above = next((n for n in range(i - 1, -1, -1) if lines[n].strip()), None)
-            if above is not None and TOC_TITLE.match(lines[above].strip()):
+        above = next((n for n in range(i - 1, -1, -1) if lines[n].strip()), None)
+        named = above is not None and bool(TOC_TITLE.match(lines[above].strip()))
+        # without pages nothing tells a page number from a value: then its title or its leaders ("....") must
+        sure = on_page[-1] > 0 or named or sum(bool(re.search(r"(?:\.\s?){3,}", lines[n])) for n, _ in block) >= len(block) / 2
+        if sure and len(gone) >= len(block) / 2 and _is_toc(lines, on_page[-1] > 0, end, block, later):
+            if named:
                 gone.append(above)
             for n in gone:
                 out[n] = ""
