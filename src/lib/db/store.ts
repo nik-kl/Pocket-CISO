@@ -5,7 +5,7 @@ import crypto from "crypto";
 import { type DiffHunk, type LiveChunk, type Role, type StagedDiff } from "../mock-store";
 import { appendAudit } from "./audit";
 import { applyCredentialPolicy, configuredPasswordHash, ensureAuthSecret } from "./credentials";
-import { COLLECTION, DB_PATH, DEMO_MODE, Db, Meta, ago, g, nowIso, sha256 } from "./types";
+import { COLLECTION, DATA_DIR, DB_PATH, DEMO_MODE, Db, DbDamaged, INITIALIZED_PATH, Meta, ago, g, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Seed ───────────────────────── */
 
@@ -136,8 +136,13 @@ async function load(): Promise<Db> {
   await ensureAuthSecret();
   try {
     const raw = await fs.readFile(DB_PATH, "utf8");
-    const parsed = JSON.parse(raw) as Db;
-    if (!parsed.meta || !Array.isArray(parsed.live_chunks)) throw new Error("Datenbank-Schema ungültig: " + DB_PATH);
+    let parsed: Db;
+    try {
+      parsed = JSON.parse(raw) as Db;
+    } catch {
+      throw new DbDamaged("DB_CORRUPT", `Datenbank nicht lesbar: ${DB_PATH}`);
+    }
+    if (!parsed?.meta || !Array.isArray(parsed.live_chunks)) throw new DbDamaged("DB_CORRUPT", `Datenbank-Schema ungültig: ${DB_PATH}`);
     const beforeMigration = JSON.stringify(parsed);
     const db = migrate(parsed);
     applyCredentialPolicy(db);
@@ -145,11 +150,16 @@ async function load(): Promise<Db> {
     return db;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    if (!DEMO_MODE && (await wasInitialized())) throw new DbDamaged("DB_MISSING", `Datenbank fehlt, obwohl der Datenordner schon benutzt wurde: ${DB_PATH}`);
     const db = DEMO_MODE ? seedDb() : emptyDb();
+    console.warn(`[pocket-ciso] Neue ${DEMO_MODE ? "Demo-" : "leere "}Datenbank angelegt: ${DB_PATH}. Bei einem bestehenden System ist der Datenordner falsch eingestellt.`);
     await persist(db);
     return db;
   }
 }
+
+const exists = (p: string) => fs.access(p).then(() => true, () => false);
+const wasInitialized = async () => (await exists(INITIALIZED_PATH)) || exists(path.join(DATA_DIR, "vectors.json"));
 
 async function persist(db: Db): Promise<void> {
   await fs.mkdir(path.dirname(DB_PATH), { recursive: true, mode: 0o700 });
@@ -162,6 +172,7 @@ async function persist(db: Db): Promise<void> {
     await fh.close();
   }
   await fs.rename(tmp, DB_PATH);
+  if (!(await exists(INITIALIZED_PATH))) await fs.writeFile(INITIALIZED_PATH, `${nowIso()}\n`, { mode: 0o600 });
 }
 
 // Cross-process mutex (atomic mkdir) shared with the Python backend (engine/store.py → file_lock).

@@ -9,7 +9,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
-from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
+from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
 from .ingest.chunk import chunk_document
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
@@ -432,7 +432,37 @@ def stage_text(token: str | None, *, title: str, target_doc: str, new_text: str,
     return stage_document(token, doc_name=name, text=new_text, title=title, min_role=min_role, author=author, partial=True)
 
 
-def approve_diff(token: str | None, diff_id: str, override: bool = False, override_reason: str = "") -> dict[str, Any]:
+def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rule conflicts with chunks that went live after staging: documents imported together saw no live text to compare with.
+    No LLM (the DB lock is held). L3 clauses are compared only with an L3 document, as staging by L2 would: no new exposure."""
+    known = {c["chunkId"] for c in diff["conflicts"]} | set(diff.get("removedChunkIds", []))
+    own = {h["oldDocName"] for h in diff["hunks"] if h.get("oldDocName")} | {diff.get("replacesDoc")}
+    out: dict[str, dict[str, Any]] = {}
+    with VECTORS.lock:
+        VECTORS.reload()
+        vecs = VECTORS.vecs
+        for h in diff["hunks"]:
+            rank = max(ROLE_RANK["L2"], ROLE_RANK[h["minRole"]])
+            others = [c for c in live if c["docName"] not in own and c["id"] not in known and ROLE_RANK[c["minRole"]] <= rank]
+            mine = vecs.get(f"stg:{h['id']}")
+            scored = [(float(np.dot(mine, vecs[c["id"]])) if mine is not None and c["id"] in vecs else None, c) for c in others]
+            near = sorted((x for x in scored if x[0] is not None), key=lambda x: -x[0])[:3]  # same pre-selection as at staging
+            near = [x for x in near if x[0] >= params_for(VECTORS.engine or "")["conflict_sim"]] + [x for x in scored if x[0] is None]
+            for sim, c in near:
+                verdict = _rule_conflict(h["newContent"], c["content"])
+                shown = round(topical_overlap(h["newContent"], c["content"]) if sim is None else sim, 2)
+                if not verdict["has_conflict"] or (c["id"] in out and out[c["id"]]["similarity"] >= shown):
+                    continue
+                out[c["id"]] = {
+                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "quote": c["content"],
+                    "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
+                    "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules",
+                }
+    return sorted(out.values(), key=lambda c: -c["similarity"])
+
+
+def approve_diff(token: str | None, diff_id: str, override: bool = False, override_reason: str = "", min_role: str = "") -> dict[str, Any]:
+    """`min_role` sets the reading role of a NEW document (the inbox stages all of them as L2); an existing one changes its role by resubmitting it."""
     with locked_db() as db:
         actor = authorize(db, token, "L3", "approve", diff_id)
         idx = next((i for i, d in enumerate(db["staged_diffs"]) if d["id"] == diff_id and d["status"] == "pending"), -1)
@@ -452,6 +482,11 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         if stale:
             append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", "Staging-Basis ist nicht mehr aktuell")
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
+        found = approval_conflicts(diff, db["live_chunks"])
+        if found:  # stops even an override: nobody has seen these yet; the next attempt knows them
+            diff["conflicts"] += found
+            append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", f"{len(found)} neue(r) Konflikt(e) seit dem Staging: {', '.join(c['id'] for c in found)}")
+            raise ApiError(409, "CONFLICTS_ADDED", f"{len(found)} neue(r) Konflikt(e) mit inzwischen freigegebenen Dokumenten. Bitte prüfen und erneut freigeben.")
         open_conflicts = []
         for conflict in diff["conflicts"]:
             if conflict["status"] == "open" or conflict.get("kind"):  # draft, truncated or downgrade: only an override releases it
@@ -467,6 +502,20 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         override_note = (override_reason or "").strip()[:500]
         if open_conflicts and len(override_note) < 10:
             raise ApiError(400, "OVERRIDE_REASON_REQUIRED", "Für einen Override ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+
+        role_note = ""
+        staged_role = max((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__)
+        if min_role and min_role != staged_role:
+            if min_role not in ROLE_RANK:
+                raise ApiError(400, "BAD_ROLE", "Ungültige Min-Role.")
+            if diff.get("replacesDoc") or any(h.get("oldChunkId") or h.get("oldMinRole") for h in diff["hunks"]):
+                raise ApiError(400, "ROLE_FIXED", "Die Leserolle eines bestehenden Dokuments ändert man, indem man es mit der neuen Rolle erneut einreicht.")
+            # the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
+            if ROLE_RANK[min_role] < ROLE_RANK[staged_role] and not (diff["author"] == CONNECTOR_AUTHOR and staged_role == "L2") and len(override_note) < 10:
+                raise ApiError(400, "ROLE_REASON_REQUIRED", f"Eingereicht als {staged_role}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+            for h in diff["hunks"]:
+                h["minRole"] = min_role
+            role_note = f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
         superseded, moved = 0, 0
         ts = now_iso()
@@ -514,5 +563,5 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         else:
             resolution = "keine Konflikte"
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
-                     f"{len(diff['hunks'])} Chunk(s) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}")
+                     f"{len(diff['hunks'])} Chunk(s) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}")
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

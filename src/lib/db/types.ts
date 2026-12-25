@@ -43,12 +43,20 @@ export interface Actor {
   role: Role;
 }
 
+export const CONNECTOR_AUTHOR = "Auto-Connector (watched_inbox)";
 export const COLLECTION = "policies_live_v1";
 export const GENESIS = "0".repeat(64);
 export const AUDIT_SNAPSHOT_LIMIT = 200; // full log is available via export_report; the chain is always verified over all entries
 export const TOKEN_TTL_MS = 8 * 3600 * 1000;
 export const DB_PATH = path.join(process.env.POCKET_CISO_DATA_DIR ?? path.join(process.cwd(), "data"), "pocket-ciso-db.json");
 export const DATA_DIR = path.dirname(DB_PATH);
+// Written with the first save and never removed: a data folder that carries it (or Python's vectors) but no database has lost it.
+export const INITIALIZED_PATH = path.join(DATA_DIR, ".db-initialized");
+export class DbDamaged extends Error {
+  constructor(public code: "DB_MISSING" | "DB_CORRUPT", message: string) {
+    super(message);
+  }
+}
 export const AUTH_SECRET_PATH = path.join(DATA_DIR, ".auth-secret");
 const IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.POCKET_CISO_ENV === "production";
 export const DEMO_MODE = !IS_PRODUCTION && (process.env.POCKET_CISO_DEMO === "1" || process.env.POCKET_CISO_DEMO_MODE === "1");

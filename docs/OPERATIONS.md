@@ -117,6 +117,11 @@ curl -s http://127.0.0.1:8000/health
   `EMBED_MODEL`) ist auf dem Server nicht installiert. Abfragen und Importe antworten dann mit 503
   `MODEL_NOT_INSTALLED`; es wird nie ersatzweise ein anderes Modell verwendet. Abhilfe: Modellnamen prüfen oder das
   Modell laden.
+- `"status": "db_error"` mit `error`: Die Datenbank fehlt, obwohl der Datenordner schon benutzt wurde (`DB_MISSING`), oder sie
+  ist nicht lesbar (`DB_CORRUPT`). Gateway und Engine antworten dann mit einem Fehler und legen **keine** neue Datenbank
+  an. Abhilfe: Datenordner prüfen, sonst Sicherung einspielen (Abschnitt 8). Erkannt wird das an `.db-initialized` oder
+  `vectors.json` im Datenordner. Zeigt `POCKET_CISO_DATA_DIR` auf einen ganz leeren Ordner, sieht das wie ein erster Start
+  aus: Dann steht nur `Neue leere Datenbank angelegt: <Pfad>` im Log des Gateways.
 - `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
 
 ## 8. Sicherung

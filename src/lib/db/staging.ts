@@ -5,7 +5,7 @@ import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
 import { LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
-import { Actor, COLLECTION, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
+import { Actor, COLLECTION, CONNECTOR_AUTHOR, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
 
 /* ───────────────────────── Pipeline A: staging, merge, reject ───────────────────────── */
 
@@ -95,7 +95,7 @@ function releaseStatus(docName: string, title: string, text: string): string | n
   return null;
 }
 
-function sameSeries(a: string, b: string): boolean {
+export function sameSeries(a: string, b: string): boolean {
   const sa = seriesTokens(a);
   const sb = seriesTokens(b);
   if (!sa.size || !sb.size) return false;
@@ -254,7 +254,7 @@ export async function stagePolicy(token: string | null, p: { title: string; targ
   });
 }
 
-export function approveDiff(token: string | null, diffId: string, override: boolean, overrideReason = ""): Promise<R<{ merged: number; superseded: number; docName: string }>> {
+export function approveDiff(token: string | null, diffId: string, override: boolean, overrideReason = "", minRole = ""): Promise<R<{ merged: number; superseded: number; docName: string }>> {
   return transact((db) => {
     const a = authorize(db, token, "L3", "approve", diffId);
     if (isFail(a)) return a;
@@ -272,6 +272,19 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" });
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }
+    // documents imported together saw no live text to compare with: check against what went live since (mirrors approval_conflicts in engine/staging.py)
+    const known = new Set([...diff.conflicts.map((c) => c.chunkId), ...(diff.removedChunkIds ?? [])]);
+    const own = new Set([diff.replacesDoc, ...diff.hunks.map((h) => h.oldDocName)].filter((x): x is string => !!x));
+    const found = new Map<string, Conflict>();
+    for (const h of diff.hunks) // L3 clauses only for an L3 document: a conflict must not show them to L2
+      for (const c of detectConflicts(db, h.newContent, [...known], own, "", Math.max(ROLE_RANK.L2, ROLE_RANK[h.minRole])))
+        if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, c);
+    if (found.size) { // stops even an override: nobody has seen these yet; the next attempt knows them
+      const added = [...found.values()].sort((x, y) => y.similarity - x.similarity);
+      diff.conflicts.push(...added);
+      appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: `${added.length} neue(r) Konflikt(e) seit dem Staging: ${added.map((c) => c.id).join(", ")}` });
+      return fail(409, "CONFLICTS_ADDED", `${added.length} neue(r) Konflikt(e) mit inzwischen freigegebenen Dokumenten. Bitte prüfen und erneut freigeben.`);
+    }
     const open = diff.conflicts.filter((c) => {
       if (c.status === "open" || c.kind) return true; // draft, truncated or downgrade: only an override releases it
       const ticket = c.ticketId ? db.tickets.find((t) => t.id === c.ticketId) : null;
@@ -283,6 +296,20 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     }
     const overrideNote = String(overrideReason ?? "").trim().slice(0, 500);
     if (open.length && overrideNote.length < 10) return fail(400, "OVERRIDE_REASON_REQUIRED", "Für einen Override ist eine Begründung (mind. 10 Zeichen) erforderlich.");
+
+    // the reading role of a NEW document may be set here (the inbox stages all of them as L2); mirrors approve_diff in engine/staging.py
+    let roleNote = "";
+    const stagedRole = diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
+    if (minRole && minRole !== stagedRole) {
+      if (!Object.hasOwn(ROLE_RANK, minRole)) return fail(400, "BAD_ROLE", "Ungültige Min-Role.");
+      if (diff.replacesDoc || diff.hunks.some((h) => h.oldChunkId || h.oldMinRole))
+        return fail(400, "ROLE_FIXED", "Die Leserolle eines bestehenden Dokuments ändert man, indem man es mit der neuen Rolle erneut einreicht.");
+      // the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
+      if (ROLE_RANK[minRole as Role] < ROLE_RANK[stagedRole] && !(diff.author === CONNECTOR_AUTHOR && stagedRole === "L2") && overrideNote.length < 10)
+        return fail(400, "ROLE_REASON_REQUIRED", `Eingereicht als ${stagedRole}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.`);
+      for (const h of diff.hunks) h.minRole = minRole as Role;
+      roleNote = `; Leserolle ${stagedRole} → ${minRole}${overrideNote ? ` (Begründung: ${overrideNote})` : ""}`;
+    }
 
     let superseded = 0;
     const ts = nowIso();
@@ -311,7 +338,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }

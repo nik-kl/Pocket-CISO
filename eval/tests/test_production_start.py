@@ -135,6 +135,38 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn("GAMMA", seen_by_l2())
             self.assertIn("Konten.md", seen_by_l2())  # control: L2 still sees what it may read
 
+    def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:  # Node engine, mirrors FirstImport
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            (inbox / "A_Kennwortregel.md").write_text("## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", encoding="utf-8")
+            (inbox / "B_Endgeraete.md").write_text("## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n", encoding="utf-8")
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            a, b = (x["diffId"] for x in post({"action": "sync_inbox"}, l3)[1]["report"]["staged"])
+            self.assertEqual(post({"action": "approve", "diffId": a, "minRole": "L1"}, l3)[0], 200)
+            retry = {"action": "approve", "diffId": b, "override": True, "overrideReason": "Gilt bis zur Überarbeitung"}
+            self.assertEqual(post(retry, l3)[1].get("code"), "CONFLICTS_ADDED")
+            self.assertEqual(post(retry, l3)[0], 200)
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(c["minRole"] for c in db["live_chunks"]), ["L1", "L2"])
+            l3_doc = {"action": "stage_policy", "title": "Vorstandsregel", "targetDoc": "Vorstandsregel_v1.md", "newText": "## §1 Tresor\nDer Tresor wird täglich geprüft.", "minRole": "L3"}
+            self.assertEqual(post({"action": "approve", "diffId": post(l3_doc, l3)[1]["diff"]["id"]}, l3)[0], 200)
+            (inbox / "Vorstandsregel_v2.md").write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+            post({"action": "sync_inbox"}, l3)
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual([(d["replacesDoc"], d["hunks"][0]["minRole"]) for d in db["staged_diffs"]], [("Vorstandsregel_v1.md", "L3")])
+
+    def test_lost_or_damaged_database_is_not_replaced_by_an_empty_one(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            path = data / "pocket-ciso-db.json"
+            question = {"action": "query", "question": "Wie lang muss ein Passwort sein?"}
+            path.write_text('{"meta":', encoding="utf-8")
+            self.assertEqual([post(question)[i] if i == 0 else post(question)[1]["code"] for i in (0, 1)], [503, "DB_CORRUPT"])
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"meta":')
+            path.unlink()
+            self.assertEqual(post(question)[1]["code"], "DB_MISSING")
+            self.assertFalse(path.exists())
+
     def test_import_still_running_is_no_timeout_error(self) -> None:
         """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""
         class Slow(http.server.BaseHTTPRequestHandler):

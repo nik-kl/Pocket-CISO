@@ -10,6 +10,7 @@ import httpx
 from unittest import mock
 
 from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, token
+from engine.config import CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DB_PATH, INBOX_DIR
 
 
 class AuditParity(unittest.TestCase):
@@ -163,6 +164,95 @@ class RoleChanges(unittest.TestCase):
         diff = rag.stage_document(None, doc_name="Werkstatt_v2.md", text=self.DOC.replace("Karte", "Ausweis"), min_role="L2",
                                   as_actor={"email": "auto-connector@watched_inbox", "role": "L2"}, connector={"file": "Werkstatt_v2.md", "sha256": "0" * 64, "trigger": "t"})["diff"]
         self.assertEqual([(h["minRole"], h["oldMinRole"]) for h in diff["hunks"]], [("L1", "L1")])
+
+
+class FirstImport(unittest.TestCase):
+    """Documents staged together: nothing was live to compare with, so the approval checks against what went live since."""
+
+    def setUp(self) -> None:
+        fresh_db([])
+        rag.VECTORS.__init__()
+
+    def stage(self, name: str, text: str, role: str = "L2", **kw: object) -> str:
+        return rag.stage_document(token("L3"), doc_name=name, text=text, min_role=role, **kw)["diff"]["id"]
+
+    def test_second_document_is_stopped_once_with_the_new_conflict(self) -> None:
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        c = self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n")
+        rag.approve_diff(token("L3"), a)
+        for override in (True, False):  # nobody has seen the conflict yet, so an override does not skip it; then it is an ordinary one
+            with self.assertRaises(rag.ApiError) as ctx:
+                rag.approve_diff(token("L3"), b, override=override, override_reason="Blind bestätigt ohne Ansicht")
+            self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED" if override else "CONFLICT_UNRESOLVED")
+        conflict, = next(d for d in rag.read_db()["staged_diffs"] if d["id"] == b)["conflicts"]
+        self.assertEqual((conflict["docName"], conflict["minRole"], conflict["status"]), ("Kennwortregel.md", "L2", "open"))
+        rag.approve_diff(token("L3"), b, override=True, override_reason="Gilt bis zur Überarbeitung")
+        rag.approve_diff(token("L3"), c)  # unrelated: no conflict
+
+    def test_l3_clause_is_not_written_into_an_l2_diff(self) -> None:
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", "L3")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        rag.approve_diff(token("L3"), a)
+        rag.approve_diff(token("L3"), b)
+
+    def test_missing_vectors_do_not_hide_a_conflict(self) -> None:
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        rag.approve_diff(token("L3"), a)
+        (rag.DATA_DIR / "vectors.json").unlink()
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b)
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+
+    def test_inbox_keeps_a_new_version_of_an_l3_document_at_l3(self) -> None:
+        rag.approve_diff(token("L3"), self.stage("Vorstandsregel_v1.md", "## §1 Tresor\nDer Tresor wird täglich geprüft.\n", "L3"))
+        INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        for name in ("Vorstandsregel_v2.md", "Besucher.md"):
+            f = INBOX_DIR / name
+            f.write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+            self.addCleanup(f.unlink)
+        rag.sync_watched_inbox(token("L2"))
+        diffs = {d["docName"]: d for d in rag.read_db()["staged_diffs"]}
+        self.assertEqual({n: d["hunks"][0]["minRole"] for n, d in diffs.items()}, {"Vorstandsregel_v2.md": "L3", "Besucher.md": "L2"})
+        self.assertEqual(diffs["Vorstandsregel_v2.md"]["replacesDoc"], "Vorstandsregel_v1.md")
+
+    def test_reading_role_of_a_new_document_is_set_at_approval(self) -> None:
+        text = "## §1 Empfang\nBesucher melden sich am Empfang an.\n"
+        inbox = rag.stage_document(None, doc_name="Besucher.md", text=text, min_role="L2", author=CONNECTOR_AUTHOR, as_actor=CONNECTOR_ACTOR)["diff"]["id"]
+        rag.approve_diff(token("L3"), inbox, min_role="L1")  # the connector's L2 is a default: no reason needed
+        self.assertEqual([c["minRole"] for c in rag.read_db()["live_chunks"]], ["L1"])
+        self.assertIn("Leserolle L2 → L1", rag.read_db()["audit_logs"][-1]["detail"])
+        update = self.stage("Besucher.md", text.replace("Empfang an", "Portier an"), "L1")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), update, min_role="L3")
+        self.assertEqual(ctx.exception.code, "ROLE_FIXED")
+        chosen = self.stage("Tresor.md", "## §1 Schlüssel\nDer Tresorschlüssel liegt beim Vorstand.\n", "L3")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), chosen, min_role="L1")
+        self.assertEqual(ctx.exception.code, "ROLE_REASON_REQUIRED")
+        rag.approve_diff(token("L3"), chosen, min_role="L2", override_reason="Mit dem Vorstand abgestimmt")
+        self.assertIn("Mit dem Vorstand abgestimmt", rag.read_db()["audit_logs"][-1]["detail"])
+
+
+class LostDatabase(unittest.TestCase):
+    def test_first_start_lost_and_damaged_are_told_apart(self) -> None:
+        from engine.api import service_status
+        fresh_db([])
+        DB_PATH.unlink()
+        self.assertEqual((service_status()["status"], service_status()["dbReady"]), ("ok", False))  # first start
+        marker = rag.DATA_DIR / ".db-initialized"
+        marker.touch()
+        self.addCleanup(lambda: marker.unlink(missing_ok=True))
+        self.assertEqual(service_status()["status"], "db_error")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.read_db()
+        self.assertEqual(ctx.exception.code, "DB_MISSING")
+        for broken in (b'{"meta":', b"\xff\xfe\x00"):
+            DB_PATH.write_bytes(broken)
+            with self.assertRaises(rag.ApiError) as ctx:
+                rag.read_db()
+            self.assertEqual((ctx.exception.code, service_status()["status"]), ("DB_CORRUPT", "db_error"))
 
 
 class InjectionAtImport(unittest.TestCase):

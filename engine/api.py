@@ -89,6 +89,7 @@ class StageTextBody(BaseModel):
 class ApproveBody(BaseModel):
     override: bool = False
     overrideReason: str = Field(default="", max_length=500)
+    minRole: str = ""
 
 
 MAX_REQUEST_BYTES = rag.MAX_UPLOAD_BYTES + 256 * 1024
@@ -98,13 +99,19 @@ def service_status() -> dict:
     """GET /health payload: Ollama models, DB readiness, vector and chunk counts."""
     names = rag.OLLAMA.tags()
     missing = rag.OLLAMA.missing()  # configured but not installed: queries answer 503 MODEL_NOT_INSTALLED until this is fixed
+    db_error = None
     try:
         db: dict | None = rag.read_db()
-    except rag.ApiError:
+    except rag.ApiError as e:
         db = None
+        if e.code != "DB_NOT_READY":  # a first start has no database yet; a lost or damaged one is an error
+            db_error = e
+    errors = [f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert."] if missing else []
+    if db_error:
+        errors.insert(0, f"{db_error.code}: {db_error.error}")
     return {
-        "ok": True, "status": "config_error" if missing else "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
-        **({"error": f"Konfigurationsfehler: {', '.join(missing)} ist auf dem LLM-Server nicht installiert."} if missing else {}),
+        "ok": True, "status": "db_error" if db_error else "config_error" if missing else "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
+        **({"error": " ".join(errors)} if errors else {}),
         "dbReady": db is not None,
         "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or [],
                    "missingModels": missing},
@@ -191,7 +198,7 @@ def sync_inbox(authorization: str | None = Header(default=None)) -> dict:
 
 @app.post("/approve/{diff_id}")
 def approve(diff_id: str, body: ApproveBody | None = None, authorization: str | None = Header(default=None)) -> dict:
-    return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "")
+    return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
 
 
 if __name__ == "__main__":

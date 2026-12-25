@@ -33,6 +33,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [overrideReasons, setOverrideReasons] = useState<Record<string, string>>({});
   const [approveOpen, setApproveOpen] = useState(false);
+  const [approveRole, setApproveRole] = useState<Role | null>(null); // null = as staged
+  const [roleReason, setRoleReason] = useState("");
   const [rejectOpen, setRejectOpen] = useState(false);
   const [stageOpen, setStageOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -74,10 +76,16 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
     await refresh();
   };
 
+  // Only a new document gets its reading role here (the inbox stages all of them as L2); an existing one is resubmitted with the new role.
+  const isNewDoc = !!selected && !selected.replacesDoc && selected.hunks.every((h) => !h.oldChunkId && !h.oldMinRole);
+  const stagedRole = (selected?.hunks ?? []).reduce<Role>((r, h) => (ROLE_RANK[h.minRole] > ROLE_RANK[r] ? h.minRole : r), "L1");
+  const readRole = approveRole ?? stagedRole;
+  const approveReason = openConflicts.length ? overrideReason : roleReason;
+
   const approve = async () => {
     if (!selected) return;
     setBusy("approve");
-    const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason }, session.token);
+    const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason: approveReason, ...(isNewDoc ? { minRole: readRole } : {}) }, session.token);
     setBusy(null);
     setApproveOpen(false);
     if (r.ok) notify(`${r.docName} gemerged: ${r.merged} Chunk(s) live, ${r.superseded} ersetzt.`, "ok");
@@ -254,7 +262,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                     <Button variant="outline" disabled={!canApprove} onClick={() => setRejectOpen(true)}>
                       <X size={14} /> Reject / Request Changes
                     </Button>
-                    <Button variant="success" disabled={!canApprove || mergeBlocked} onClick={() => setApproveOpen(true)}>
+                    <Button variant="success" disabled={!canApprove || mergeBlocked} onClick={() => { setApproveRole(null); setRoleReason(""); setApproveOpen(true); }}>
                       <GitMerge size={14} /> Approve &amp; Merge to Production DB
                     </Button>
                   </div>
@@ -290,6 +298,23 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
           <span className="font-mono text-fg">{selected?.docName}</span> wird aus dem Staging in <span className="font-mono text-fg">{selected?.targetCollection}</span> übernommen.
           Der Chat antwortet danach auf Basis der neuen Version; ersetzte Chunks werden entfernt.
         </p>
+        {isNewDoc && (
+          <div>
+            <div className="mb-1 text-xs font-medium text-faint">Wer darf dieses Dokument lesen?</div>
+            <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
+              {(["L1", "L2", "L3"] as Role[]).map((r) => (
+                <button key={r} type="button" role="radio" aria-checked={readRole === r} onClick={() => setApproveRole(r)}
+                  className={`rounded-md px-3 py-1 text-xs transition-colors ${readRole === r ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
+                  {{ L1: "L1 · alle", L2: "L2 · IT und CISO", L3: "L3 · nur CISO" }[r]}
+                </button>
+              ))}
+            </div>
+            {ROLE_RANK[readRole] < ROLE_RANK[stagedRole] && openConflicts.length === 0 && (
+              <textarea aria-label="Begründung für die niedrigere Leserolle" value={roleReason} onChange={(e) => setRoleReason(e.target.value)} rows={2} maxLength={500} className={inputCls}
+                placeholder={`Eingereicht als ${stagedRole}: Begründung für ${readRole} (wird auditiert; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
+            )}
+          </div>
+        )}
         {openConflicts.length > 0 && (
           <p className="flex gap-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-warn-fg">
             <AlertTriangle size={16} className="mt-0.5 shrink-0" />

@@ -184,6 +184,12 @@ const reply = (out: { ok: boolean; status?: number; code?: string; error?: strin
     ? NextResponse.json({ ...out, status: undefined, served }, { headers: NO_STORE })
     : NextResponse.json({ ok: false, code: out.code, error: out.error, served }, { status: out.status ?? 400, headers: NO_STORE });
 
+// A lost or unreadable database is never replaced by an empty one: say so, paths stay in the server log.
+const damagedReply = (e: unknown): NextResponse | null =>
+  e instanceof db.DbDamaged
+    ? reply({ ok: false, status: 503, code: e.code, error: `Die Datenbank ${e.code === "DB_MISSING" ? "fehlt" : "ist beschädigt"}. Es wurde nichts überschrieben. Bitte die Administration informieren: Datenordner prüfen oder Sicherung einspielen (Betriebsanleitung, Abschnitt 8).` })
+    : null;
+
 const configurationReply = (error: unknown): NextResponse | null => {
   if (!(error instanceof Error)) return null;
   if (!/POCKET_CISO|Auth-Secret|Nicht-Demo-Modus/.test(error.message)) return null;
@@ -234,7 +240,7 @@ export async function GET(req: NextRequest) {
   } catch (e) {
     console.error("[api/v1 GET]", e);
     if (e instanceof Error && /Datenbank ist gesperrt/.test(e.message)) return NextResponse.json({ ok: false, code: "DB_LOCKED", error: "Die Datenbank ist gerade gesperrt." }, { status: 503, headers: NO_STORE });
-    return configurationReply(e) ?? NextResponse.json({ ok: false, code: "INTERNAL", error: "Interner Fehler." }, { status: 500 });
+    return damagedReply(e) ?? configurationReply(e) ?? NextResponse.json({ ok: false, code: "INTERNAL", error: "Interner Fehler." }, { status: 500 });
   }
 }
 
@@ -336,8 +342,8 @@ export async function POST(req: NextRequest) {
 
       case "approve":
         return (
-          (await viaPython(`/approve/${encodeURIComponent(s("diffId"))}`, jsonInit(token, { override: body.override === true, overrideReason: s("overrideReason") }), APPROVE_TIMEOUT_MS, false)) ??
-          reply(await db.approveDiff(token, s("diffId"), body.override === true, s("overrideReason")))
+          (await viaPython(`/approve/${encodeURIComponent(s("diffId"))}`, jsonInit(token, { override: body.override === true, overrideReason: s("overrideReason"), minRole: s("minRole") }), APPROVE_TIMEOUT_MS, false)) ??
+          reply(await db.approveDiff(token, s("diffId"), body.override === true, s("overrideReason"), s("minRole")))
         );
 
       default: return reply({ ok: false, status: 400, code: "UNKNOWN_ACTION", error: "Unbekannte Aktion." });
@@ -345,6 +351,6 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     console.error("[api/v1 POST]", e);
     if (e instanceof Error && /Datenbank ist gesperrt/.test(e.message)) return reply({ ok: false, status: 503, code: "DB_LOCKED", error: "Die Datenbank ist gerade gesperrt. Bitte erneut versuchen." });
-    return configurationReply(e) ?? reply({ ok: false, status: 500, code: "INTERNAL", error: "Interner Fehler." });
+    return damagedReply(e) ?? configurationReply(e) ?? reply({ ok: false, status: 500, code: "INTERNAL", error: "Interner Fehler." });
   }
 }
