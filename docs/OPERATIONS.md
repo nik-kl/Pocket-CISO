@@ -277,6 +277,8 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
 - `next` ist exakt gepinnt (16.4.5, Stand 2026-12-13: `npm audit` ohne Befund; 16.0.0–16.4.4 waren betroffen).
   Updates nie automatisch und nie per `next upgrade`: nach `npm install next@<gepatchte Version> --save-exact` die Engine-Tests
   (`npm run test:engine`), `npx tsc --noEmit`, `npm run build` und einen Eval-Lauf im Modus `node` ausführen.
+- Die Python-Pakete stehen mit genauer Version in `engine/constraints.txt`; `pip install -r engine/requirements.txt` hält sich daran.
+  Erneuern nur bewusst, mit denselben Tests.
 - Modelle nie nebenbei aktualisieren: Ein neuer Digest ist eine neue Basislinie (Abschnitt 2).
 
 ## 11. Bekannte Grenzen
