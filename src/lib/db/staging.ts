@@ -139,6 +139,10 @@ function authorLabel(a: Actor, p: StageInput): string {
   return (p.trustedAuthor ? p.author : `${base} · angegeben: ${p.author}`).slice(0, 120);
 }
 
+// A heading without its number, part and spelling: "§4 Erlaubt" = "7. ERLAUBT:", but not "§4 Verboten".
+const headingWords = (section: string) => (norm(section.replace(/^§\S+\s*/, "").replace(/\s*\(Teil \d+\)$/, "")).match(/[\p{L}\p{N}\p{S}]+/gu) ?? []).join(" ");
+const stagedText = (hunks: DiffHunk[]) => JSON.stringify(hunks.map((h) => [h.section, h.minRole, h.newContent]));
+
 const MAX_STAGE_CHUNKS = 1000; // per document; more is reported as a conflict, never cut silently (same in engine/staging.py)
 
 // Core of Pipeline A inside an open transaction (shared by manual staging and the watched-inbox connector).
@@ -188,7 +192,8 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     const oldMinRole = old?.minRole ?? seriesRoles[0] ?? null;
     // the inbox names no role: a new version keeps the role of what it replaces
     const minRole = p.trustedAuthor ? (old?.minRole ?? seriesRoles.at(-1) ?? p.minRole) : p.minRole;
-    if (old && old.content.trim() === ch.content.trim()) {
+    const sameHeading = !!old && (ch.section.startsWith("§0 Vorbemerkung") || headingWords(old.section) === headingWords(ch.section));
+    if (old && sameHeading && old.content.trim() === ch.content.trim()) {
       if (old.minRole === minRole) return void unchanged++;
       roleChanges++;
     }
@@ -236,7 +241,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
-  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && d.sha256 === diff.sha256 && d.author === diff.author);
+  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && stagedText(d.hunks) === stagedText(hunks) && d.author === diff.author);
   if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);

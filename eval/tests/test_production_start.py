@@ -489,6 +489,35 @@ class ProductionStart(unittest.TestCase):
             other = stage("Kantine.md", 60, "L1", "L2")  # control: another document is free
             self.assertNotEqual(approve(other)[1].get("code"), "ROLE_REASON_REQUIRED")
 
+    def test_a_changed_heading_is_a_change(self) -> None:  # Node engine
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+
+            def submit(*headings: str) -> dict:
+                rules = ("Private USB-Sticks am Arbeitsplatz.", "Besucher am Empfang mit Ausweis.")
+                (inbox / "Regeln.md").write_text("".join(f"## {h}\n{r}\n\n" for h, r in zip(headings, rules)), encoding="utf-8")
+                return post({"action": "sync_inbox"}, l3)[1]["report"]
+
+            def pending() -> list[dict]:
+                db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+                return [d for d in db["staged_diffs"] if d["status"] == "pending"]
+
+            first = submit("§4 Erlaubt", "§5 Empfang")["staged"][0]["diffId"]
+            self.assertEqual(post({"action": "approve", "diffId": first, "minRole": "L1"}, l3)[0], 200)
+            for same in (("§7 Erlaubt", "§8 Empfang"), ("4. ERLAUBT:", "5) empfang")):  # numbering and spelling only
+                self.assertEqual(submit(*same)["skipped"], [{"file": "Regeln.md", "reason": "identisch mit der Live-Version"}], same)
+            submit("§4 Verboten", "§5 Empfang")
+            [diff] = pending()
+            self.assertEqual([(h["oldSection"], h["section"]) for h in diff["hunks"]], [("§4 Erlaubt", "§4 Verboten")])
+            self.assertEqual(diff["removedChunkIds"], [])
+
+            # the same text once more under another heading or role is not the diff that already waits
+            stage = lambda heading, role: post({"action": "stage_policy", "title": "Test", "targetDoc": "Neu.md", "newText": f"## §1 {heading}\nDrohnenflüge über dem Gelände.", "minRole": role}, l3)[1]["diff"]["id"]  # noqa: E731
+            ids = [stage("Erlaubt", "L1"), stage("Verboten", "L1"), stage("Verboten", "L3"), stage("Verboten", "L3")]
+            self.assertEqual((len(set(ids)), ids[2] == ids[3]), (3, True))
+
     def test_question_notices_a_changed_database_file(self) -> None:
         """The gateway parses the file before a question only when it changed; a lost or damaged one is still reported."""
         class Engine(http.server.BaseHTTPRequestHandler):
