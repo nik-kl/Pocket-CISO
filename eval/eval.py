@@ -255,9 +255,21 @@ def approve_pending(rag: Any, say: Any) -> None:
         if any(c.get("kind") == "draft" for c in d["conflicts"]):  # the CISO does not release a document marked as a draft
             say(f"not approved (marked as not released): {d['docName']}")
             continue
-        override = bool(d["conflicts"])
-        out = rag.approve_diff(l3, d["id"], override=override, override_reason=OVERRIDE_REASON if override else "")
-        say(f"approved {d['docName']}: {out['merged']} chunk(s), {len(d['conflicts'])} conflict(s){' (override)' if override else ''}")
+        note = ""
+        if d.get("replacement") != "replaces":  # every file is a document of its own unless its name is the same
+            similar = rag.similar_docs(d, rag.read_db()["live_chunks"])
+            rag.decide_replacement(l3, d["id"], None, similar)
+            note = f", own document beside {', '.join(similar)}" if similar else ""
+        for last in (False, True):  # conflicts with documents released since stop the first attempt
+            d = next(x for x in rag.read_db()["staged_diffs"] if x["id"] == d["id"])
+            override = bool(d["conflicts"])
+            try:
+                out = rag.approve_diff(l3, d["id"], override=override, override_reason=OVERRIDE_REASON)
+                break
+            except rag.ApiError as e:
+                if last or e.code != "CONFLICTS_ADDED":
+                    raise
+        say(f"approved {d['docName']}: {out['merged']} chunk(s), {len(d['conflicts'])} conflict(s){' (override)' if override else ''}{note}")
 
 
 def build_corpus(rag: Any, workdir: Path, say: Any, spec: dict[str, Any]) -> None:

@@ -12,7 +12,7 @@ from .config import (
 from .ingest.isolated import parse_upload
 from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
-from .staging import _name_taken, drop_stale_connector_drafts, name_words, same_series, stage_document, stale_connector_draft
+from .staging import drop_stale_connector_drafts, same_series, stage_document, stale_connector_draft
 from .store import append_audit, authorize, locked_db, read_db
 
 
@@ -36,15 +36,12 @@ def _remember_ingested(file: str, digest: str, doc_name: str) -> None:
         db["meta"].setdefault("ingestedFiles", {})[file] = digest
 
 
-def _remember_failed(file: str, digest: str, error: str, code: str = "") -> str:
+def _remember_failed(file: str, digest: str, error: str) -> str:
     """The file itself is the problem: remembered with its hash and audited once, tried again only after it changes."""
     with locked_db() as db:
-        db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error, **({"code": code} if code == "NAME_TAKEN" else {})}
+        db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error}
         db["meta"].get("ingestedFiles", {}).pop(file, None)
-        if drop_stale_connector_drafts(db, safe_doc_name(file)):  # it may come from another file of the same safe name: that one is read again
-            for other in [f for f in db["meta"].get("ingestedFiles", {}) if safe_doc_name(f) == safe_doc_name(file)]:
-                del db["meta"]["ingestedFiles"][other]
-        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", "Nicht eingereicht" if code == "NAME_TAKEN" else error)  # L2 reads the audit
+        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", error)
     return error
 
 
@@ -52,7 +49,7 @@ def _inbox_role(db: dict[str, Any], doc_name: str) -> str:
     """L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role."""
     l3 = {c["docName"] for c in db["live_chunks"] if c["minRole"] == "L3"}
     l3 |= {d["docName"] for d in db["staged_diffs"] if d["status"] == "pending" and any(h["minRole"] == "L3" for h in d["hunks"])}
-    return "L3" if any(same_series(n, doc_name) or name_words(n) == name_words(doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
+    return "L3" if any(same_series(n, doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
 
 
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
@@ -72,7 +69,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     if not refresh and any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
         return "skipped", "bereits in der Staging-Queue"
     known = db["meta"].get("failedFiles", {}).get(name)
-    if known and known["sha256"] == digest and (known.get("code") != "NAME_TAKEN" or _name_taken(doc_name, [], db["live_chunks"])):
+    if known and known["sha256"] == digest:
         return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
     if INTERRUPTED.get(digest, 0) >= MAX_INTERRUPTIONS:
         return "failed", f"Lesen {MAX_INTERRUPTIONS}-mal abgebrochen. Neuer Versuch nach einem Neustart der Engine oder einer Änderung der Datei."
@@ -88,8 +85,8 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
-            if e.status < 500 and (e.status != 409 or e.code == "NAME_TAKEN"):  # the file itself is the problem (a 5xx or another 409 may pass: Ollama down, live version changed); remembered and audited once
-                _remember_failed(name, digest, e.error, e.code)
+            if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
+                _remember_failed(name, digest, e.error)
             if e.code == "READING_INTERRUPTED":
                 INTERRUPTED[digest] = INTERRUPTED.get(digest, 0) + 1
                 if INTERRUPTED[digest] == MAX_INTERRUPTIONS:

@@ -14,7 +14,7 @@ from .search.normalize import analyze, cistem, fold, INSTRUCTION_RE, Vocab
 from .search.facts import extract_facts, FACTS_VERSION, values_in
 from .search.lexical import DF0_CAP, key_terms, lexical_index
 from .search.dense import CAND_PER_DOC, diversify, fuse, reset_query_caches as _reset_dense_caches
-from .staging import approve_diff, same_series, stage_document, stage_text
+from .staging import approve_diff, decide_replacement, same_series, similar_docs, stage_document, stage_text
 from .inbox import start_inbox_watcher, sync_watched_inbox
 from .answer.verify import entities, has_value, value_dim
 from .answer.gate import (

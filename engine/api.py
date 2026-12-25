@@ -92,6 +92,11 @@ class ApproveBody(BaseModel):
     minRole: str = ""
 
 
+class ReplacementBody(BaseModel):
+    replaces: str | None = Field(default=None, max_length=120)
+    beside: list[str] = Field(default=[], max_length=1000)
+
+
 MAX_REQUEST_BYTES = rag.MAX_UPLOAD_BYTES + 256 * 1024
 
 
@@ -199,6 +204,11 @@ def sync_inbox(authorization: str | None = Header(default=None)) -> dict:
 @app.post("/approve/{diff_id}")
 def approve(diff_id: str, body: ApproveBody | None = None, authorization: str | None = Header(default=None)) -> dict:
     return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
+
+
+@app.post("/decide-replacement/{diff_id}")
+def decide_replacement(diff_id: str, body: ReplacementBody, authorization: str | None = Header(default=None)) -> dict:
+    return rag.decide_replacement(bearer(authorization), diff_id, body.replaces, body.beside)
 
 
 class Server(uvicorn.Server):

@@ -5,7 +5,7 @@ import os
 import time
 import unittest
 
-from helpers import ROOT, fresh_db, make_pdf, rag, token
+from helpers import ROOT, fresh_db, make_pdf, rag, decide, token
 from engine.ingest.clean import clean_lines
 from engine.ingest.chunk import split_document
 from engine.ingest.parse import parse_document
@@ -579,7 +579,7 @@ class DocumentNames(unittest.TestCase):
         rag.stage_document(token("L2"), doc_name=legacy, text="## §1 Zweck\nBackups werden täglich erstellt.\n", min_role="L2")
         rag.approve_diff(token("L3"), rag.read_db()["staged_diffs"][0]["id"])
         out = rag.stage_document(token("L2"), doc_name=new, text="## §1 Zweck\nBackups werden stündlich erstellt.\n", min_role="L2")
-        self.assertEqual(out["diff"]["replacesDoc"], legacy)
+        self.assertEqual(decide(out["diff"]["id"], legacy)["replacesDoc"], legacy)
         rag.approve_diff(token("L3"), out["diff"]["id"])
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
 

@@ -7,7 +7,6 @@ import numpy as np
 import re
 import time
 import uuid
-from datetime import datetime, timedelta
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
@@ -34,28 +33,13 @@ def name_words(name: str) -> set[str]:
     return {t for t in toks if not re.fullmatch(r"v?\d+(?:\.\d+)*", t) and t not in {"final", "draft", "entwurf"}}
 
 
-def name_version(name: str) -> tuple[int, ...]:
-    """Numbers of a file name, a date as year, month, day; without any it is the first version ("Mail.md" before "Mail_v2.md")."""
-    stem_ = re.sub(r"\b(\d{1,2})[._-](\d{1,2})[._-](\d{4})\b", r"\3.\2.\1", re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).replace("_", " "))
-    stem_ = re.sub(r"(?<![\d.-])(\d{1,2})[._-](\d{4})\b", r"\2.\1", stem_)
-    return tuple(int(n) for n in re.findall(r"\bv?(\d+)\b", stem_.lower()))
-
-
-def same_document(a: str, b: str) -> bool:
-    """One document under two names: they differ in version, year or status only."""
-    return a.lower() == b.lower() or bool(name_words(a)) and name_words(a) == name_words(b)
-
-
-def series_tokens(name: str) -> set[str]:
-    return name_words(name) - GENERIC
-
-
 def same_series(a: str, b: str) -> bool:
-    """The same document or one of a similar name, which counts only together with its text. When each name has a word the other lacks
-    (another house, site, department), they are two documents: a wrong match would replace every section of the first one."""
-    if same_document(a, b):
+    """Two names that may stand for one document: they differ in version, year, status or kind only, or one says more than the other.
+    When each has a word the other lacks (another house, site, department), they are two. This only asks: a name does not tell whether
+    "02" is a version or another document."""
+    if name_words(a) == name_words(b):
         return True
-    sa, sb = series_tokens(a), series_tokens(b)
+    sa, sb = name_words(a) - GENERIC, name_words(b) - GENERIC
     return bool(sa and sb) and (sa <= sb or sb <= sa) and len(sa & sb) / len(sa | sb) >= 0.5
 
 
@@ -149,16 +133,6 @@ def _base(live: list[dict[str, Any]], docs: list[str]) -> str:
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest()
 
 
-def next_iso(db: dict[str, Any]) -> str:
-    """Now, but later than every live section and draft, also after the clock was set back: is_stale asks which came first."""
-    last = max([c["updatedAt"] for c in db["live_chunks"]] + [d["uploadedAt"] for d in db["staged_diffs"]], default="")
-    now = now_iso()
-    if now > last:
-        return now
-    after = datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(milliseconds=1)
-    return after.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     """The live version is no longer the one this draft was compared with."""
     if "base" in diff and _base(live, diff["baseDocs"]) != diff["base"]:
@@ -166,15 +140,12 @@ def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     now = {c["id"]: c for c in live}
     if any(h.get("oldChunkId") and now.get(h["oldChunkId"], {}).get("content") != h.get("oldContent") for h in diff["hunks"]):
         return True
-    removed = diff.get("removedChunkIds", [])
-    if any(i not in now for i in removed):
-        return True
-    gone = {now[i]["docName"] for i in removed}
-    if any(c["docName"] in gone and c["updatedAt"] > diff["uploadedAt"] for c in live):  # a section removed here may stay in a version that went live since
-        return True
-    # staged as a new document, and a version of it went live since: both would be valid side by side
-    return not diff.get("replacesDoc") and not any(c.get("kind") == "draft" for c in diff["conflicts"]) and any(
-        c["updatedAt"] > diff["uploadedAt"] and same_series(c["docName"], diff["docName"]) for c in live)
+    return any(i not in now for i in diff.get("removedChunkIds", []))
+
+
+def _live_name(name: str, live: list[dict[str, Any]]) -> str | None:
+    names = sorted({c["docName"] for c in live}, reverse=True)
+    return next((d for d in names if d == name), None) or next((d for d in names if same_name(d, name)), None)
 
 
 def _name_taken(doc_name: str, base_docs: list[str], live: list[dict[str, Any]]) -> bool:
@@ -182,16 +153,58 @@ def _name_taken(doc_name: str, base_docs: list[str], live: list[dict[str, Any]])
     return any(c["docName"].lower() == doc_name.lower() and c["docName"] not in base_docs for c in live)
 
 
-def _base_name_taken(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
-    return "base" in diff and _name_taken(diff["docName"], diff["baseDocs"], live)
+NAME_TAKEN = "„{}“ heißt schon ein gültiges Dokument, das diese Einreichung nicht ersetzt. Bitte die Datei umbenennen."
+
+
+def similar_docs(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[str]:
+    """Live documents this draft may be a version of: by name, or because half of the sections of the shorter one stand in the other
+    word for word. Of every role, so only for L3. The same file name replaces its document without a question: what is valid beside
+    that one has been decided before. The Node engine finds the same ones."""
+    if same_name(diff.get("replacesDoc"), diff["docName"]):
+        return []
+    mine = [s["content"].strip() for s in submitted_text(diff)]
+    docs: dict[str, list[str]] = {}
+    for c in live:
+        docs.setdefault(c["docName"], []).append(c["content"].strip())
+
+    def shared(theirs: list[str]) -> bool:
+        short, long = sorted((mine, theirs), key=len)
+        there = set(long)
+        return bool(short) and 2 * sum(x in there for x in short) >= len(short)
+    return sorted(name for name, theirs in docs.items() if same_series(name, diff["docName"]) or shared(theirs))
+
+
+def same_name(a: str | None, b: str) -> bool:
+    return a is not None and a.lower() == b.lower()
+
+
+def undecided(diff: dict[str, Any], similar: list[str]) -> list[str]:
+    """Similar documents nobody with L3 has said about whether the draft replaces them or stands beside them."""
+    return [d for d in similar if d != diff.get("replacesDoc") and d not in diff.get("ownBeside", [])]
+
+
+def submitted_text(diff: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every section as submitted. An older draft that replaces nothing has them all in its hunks."""
+    if "submitted" in diff:
+        return diff["submitted"]["sections"]
+    return [{"id": h["id"], "section": h["section"], "content": h["newContent"], **({"instr": h["instr"]} if "instr" in h else {})} for h in diff["hunks"]]
+
+
+def shown_diff(diff: dict[str, Any], role: str) -> dict[str, Any]:
+    """A draft as an answer to its submitter: similar documents, the base and conflicts found at an approval may be above that role."""
+    if role == "L3":
+        return {k: v for k, v in diff.items() if k != "submitted"}
+    hidden = {"submitted", "similarDocs", "replacement", "ownBeside", "base", "baseDocs", "submitterRole"}
+    return {**{k: v for k, v in diff.items() if k not in hidden}, "conflicts": [c for c in diff["conflicts"] if ROLE_RANK[c.get("minRole", "L1" if c.get("kind") else "L3")] <= ROLE_RANK[role]]}
 
 
 NAME_TAKEN = "„{}“ heißt schon ein gültiges Dokument, das diese Einreichung nicht ersetzt. Bitte die Datei umbenennen."
 
 
-def _same_hunks(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    what = lambda d: [(h["section"], h["minRole"], h["newContent"], h.get("oldChunkId")) for h in d["hunks"]]  # noqa: E731
-    return what(a) == what(b) and all(a.get(k) == b.get(k) for k in ("removedChunkIds", "base"))
+def _same_submission(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """The draft `a` holds what `b` submits again and L3 has not decided about it: the comparison after that is not for the submitter."""
+    what = lambda d: (d["submitted"]["minRole"], d["submitted"]["partial"], [(s["section"], s["content"]) for s in d["submitted"]["sections"]])  # noqa: E731
+    return "submitted" in a and "ownBeside" not in a and what(a) == what(b) and (a["replacesDoc"], a["base"]) == (b["replacesDoc"], b["base"])
 
 
 def bump_version(name: str) -> str:
@@ -277,7 +290,7 @@ def drop_stale_connector_drafts(db: dict[str, Any], doc_name: str) -> bool:
 
 
 def stale_connector_draft(diff: dict[str, Any], doc_name: str, live: list[dict[str, Any]]) -> bool:
-    return diff["status"] == "pending" and diff["docName"] == doc_name and diff["author"] == CONNECTOR_AUTHOR and (is_stale(diff, live) or _base_name_taken(diff, live))
+    return diff["status"] == "pending" and diff["docName"] == doc_name and diff["author"] == CONNECTOR_AUTHOR and is_stale(diff, live)
 
 
 def _record_connector_ingest(db: dict[str, Any], c: dict[str, str], doc_name: str, diff: dict[str, Any]) -> None:
@@ -292,6 +305,158 @@ def stage_author_label(actor: dict[str, str], claimed: str | None, trusted: bool
     if not claimed:
         return base[:120]
     return (claimed if trusted else f"{base} · angegeben: {claimed}")[:120]
+
+
+def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
+    """Of every submitted section until the draft is released or rejected: read by approval_conflicts and a new comparison."""
+    with VECTORS.lock:
+        VECTORS.reload()
+        if VECTORS.engine == eid:
+            VECTORS.vecs |= {f"stg:{i}": v for i, v in stg.items()}
+            VECTORS.save()
+
+
+def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, Any]], live: list[dict[str, Any]], eid: str,
+            vecs: dict[str, np.ndarray], draft: str | None, cut: str | None, lat: dict[str, int]) -> int:
+    """Fill in what follows from the document a draft replaces (none: a document of its own): hunks, dropped sections, conflicts, base.
+    At staging with what the submitter may read, after a decision with everything. Returns the number of unchanged sections."""
+    prm = params_for(eid)
+    base_docs = [old_doc] if old_doc else []
+    base = _base(live, base_docs)
+    doc_name, title, chunks = diff["docName"], diff["title"], diff["submitted"]["sections"]
+    min_role, partial, by_inbox = diff["submitted"]["minRole"], diff["submitted"]["partial"], diff["author"] == CONNECTOR_AUTHOR
+    number = lambda section: (re.match(r"§(\d\S*)", section) or [None, None])[1]  # noqa: E731
+    series = [c for c in visible if c["docName"] in base_docs]
+
+    # Red/Green diff: align each new chunk to at most one old chunk of the same document series.
+    t = time.perf_counter()
+    pairs: list[tuple[float, int, int]] = []
+    for i, ch in enumerate(chunks):
+        for j, old in enumerate(series):
+            if number(ch["section"]) and number(ch["section"]) == number(old["section"]):
+                pairs.append((2.0 + (old["content"].strip() == ch["content"].strip()), i, j))  # two documents may both have a § 1
+            elif old["id"] in vecs:
+                sim = float(np.dot(vecs[f"stg:{ch['id']}"], vecs[old["id"]]))
+                if sim >= prm["align"]:
+                    pairs.append((sim, i, j))
+    pairs.sort(reverse=True)
+    match: dict[int, int] = {}
+    used_old: set[int] = set()
+    for _, i, j in pairs:
+        if i not in match and j not in used_old:
+            match[i] = j
+            used_old.add(j)
+
+    hunks: list[dict[str, Any]] = []
+    unchanged, role_changes, renamed, aimed, unjudged = 0, 0, 0, 0, 0
+    series_roles = sorted((c["minRole"] for c in series), key=ROLE_RANK.__getitem__)
+    for i, ch in enumerate(chunks):
+        old = series[match[i]] if i in match else None
+        # role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
+        old_role = old["minRole"] if old else series_roles[0] if series_roles else None
+        role = min_role  # the inbox names no role: a new version keeps the role of what it replaces
+        if by_inbox and series_roles:
+            role = old["minRole"] if old else series_roles[-1]
+        section = ch["section"]
+        if section.startswith("§0 Vorbemerkung"):  # headingless text inherits the replaced chunk's section (or the title)
+            section = old["section"] if old else f"§1 {title[:40]}"
+        if old and old["content"].strip() == ch["content"].strip():
+            if old["minRole"] == role and old["section"] == section:
+                unchanged += 1
+                continue
+            role_changes += old["minRole"] != role
+            renamed += old["minRole"] == role  # "§4 Erlaubt" → "§4 Verboten": the heading is part of the rule
+        hunks.append({
+            "id": ch["id"], "section": section, "minRole": role, "oldMinRole": old_role,
+            "oldChunkId": old["id"] if old else None, "oldDocName": old["docName"] if old else None,
+            "oldSection": old["section"] if old else None, "oldContent": old["content"] if old else None,
+            "newContent": ch["content"],
+        })
+        missed: list[str] = []
+        flagged = injection_sentences(ch["content"], f"{doc_name} › {section}", missed)
+        if flagged is not None:  # present = classified; read by the index and the local engine, never shown
+            hunks[-1]["instr"] = ch["instr"] = flagged + ([section] if injection_sentences(section, doc_name, missed) else [])  # the heading goes into every prompt
+        elif "instr" in ch:  # judged at staging, no model now
+            hunks[-1]["instr"] = ch["instr"]
+        unjudged += "instr" not in hunks[-1] or bool(missed)
+        aimed += bool(hunks[-1].get("instr") or INSTRUCTION_RE.search(fold(f"{section}\n{ch['content']}")))
+    lat["diff"] = int((time.perf_counter() - t) * 1000)
+    ai_note = (f"ACHTUNG: {aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · " if aimed else "") + (
+        f"{unjudged} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · " if unjudged else "")
+    # pasted rule text (partial) updates single clauses; only complete documents may remove the clauses they no longer contain
+    removed_chunk_ids = [] if partial else [c["id"] for j, c in enumerate(series) if j not in used_old]
+    # Cross-document conflict scanner: vector pre-selection (cosine) → LLM verdict (temp 0.0, JSON) → rule fallback.
+    t = time.perf_counter()
+    others = [c for c in visible if c["docName"] not in base_docs and c["id"] in vecs]
+    conflicts: dict[str, dict[str, Any]] = {}
+    llm_budget, deadline, late = 8, time.monotonic() + CONFLICT_SCAN_S, False
+    if others:
+        mat = np.stack([vecs[c["id"]] for c in others])
+        for h in hunks:
+            sims = mat @ vecs[f"stg:{h['id']}"]
+            for idx in np.argsort(-sims)[:3]:
+                sim, cand = float(sims[idx]), others[int(idx)]
+                late = late or time.monotonic() > deadline
+                if late or sim < prm["conflict_sim"] or topical_overlap(h["newContent"], cand["content"]) < 0.25:
+                    continue
+                a = {"doc": doc_name, "section": h["section"], "text": h["newContent"]}
+                b = {"doc": cand["docName"], "section": cand["section"], "text": cand["content"]}
+                if llm_budget > 0:
+                    llm_budget -= 1
+                    verdict, by = check_conflict(a, b)
+                else:
+                    verdict, by = _rule_conflict(a["text"], b["text"]), "rules"
+                if not verdict["has_conflict"]:
+                    continue
+                shown = round(sim, 2)  # raw cosine similarity (no rescaling)
+                prev = conflicts.get(cand["id"])
+                if prev and prev["similarity"] >= shown:
+                    continue
+                conflicts[cand["id"]] = {
+                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
+                    "quote": verdict["conflicting_quote"] or cand["content"],
+                    "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
+                    "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by, "hunkId": h["id"],
+                }
+    conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:MAX_CONFLICTS]
+    scan_note = (f"{MAX_CONFLICTS} von {len(conflicts)} Konflikt(en) gezeigt · " if len(conflicts) > MAX_CONFLICTS else "") + (
+        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "")
+    lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
+    if lowered:  # more people could read it after the merge: only an override with a reason releases it
+        was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}", "minRole": was,
+            "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+    if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
+            "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+    if cut:  # never cut silently: shown first among the conflicts, released only by an override with a reason
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
+            "quote": cut,
+            "message": f"Dokument zu lang: nur die ersten {cut} sind im Diff; der Rest fehlt "
+                       "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+    lat["conflictScan"] = int((time.perf_counter() - t) * 1000)
+
+    before = {c["chunkId"]: c for c in diff.get("conflicts", []) if c["chunkId"]}
+    for c in conflict_list:  # compared again: a ticket stays with its conflict
+        if c["chunkId"] in before:
+            c |= {k: before[c["chunkId"]][k] for k in ("id", "status", "ticketId")}
+    said, valid = {c["chunkId"] for c in conflict_list}, {c["id"] for c in live if c["docName"] != old_doc}
+    conflict_list += [c for i, c in before.items() if i in valid - said and c.get("hunkId") in {None, *(h["id"] for h in hunks)}]
+    diff |= {
+        "replacesDoc": old_doc, "baseDocs": base_docs, "base": base,
+        "summary": (f"ABGESCHNITTEN: {cut} · " if cut else "") + ai_note + scan_note + f"{len(hunks)} geänderte/neue Abschnitt(e), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + (f"{renamed} nur Überschrift geändert, " if renamed else "") + (f"{len(removed_chunk_ids)} entfallen, " if removed_chunk_ids else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {engine_label(eid)}",
+        "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
+        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list,
+    }
+    if old_doc:
+        diff["replacement"] = "replaces"
+    return unchanged
 
 
 def stage_document(
@@ -334,17 +499,12 @@ def stage_document(
     visible = [c for c in live if ROLE_RANK[c["minRole"]] <= ROLE_RANK[actor["role"]]]
     draft = release_status(doc_name, title or doc_title or "", start)
 
-    names = sorted({c["docName"] for c in visible}, reverse=True)
-    newest = lambda docs: max(docs, key=lambda d: max(c["updatedAt"] for c in visible if c["docName"] == d), default=None)  # noqa: E731
-    # the one document this file replaces: the named one, else the same name, else another version of it, whatever its text
-    if replaces:
-        old_doc = next((d for d in names if d == replaces), None) or next((d for d in names if d.lower() == replaces.lower()), None)
-        if not old_doc:
-            raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
-    else:  # a document marked as not released is never proposed as the new version of a released one
-        old_doc = None if draft else (next((d for d in names if d == doc_name), None) or next((d for d in names if d.lower() == doc_name.lower()), None)
-                                      or newest([d for d in names if same_document(d, doc_name)]))
-    if _name_taken(doc_name, [old_doc] if old_doc else [], visible):  # a hidden document of that name is reported at approval only
+    # only the document named at submission or one of the same file name is replaced; about similar ones L3 decides (decide_replacement).
+    # A document marked as not released never replaces one by itself.
+    old_doc = _live_name(replaces or doc_name, visible) if replaces or not draft else None
+    if replaces and not old_doc:
+        raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
+    if replaces and _name_taken(doc_name, [old_doc], visible):  # a hidden document of that name is reported to L3 only
         raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(doc_name))
 
     t = time.perf_counter()
@@ -356,190 +516,53 @@ def stage_document(
     if new_vecs is None:
         raise ApiError(503, "EMBED_FAILED", "Embeddings konnten nicht berechnet werden.")
     lat["embedding"] = int((time.perf_counter() - t) * 1000)
-    prm = params_for(eid)
-    if not old_doc and not draft:  # a similar name ("Mail_Anhang" beside "Mail") only when at least half of the old sections return, by their text
-        share = {}
-        for d in (d for d in names if same_series(d, doc_name)):
-            ids = [c["id"] for c in visible if c["docName"] == d]
-            share[d] = sum(i in vecs and any(float(np.dot(v, vecs[i])) >= prm["align"] for v in new_vecs) for i in ids) / len(ids)
-        best = max(share, key=share.__getitem__, default=None)
-        old_doc = best if best and share[best] >= 0.5 else None
-    base_docs = [old_doc] if old_doc else []
-    base = _base(live, base_docs)
-    series = [c for c in visible if c["docName"] in base_docs]
-
-    # Red/Green diff: align each new chunk to at most one old chunk of the same document series.
-    t = time.perf_counter()
-    pairs: list[tuple[float, int, int]] = []
-    for i, ch in enumerate(chunks):
-        for j, old in enumerate(series):
-            old_num = (re.match(r"§(\d+(?:\.\d+)*)", old["section"]) or [None, None])[1]
-            if old_num is not None and old_num == ch["number"]:
-                pairs.append((2.0 + (old["content"].strip() == ch["content"].strip()), i, j))  # two documents may both have a § 1
-            elif old["id"] in vecs:
-                sim = float(np.dot(new_vecs[i], vecs[old["id"]]))
-                if sim >= prm["align"]:
-                    pairs.append((sim, i, j))
-    pairs.sort(reverse=True)
-    match: dict[int, int] = {}
-    used_old: set[int] = set()
-    for _, i, j in pairs:
-        if i not in match and j not in used_old:
-            match[i] = j
-            used_old.add(j)
-
-    hunks: list[dict[str, Any]] = []
-    hunk_vecs: dict[str, np.ndarray] = {}
-    unchanged, role_changes, renamed, aimed, unjudged = 0, 0, 0, 0, 0
-    series_roles = sorted((c["minRole"] for c in series), key=ROLE_RANK.__getitem__)
-    for i, ch in enumerate(chunks):
-        old = series[match[i]] if i in match else None
-        # role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
-        old_role = old["minRole"] if old else series_roles[0] if series_roles else None
-        role = min_role  # the inbox names no role: a new version keeps the role of what it replaces
-        if connector and series_roles:
-            role = old["minRole"] if old else series_roles[-1]
-        section = ch["section"]
-        if section.startswith("§0 Vorbemerkung"):  # headingless text inherits the replaced chunk's section (or the title)
-            section = old["section"] if old else f"§1 {(title or doc_title or doc_name)[:40]}"
-        if old and old["content"].strip() == ch["content"].strip():
-            if old["minRole"] == role and old["section"] == section:
-                unchanged += 1
-                continue
-            role_changes += old["minRole"] != role
-            renamed += old["minRole"] == role  # "§4 Erlaubt" → "§4 Verboten": the heading is part of the rule
-        hid = f"h-{uuid.uuid4().hex[:8]}"
-        hunks.append({
-            "id": hid, "section": section, "minRole": role, "oldMinRole": old_role,
-            "oldChunkId": old["id"] if old else None, "oldDocName": old["docName"] if old else None,
-            "oldSection": old["section"] if old else None, "oldContent": old["content"] if old else None,
-            "newContent": ch["content"],
-        })
-        missed: list[str] = []
-        flagged = injection_sentences(ch["content"], f"{doc_name} › {section}", missed)
-        if flagged is not None:  # present = classified; read by the index and the local engine, never shown
-            hunks[-1]["instr"] = flagged + ([section] if injection_sentences(section, doc_name, missed) else [])  # the heading goes into every prompt
-        unjudged += flagged is None or bool(missed)
-        aimed += bool(hunks[-1].get("instr") or INSTRUCTION_RE.search(fold(f"{section}\n{ch['content']}")))
-        hunk_vecs[hid] = new_vecs[i]
-    lat["diff"] = int((time.perf_counter() - t) * 1000)
-    ai_note = (f"ACHTUNG: {aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · " if aimed else "") + (
-        f"{unjudged} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · " if unjudged else "")
-    # pasted rule text (partial) updates single clauses; only complete documents may remove the clauses they no longer contain
-    removed_chunk_ids = [] if partial else [c["id"] for j, c in enumerate(series) if j not in used_old]
-    if not hunks:  # nothing new: only this document can have lost sections, not one with a similar name ("Mail", "Mail_Anhang")
-        same = replaces or old_doc and same_document(old_doc, doc_name)
-        removed_chunk_ids = removed_chunk_ids if same else []
-    if not hunks and not removed_chunk_ids:
-        raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.")
-
-    drop_note = f"; {len(removed_chunk_ids)} entfallen: {', '.join(removed_chunk_ids[:10])}" if removed_chunk_ids else ""  # ids, no headings: L2 reads the audit
-
-    # Cross-document conflict scanner: vector pre-selection (cosine) → LLM verdict (temp 0.0, JSON) → rule fallback.
-    t = time.perf_counter()
-    others = [c for c in visible if c["docName"] not in base_docs and c["id"] in vecs]
-    conflicts: dict[str, dict[str, Any]] = {}
-    llm_budget, deadline, late = 8, time.monotonic() + CONFLICT_SCAN_S, False
-    if others:
-        mat = np.stack([vecs[c["id"]] for c in others])
-        for h in hunks:
-            sims = mat @ hunk_vecs[h["id"]]
-            for idx in np.argsort(-sims)[:3]:
-                sim, cand = float(sims[idx]), others[int(idx)]
-                late = late or time.monotonic() > deadline
-                if late or sim < prm["conflict_sim"] or topical_overlap(h["newContent"], cand["content"]) < 0.25:
-                    continue
-                a = {"doc": doc_name, "section": h["section"], "text": h["newContent"]}
-                b = {"doc": cand["docName"], "section": cand["section"], "text": cand["content"]}
-                if llm_budget > 0:
-                    llm_budget -= 1
-                    verdict, by = check_conflict(a, b)
-                else:
-                    verdict, by = _rule_conflict(a["text"], b["text"]), "rules"
-                if not verdict["has_conflict"]:
-                    continue
-                shown = round(sim, 2)  # raw cosine similarity (no rescaling)
-                prev = conflicts.get(cand["id"])
-                if prev and prev["similarity"] >= shown:
-                    continue
-                conflicts[cand["id"]] = {
-                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
-                    "quote": verdict["conflicting_quote"] or cand["content"],
-                    "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
-                    "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by, "hunkId": h["id"],
-                }
-    conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:MAX_CONFLICTS]
-    scan_note = (f"{MAX_CONFLICTS} von {len(conflicts)} Konflikt(en) gezeigt · " if len(conflicts) > MAX_CONFLICTS else "") + (
-        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "")
-    lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
-    if lowered:  # more people could read it after the merge: only an override with a reason releases it
-        was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
-        conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}",
-            "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
-    if old_doc and same_document(old_doc, doc_name) and name_version(doc_name) < name_version(old_doc):  # an old file may still lie in the inbox
-        conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "older", "chunkId": "", "docName": doc_name, "section": "Fassung", "quote": f"{old_doc} → {doc_name}",
-            "message": f"Dem Namen nach ältere Fassung: {doc_name} würde {old_doc} ersetzen. Freigabe nur per Override mit Begründung.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
-    if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
-        conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
-            "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Es ersetzt keine freigegebene Fassung; Freigabe nur per Override mit Begründung.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
-    if total > MAX_STAGE_CHUNKS:  # never cut silently: shown first among the conflicts, released only by an override with a reason
-        conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
-            "quote": f"{MAX_STAGE_CHUNKS} von {total} Abschnitten",
-            "message": f"Dokument zu lang: nur die ersten {MAX_STAGE_CHUNKS} von {total} Abschnitten sind im Diff; der Rest fehlt "
-                       "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
-    lat["conflictScan"] = int((time.perf_counter() - t) * 1000)
-
-    lat["total"] = int((time.perf_counter() - t_all) * 1000)
-    label = engine_label(eid)
-    diff = {
+    sections = [{"id": f"h-{uuid.uuid4().hex[:8]}", "section": c["section"], "content": c["content"]} for c in chunks]
+    stg = {s["id"]: v for s, v in zip(sections, new_vecs)}
+    diff: dict[str, Any] = {
         "id": f"diff-{uuid.uuid4().hex[:8]}",
         "title": (title or doc_title or doc_name)[:120],
         "docName": doc_name,
-        "replacesDoc": old_doc, "baseDocs": base_docs, "base": base,
         "author": stage_author_label(actor, author, as_actor is not None),
         "uploadedAt": now_iso(), "submitterRole": actor["role"],
-        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + ai_note + scan_note + f"{len(hunks)} geänderte/neue Abschnitt(e), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + (f"{renamed} nur Überschrift geändert, " if renamed else "") + (f"{len(removed_chunk_ids)} entfallen, " if removed_chunk_ids else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {label}",
-        "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
-        "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
-        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list, **removed,
+        "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None, **removed,
+        "submitted": {"minRole": min_role, "partial": partial, "sections": sections},
     }
+    cut = f"{MAX_STAGE_CHUNKS} von {total} Abschnitten" if total > MAX_STAGE_CHUNKS else None
+    if connector and not old_doc:  # the inbox names no role: the highest one of the documents this may be a version of
+        near = similar_docs(diff, live)
+        diff["submitted"]["minRole"] = max([min_role, *(c["minRole"] for c in live if c["docName"] in near)], key=ROLE_RANK.__getitem__)
+    unchanged = compare(diff, old_doc, visible, live, eid, {**vecs, **{f"stg:{i}": v for i, v in stg.items()}}, draft, cut, lat)
+    if old_doc and not diff["hunks"] and not diff["removedChunkIds"]:
+        raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.")
+
+    lat["total"] = int((time.perf_counter() - t_all) * 1000)
+    label = engine_label(eid)
     with file_lock():
         db = read_db()
-        duplicate = next((d for d in db["staged_diffs"] if d["status"] == "pending" and d["docName"] == doc_name and d["author"] == diff["author"] and _same_hunks(d, diff) and not is_stale(d, db["live_chunks"])), None)
+        duplicate = next((d for d in db["staged_diffs"] if d["status"] == "pending" and d["docName"] == doc_name and d["author"] == diff["author"] and _same_submission(d, diff) and not is_stale(d, db["live_chunks"])), None)
         if duplicate:  # idempotent re-submit (e.g. after a gateway timeout), only of one's own
-            return {"ok": True, "diff": duplicate, "duplicate": True, "stats": {
-                "chunks": len(chunks), "changed": len(duplicate["hunks"]), "unchanged": unchanged, "conflicts": len(duplicate["conflicts"]),
+            shown = shown_diff(duplicate, actor["role"])
+            return {"ok": True, "diff": shown, "duplicate": True, "stats": {
+                "chunks": len(chunks), "changed": len(shown["hunks"]), "unchanged": unchanged, "conflicts": len(shown["conflicts"]),
                 "engineMode": label, "latencyMs": lat}}
-        seen = {c["id"] for c in live}
-        if _base(db["live_chunks"], base_docs) != base or (not old_doc and not draft and any(
-                c["id"] not in seen and same_series(c["docName"], doc_name) for c in db["live_chunks"])):  # a first version went live during the analysis
+        now = db["live_chunks"]
+        if _base(now, diff["baseDocs"]) != diff["base"] or (not old_doc and not draft and _live_name(doc_name, [c for c in now if ROLE_RANK[c["minRole"]] <= ROLE_RANK[actor["role"]]])):
             raise ApiError(409, "STALE_BASE", "Die Live-Version hat sich während der Analyse geändert. Bitte erneut einreichen.")
-        diff["uploadedAt"] = next_iso(db)
+        _keep_vectors(eid, stg)
+        diff["similarDocs"] = similar_docs(diff, now)
         if connector:
             drop_stale_connector_drafts(db, doc_name)
         db["staged_diffs"].append(diff)
+        gone = diff["removedChunkIds"]
+        drop_note = f"; {len(gone)} entfallen: {', '.join(gone[:10])}" if gone else ""  # ids, no headings: L2 reads the audit
         append_audit(db, actor["email"], actor["role"], "POLICY_STAGED", doc_name, "SUCCESS",
-                     f"{len(hunks)} Abschnitt(e), {len(conflict_list)} Konflikt(e), SHA-256 {diff['sha256'][:12]}…, Engine {label}{drop_note}")
+                     f"{len(diff['hunks'])} Abschnitt(e), {len(diff['conflicts'])} Konflikt(e), SHA-256 {diff['sha256'][:12]}…, Engine {label}{drop_note}")
         if connector:
             _record_connector_ingest(db, connector, doc_name, diff)
-        with VECTORS.lock:
-            VECTORS.reload()
-            if VECTORS.engine == eid:
-                for hid, v in hunk_vecs.items():
-                    VECTORS.vecs[f"stg:{hid}"] = v
-                VECTORS.save()
         write_db(db)
-    return {"ok": True, "diff": diff, "stats": {
-        "chunks": len(chunks), "changed": len(hunks), "unchanged": unchanged, "conflicts": len(conflict_list),
+    return {"ok": True, "diff": shown_diff(diff, actor["role"]), "stats": {
+        "chunks": len(chunks), "changed": len(diff["hunks"]), "unchanged": unchanged, "conflicts": len(diff["conflicts"]),
         "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}), **removed,
     }}
 
@@ -564,6 +587,50 @@ def stage_text(token: str | None, *, title: str, target_doc: str, new_text: str,
         return stage_document(token, doc_name=name, text=new_text, title=title, min_role=min_role, author=author, replaces=existing, partial=True)
     name = target if re.search(r"\.[A-Za-z0-9]{1,5}$", target) else f"{target}.md"
     return stage_document(token, doc_name=name, text=new_text, title=title, min_role=min_role, author=author, partial=True)
+
+
+def decide_replacement(token: str | None, diff_id: str, replaces: str | None = None, beside: list[str] | None = None) -> dict[str, Any]:
+    """L3 says which live document the draft replaces, or none; `beside`: the similar ones L3 saw and leaves valid. The draft is compared
+    again with everything L3 may read and released separately. May be repeated until then, also when the live version changed."""
+    def pending(db: dict[str, Any]) -> dict[str, Any]:
+        diff = next((d for d in db["staged_diffs"] if d["id"] == diff_id and d["status"] == "pending"), None)
+        if diff is None:
+            raise ApiError(404, "NOT_FOUND", "Pending-Diff nicht gefunden.")
+        return diff
+
+    with locked_db() as db:
+        actor = authorize(db, token, "L3", "decide_replacement", diff_id)
+        diff = pending(db)
+    live = db["live_chunks"]
+    target = _live_name(replaces, live) if replaces else None
+    if replaces and not target:
+        raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
+    if _name_taken(diff["docName"], [target] if target else [], live):
+        raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(diff["docName"]))
+    if "submitted" not in diff and diff.get("replacesDoc"):  # an older draft: its unchanged sections are not known
+        raise ApiError(409, "STALE_DIFF", "Der Entwurf stammt aus einer älteren Version. Bitte das Dokument erneut einreichen.")
+    seen = json.dumps(diff, sort_keys=True)
+    if "submitted" not in diff:
+        diff["submitted"] = {"minRole": max((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__), "partial": False, "sections": submitted_text(diff)}
+    if target or diff.get("replacesDoc") or "base" not in diff:
+        require_models()
+        quote = lambda kind: next((c["quote"] for c in diff["conflicts"] if c.get("kind") == kind), None)  # noqa: E731
+        eid, vecs = ensure_vectors(db)
+        diff.pop("replacement", None)
+        compare(diff, target, live, live, eid, vecs, quote("draft"), quote("truncated"), {})
+        diff["submitterRole"] = "L3"
+    diff["replacement"] = "replaces" if target else "own"
+    with locked_db() as db:
+        idx = db["staged_diffs"].index(pending(db))
+        live = db["live_chunks"]
+        if json.dumps(db["staged_diffs"][idx], sort_keys=True) != seen or _base(live, diff["baseDocs"]) != diff["base"] or _name_taken(diff["docName"], diff["baseDocs"], live):
+            raise ApiError(409, "STALE_BASE", "Die Live-Version oder der Entwurf hat sich während der Analyse geändert. Bitte erneut entscheiden.")
+        diff["ownBeside"] = sorted({c["docName"] for c in live} & set(beside or []) - {target})
+        diff["similarDocs"] = similar_docs(diff, live)
+        db["staged_diffs"][idx] = diff
+        # neither the document nor the choice: L2 reads the audit, and the document may be above its role
+        append_audit(db, actor["email"], actor["role"], "REPLACEMENT_DECIDED", diff["docName"], "SUCCESS", f"{diff_id}: entschieden, ob ein anderes Dokument ersetzt wird")
+    return {"ok": True, "diff": shown_diff(diff, "L3")}
 
 
 def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -595,17 +662,11 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
                 }
     replaced = diff.get("replacesDoc")
-    if unseen and not any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff["submitterRole"]]) and not same_document(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
+    said = any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")])
+    if unseen and not said and not same_name(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
         out["unseen"] = {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": unseen[0]["id"], "docName": replaced, "section": unseen[0]["section"], "minRole": unseen[0]["minRole"], "quote": unseen[0]["content"],
             "message": f"{len(unseen)} Abschnitt(e) von {replaced} waren beim Einreichen nicht sichtbar. Sie gelten nach der Freigabe unverändert unter dem Namen {diff['docName']} weiter.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
-    # another version the submitter could not see is not replaced: both would be valid side by side without a word
-    beside = next((c for c in live if c["docName"] not in own and same_document(c["docName"], diff["docName"]) and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")]), None)
-    if beside and not any(c["docName"] == beside["docName"] for c in diff["conflicts"]):
-        out["beside"] = {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": beside["id"], "docName": beside["docName"], "section": beside["section"], "minRole": beside["minRole"], "quote": beside["content"],
-            "message": f"{beside['docName']} ist dem Namen nach dasselbe Dokument, war beim Einreichen nicht sichtbar und gilt neben {diff['docName']} weiter.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
     return sorted(out.values(), key=lambda c: -c["similarity"])
 
@@ -620,12 +681,17 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         if idx < 0:
             raise ApiError(404, "NOT_FOUND", "Pending-Diff nicht gefunden.")
         diff = db["staged_diffs"][idx]
-        stale = is_stale(diff, db["live_chunks"])
-        if stale or _base_name_taken(diff, db["live_chunks"]):
-            append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", "Staging-Basis ist nicht mehr aktuell")
-            if not stale:  # the audit does not say so: L2 reads it
-                raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(diff["docName"]))
+        blocked = lambda why: append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", why)  # noqa: E731
+        if is_stale(diff, db["live_chunks"]):
+            blocked("Staging-Basis ist nicht mehr aktuell")
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
+        diff["similarDocs"] = similar_docs(diff, db["live_chunks"])
+        if _name_taken(diff["docName"], [diff["replacesDoc"]] if diff.get("replacesDoc") else [], db["live_chunks"]):
+            blocked("Vor der Freigabe fehlt eine Entscheidung")  # not which one: L2 reads the audit
+            raise ApiError(409, "NAME_TAKEN", f"„{diff['docName']}“ heißt schon ein gültiges Dokument. Bitte entscheiden, ob dieser Entwurf es ersetzt, oder die Datei umbenennen.")
+        if undecided(diff, diff["similarDocs"]):  # stops even an override
+            blocked("Vor der Freigabe fehlt eine Entscheidung")
+            raise ApiError(409, "REPLACEMENT_UNDECIDED", "Es gibt ähnliche gültige Dokumente. Bitte zuerst entscheiden, ob dieser Entwurf eines davon ersetzt.")
         found = approval_conflicts(diff, db["live_chunks"])
         if found:  # stops even an override: nobody has seen these yet; the next attempt knows them
             diff["conflicts"] += found
@@ -648,6 +714,12 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             raise ApiError(400, "OVERRIDE_REASON_REQUIRED", "Für einen Override ist eine Begründung (mind. 10 Zeichen) erforderlich.")
 
         role_note = ""
+        if diff.get("replacement") == "own":  # a document of its own, readable by more people than the ones it resembles
+            above = max((c["minRole"] for c in db["live_chunks"] if c["docName"] in diff["similarDocs"]), key=ROLE_RANK.__getitem__, default="L1")
+            if ROLE_RANK[min_role or min((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__, default="L3")] < ROLE_RANK[above]:
+                if len(override_note) < 10:
+                    raise ApiError(400, "ROLE_REASON_REQUIRED", f"Ähnliche Dokumente sind erst ab {above} lesbar: Für die niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+                role_note = f"; Leserolle begründet: {override_note}"
         staged_role = max((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__, default=min_role)  # none: only sections removed
         if min_role and min_role != staged_role:
             if diff.get("replacesDoc") or any(h.get("oldChunkId") or h.get("oldMinRole") for h in diff["hunks"]):
@@ -657,11 +729,11 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                 raise ApiError(400, "ROLE_REASON_REQUIRED", f"Eingereicht als {staged_role}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
             for h in diff["hunks"]:
                 h["minRole"] = min_role
-            role_note = f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
+            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
         unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0
-        ts = next_iso(db)
+        ts = now_iso()
         with VECTORS.lock:
             VECTORS.reload()
             removed_ids = set(diff.get("removedChunkIds", []))
@@ -681,6 +753,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                 if vec is not None:
                     VECTORS.vecs[new_id] = vec
                     moved += 1
+            for s in submitted_text(diff):
+                VECTORS.vecs.pop(f"stg:{s['id']}", None)
             if removed_ids:
                 before = len(db["live_chunks"])
                 db["live_chunks"] = [c for c in db["live_chunks"] if c["id"] not in removed_ids]

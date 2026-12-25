@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from helpers import fresh_db, rag, split_sentences, stub_llm, token
+from helpers import fresh_db, rag, split_sentences, stub_llm, decide, token
 from engine import inbox, staging
 from engine.answer import verify
 from engine.search import facts, lexical, normalize
@@ -252,9 +252,7 @@ class NewVersion(unittest.TestCase):
         both = [("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail.md", "§2 Weitergabe", "L1", "Weitergabe ist erlaubt.")]
         text = "## §1 Zugang\nDer Zugang ist frei.\n"
         fresh_db(both)
-        with self.assertRaises(rag.ApiError) as ctx:
-            rag.stage_document(token("L3"), doc_name="Mail_Auszug.md", text=text)
-        self.assertEqual(ctx.exception.code, "NO_CHANGES")
+        self.assertEqual(rag.stage_document(token("L3"), doc_name="Mail_Auszug.md", text=text)["diff"]["removedChunkIds"], [])
         drop = rag.stage_document(token("L3"), doc_name="Mail.md", text=text)["diff"]
         self.assertIn("1 entfallen", drop["summary"])
         with self.assertRaises(rag.ApiError) as ctx:
@@ -311,27 +309,6 @@ class NewVersion(unittest.TestCase):
         self.assertEqual(out, "88b0d5c9a9ab70b28a98c636ec1ee07d30cd8e6b34d08b5afd6f603d04557d19")
         self.assertEqual(staging._base(live, []), rag.sha256("[]"))
 
-    def test_which_document_a_file_replaces(self) -> None:
-        old = [("Mail.md", f"§{n} Regel", "L1", t) for n, t in enumerate(("Der Zugang ist frei.", "Weitergabe ist erlaubt.", "Mails bleiben 3 Tage."), 1)]
-        same, other = "".join(f"## §{n} Regel\n{t}\n" for n, (*_, t) in enumerate(old[:2], 1)), "## §9 Lager\nPaletten stehen in Halle vier.\n"
-        for name, text, want in (("mail.md", other, ["Mail.md"]), ("Mail_v2.md", other, ["Mail.md"]), ("Mail_Anhang.md", same + other, ["Mail.md"]),
-                                 ("Mail_Anhang.md", "## §1 Regel\nDer Zugang ist frei.\n" + other, []), ("Lager.md", other, [])):
-            fresh_db(old)
-            diff = rag.stage_document(token("L3"), doc_name=name, text=text)["diff"]
-            self.assertEqual((diff["baseDocs"], diff["replacesDoc"]), (want, want[0] if want else None), name)
-            rag.approve_diff(token("L3"), diff["id"])
-            self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {name} | ({"Mail.md"} if not want else set()))
-
-    def test_a_hidden_document_of_that_name_is_reported_at_approval_only(self) -> None:
-        fresh_db([("Kauf.md", "§1 Preis", "L3", "Der Preis ist geheim.")])
-        diff = rag.stage_document(token("L2"), doc_name="Kauf.md", text="## §1 Lager\nPaletten stehen in Halle vier.\n")["diff"]
-        self.assertEqual(diff["baseDocs"], [])
-        with self.assertRaises(rag.ApiError) as ctx:
-            rag.approve_diff(token("L3"), diff["id"])
-        self.assertEqual(ctx.exception.code, "NAME_TAKEN")
-        last = rag.read_db()["audit_logs"][-1]
-        self.assertEqual((last["action"], last["detail"]), ("MERGE_BLOCKED", "Staging-Basis ist nicht mehr aktuell"))
-
     def test_a_stale_inbox_draft_is_compared_again_and_a_rejected_one_is_not(self) -> None:
         fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
         inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
@@ -353,15 +330,6 @@ class NewVersion(unittest.TestCase):
         rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail.md", text="## §1 Zugang\nDer Zugang ist immer frei.\n")["diff"]["id"])
         self.assertEqual(sync()["staged"], [])
 
-    def test_the_same_name_comes_before_a_newer_version(self) -> None:
-        fresh_db([])
-        for name in ("Mail.md", "Mail_v2.md"):
-            with staging.locked_db() as db:
-                db["live_chunks"].append({"id": f"chk-{name}", "docName": name, "section": "§1 Zugang", "minRole": "L1", "content": f"Der Zugang zu {name} ist frei.",
-                                          "updatedAt": f"2026-01-0{1 + len(db['live_chunks'])}T00:00:00.000Z", "sha256": "0" * 64, "approvedBy": "x"})
-        base = lambda name: rag.stage_document(token("L3"), doc_name=name, text="## §1 Zugang\nDer Zugang ist gesperrt.\n")["diff"]["baseDocs"]  # noqa: E731
-        self.assertEqual((base("Mail.md"), base("mail.md"), base("Mail_v3.md")), (["Mail.md"], ["Mail.md"], ["Mail_v2.md"]))
-
     def inbox_file(self, name: str, text: str):
         inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
         file = inbox.INBOX_DIR / name
@@ -381,28 +349,17 @@ class NewVersion(unittest.TestCase):
         self.assertEqual([d["id"] for d in db["staged_diffs"]], [of_person])
         self.assertEqual([e["detail"].split()[2] for e in db["audit_logs"] if e["action"] == "STAGING_REFRESHED"], [of_inbox])
 
-    def test_a_file_under_the_name_of_another_document_fails_once(self) -> None:
-        text = "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist gesperrt.\n"
-        fresh_db([])
-        sync = self.inbox_file("Mail.md", text)
-        sync()
-        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail.md", text="## §1 Zugang\nDer Zugang ist frei.\n")["diff"]["id"], override=True, override_reason="geprüft und gewollt")
-        with mock.patch.object(inbox, "parse_upload", wraps=inbox.parse_upload) as read:
-            self.assertEqual([len(sync()["failed"]) for _ in range(3)], [1, 1, 1])
-        db = rag.read_db()
-        self.assertEqual((read.call_count, db["staged_diffs"], [e["action"] for e in db["audit_logs"]].count("INBOX_FAILED")), (1, [], 1))
-
     def test_a_version_released_during_the_analysis_stops_the_draft(self) -> None:
         fresh_db([])
         text = "## §1 Zugang\nDer Zugang ist frei.\n"
-        first, judge, done = rag.stage_document(token("L3"), doc_name="Mail_v2.md", text=text)["diff"]["id"], staging.injection_sentences, []
+        first, judge, done = rag.stage_document(token("L3"), doc_name="Mail.md", text=text)["diff"]["id"], staging.injection_sentences, []
 
         def slow(*a, **k):
             if not done:
                 done.append(rag.approve_diff(token("L3"), first))
             return judge(*a, **k)
         with mock.patch.object(staging, "injection_sentences", slow), self.assertRaises(rag.ApiError) as ctx:
-            rag.stage_document(token("L3"), doc_name="Mail_v3.md", text=text)
+            rag.stage_document(token("L3"), doc_name="Mail.md", text=text.replace("frei", "zu"))
         self.assertEqual(ctx.exception.code, "STALE_BASE")
 
     def test_sections_hidden_from_the_submitter_are_shown_at_approval(self) -> None:
@@ -411,7 +368,7 @@ class NewVersion(unittest.TestCase):
                            ("Mail_Anhang.md", "## §1 Geltung\nDie Regel gilt für alle.\n## §3 Größe\nPakete wiegen wenig.\n")):
             with self.subTest(name):
                 fresh_db(old)
-                diff = rag.stage_document(token("L2"), doc_name=name, text=text)["diff"]
+                diff = rag.stage_document(token("L2"), doc_name=name, text=text, replaces="Mail.md")["diff"]
                 self.assertEqual(diff["conflicts"], [])  # says nothing to L2
                 with self.assertRaises(rag.ApiError) as ctx:
                     rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
@@ -433,83 +390,21 @@ class NewVersion(unittest.TestCase):
         self.assertIn("2 geänderte/neue Abschnitt(e)", diff["summary"])
         self.assertIn("2 Abschnitt(e)", rag.read_db()["audit_logs"][-1]["detail"])
 
-    def test_an_older_version_replaces_a_newer_one_only_with_a_reason(self) -> None:
-        text = "## §1 Zugang\nDer Zugang ist {}.\n"
-        for live, name, older in (("Mail_v2.md", "Mail_v1.md", True), ("Mail_v2.md", "Mail.md", True), ("Mail_v10.md", "Mail_v9.md", True), ("Mail_1.10.md", "Mail_1.9.md", True),
-                                  ("Mail_01.03.2026.md", "Mail_15.02.2026.md", True), ("Mail_15.02.2026.md", "Mail_01.03.2026.md", False), ("Mail_12-2025.md", "Mail_01-2026.md", False), ("Mail_01-2026.md", "Mail_12-2025.md", True), ("Mail_v1.md", "Mail_v2.md", False), ("Mail.md", "Mail_2026.md", False),
-                                  ("Mail_v2.md", "Mail_v2.md", False)):
-            with self.subTest(name, live=live):
-                fresh_db([(live, "§1 Zugang", "L1", "Der Zugang ist frei.")])
-                self.inbox_file(name, text.format("gesperrt"))()
-                (inbox.INBOX_DIR / name).unlink()
-                diff = rag.read_db()["staged_diffs"][0]
-                self.assertEqual((diff["replacesDoc"], [c.get("kind") for c in diff["conflicts"]]), (live, ["older"] if older else []))
-                if older:
-                    with self.assertRaises(rag.ApiError) as ctx:
-                        rag.approve_diff(token("L3"), diff["id"])
-                    self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
-
-    def test_only_version_year_and_status_make_the_same_document(self) -> None:
-        old = "Kennwörter haben 12 Zeichen."
-        for live, name, replaced in (("Passwort-Richtlinie.md", "Passwort-Handbuch.md", None), ("Policy_v1.md", "Policy_v2.md", "Policy_v1.md"), ("Handbuch.md", "Handbuch_2026_final.md", "Handbuch.md"),
-                                     ("2024.md", "2025.md", None), ("Policy_v1.md", "Handbuch_v2.md", None)):
-            with self.subTest(name, live=live):
-                fresh_db([(live, "§1 Zugang", "L1", old)])
-                diff = rag.stage_document(token("L3"), doc_name=name, text="## §4 Lager\nPakete stehen im Keller neben der Heizung.\n")["diff"]
-                self.assertEqual((diff["replacesDoc"], len(diff["removedChunkIds"])), (replaced, int(bool(replaced))))
-
     def test_the_inbox_proposes_the_reading_role_of_the_replaced_version(self) -> None:
         fresh_db([("Policy_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
         self.inbox_file("Policy_v2.md", "## §1 Boni\nBoni sind sehr geheim.\n")()
         diff = rag.read_db()["staged_diffs"][0]
-        self.assertEqual((diff["replacesDoc"], diff["hunks"][0]["minRole"]), ("Policy_v1.md", "L3"))
-
-    def test_two_first_versions_are_not_both_released_after_the_clock_ran_ahead(self) -> None:
-        fresh_db([("Lager.md", "§1 Ort", "L1", "Pakete liegen im Lager.")])
-        with staging.locked_db() as db:
-            db["live_chunks"][0]["updatedAt"] = "2099-06-01T00:00:00.000Z"
-        first, second = (rag.stage_document(token("L3"), doc_name=n, text=f"## §1 Zugang\nDer Zugang ist {t}.\n")["diff"]["id"] for n, t in (("Mail_v1.md", "frei"), ("Mail_v2.md", "offen")))
-        rag.approve_diff(token("L3"), first)
-        with self.assertRaises(rag.ApiError) as ctx:
-            rag.approve_diff(token("L3"), second)
-        self.assertEqual(ctx.exception.code, "STALE_DIFF")
-
-    def test_a_hidden_version_that_stays_valid_is_named_at_approval(self) -> None:
-        fresh_db([("Bonus_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
-        diff = rag.stage_document(token("L2"), doc_name="Bonus_v2.md", text="## §1 Ort\nPakete liegen im Lager.\n")["diff"]
-        self.assertEqual((diff["replacesDoc"], diff["conflicts"]), (None, []))
-        with self.assertRaises(rag.ApiError) as ctx:
-            rag.approve_diff(token("L3"), diff["id"])
-        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
-        self.assertIn("Bonus_v1.md", rag.read_db()["staged_diffs"][0]["conflicts"][0]["message"])
-        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
+        self.assertEqual((diff["replacesDoc"], diff["similarDocs"], diff["hunks"][0]["minRole"]), (None, ["Policy_v1.md"], "L3"))
 
     def test_a_conflict_does_not_hide_the_notice_about_unseen_sections(self) -> None:
         fresh_db([("Mail.md", "§1 Geltung", "L1", "Die Regel gilt für alle."), ("Mail.md", "§2 Archiv", "L3", "Postfächer werden 10 Jahre archiviert."), ("Mail.md", "§4 Revision", "L3", "Die Revision liest mit.")])
-        diff = rag.stage_document(token("L2"), doc_name="Mail_Anhang.md", text="## §1 Geltung\nDie Regel gilt für alle.\n## §2 Archiv\nPostfächer werden 5 Jahre archiviert.\n")["diff"]
+        diff = rag.stage_document(token("L2"), doc_name="Mail_Anhang.md", text="## §1 Geltung\nDie Regel gilt für alle.\n## §2 Archiv\nPostfächer werden 5 Jahre archiviert.\n", replaces="Mail.md")["diff"]
         with self.assertRaises(rag.ApiError):
             rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual(sorted("nicht sichtbar" in c["message"] for c in rag.read_db()["staged_diffs"][0]["conflicts"]), [False, True])
         rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
 
-    def test_a_file_is_read_again_once_its_name_is_free(self) -> None:
-        fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
-        sync = self.inbox_file("Mail.md", "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist gesperrt.\n")
-        self.assertEqual(len(sync()["failed"]), 1)
-        self.assertNotIn("Dokument", next(e["detail"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"))  # L2 reads the audit
-        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail_v2.md", text="## §1 Zugang\nDer Zugang ist offen.\n")["diff"]["id"])
-        self.assertEqual([s["file"] for s in sync()["staged"]], ["Mail.md"])
-
-    def test_a_failed_file_does_not_take_the_draft_of_another_with_it(self) -> None:
-        fresh_db([])
-        sync = self.inbox_file("Mail+x.md", "## §1 Zugang\nDer Zugang ist gesperrt.\n")
-        sync()
-        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail_x.md", text="## §1 Zugang\nDer Zugang ist frei.\n")["diff"]["id"], override=True, override_reason="geprüft und gewollt")
-        self.inbox_file("Mail!x.md", "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist zu.\n")()
-        sync()
-        self.assertEqual(len([d for d in rag.read_db()["staged_diffs"] if d["replacesDoc"] == "Mail_x.md"]), 1)
-
-    def test_a_stale_draft_never_comes_back_as_the_duplicate(self) -> None:
+    def test_a_resubmission_is_the_same_draft_until_it_is_released(self) -> None:
         fresh_db([])
         text = "## §7 Muster\nDas Muster liegt im Archiv.\n"
         first = rag.stage_document(token("L3"), doc_name="Mail_Anhang.md", text=text)["diff"]["id"]
@@ -517,7 +412,12 @@ class NewVersion(unittest.TestCase):
         rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail.md", text="## §1 Zugang\nDer Zugang ist frei.\n")["diff"]["id"])
         with self.assertRaises(rag.ApiError):
             rag.approve_diff(token("L3"), first)
-        rag.approve_diff(token("L3"), rag.stage_document(token("L3"), doc_name="Mail_Anhang.md", text=text)["diff"]["id"])
+        self.assertEqual(rag.stage_document(token("L3"), doc_name="Mail_Anhang.md", text=text)["diff"]["id"], first)
+        decide(first)
+        rag.approve_diff(token("L3"), first)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.stage_document(token("L3"), doc_name="Mail_Anhang.md", text=text)
+        self.assertEqual(ctx.exception.code, "NO_CHANGES")
 
     def test_the_audit_names_no_dropped_heading(self) -> None:
         fresh_db([("Kauf.md", "§1 Zugang", "L3", "Der Zugang ist frei."), ("Kauf.md", "§2 Firma Huber", "L3", "Der Kauf ist geheim.")])
@@ -541,6 +441,183 @@ class NewVersion(unittest.TestCase):
         for head, role in (("Erlaubt", "L3"), ("Verboten", "L1")):
             got = send(head, role)
             self.assertNotEqual((got["diff"]["id"], got.get("duplicate")), (first["diff"]["id"], True))
+
+
+class Replacement(unittest.TestCase):
+    """Only the same file name replaces a document by itself; about similar ones L3 decides before the release."""
+    REASON = {"override": True, "override_reason": "geprüft und gewollt"}
+
+    def setUp(self) -> None:
+        lexical._LEX_CACHE = None
+        rag.reset_query_caches()
+
+    def stage(self, name: str, text: str, role: str = "L3", **kw) -> dict:
+        return rag.stage_document(token(role), doc_name=name, text=text, **kw)["diff"]
+
+    def draft(self) -> dict:
+        return rag.read_db()["staged_diffs"][-1]
+
+    def docs(self) -> set[str]:
+        return {c["docName"] for c in rag.read_db()["live_chunks"]}
+
+    def refused(self, call) -> str:
+        with self.assertRaises(rag.ApiError) as ctx:
+            call()
+        return ctx.exception.code
+
+    def test_a_name_only_asks(self) -> None:
+        for live, name, asks in (("Richtlinie_01.md", "Richtlinie_02.md", True), ("ISO_27001.md", "ISO_27002.md", True), ("Passwort-Richtlinie.md", "Passwort-Handbuch.md", True), ("2024.md", "2025.md", True),
+                                 ("Policy_v1.md", "Policy_v2.md", True), ("Mail_v2.md", "Mail.md", True), ("Mail.md", "Mail_Anhang.md", True), ("Lager_Nord.md", "Lager_Süd.md", False), ("Policy_v1.md", "Reise.md", False)):
+            with self.subTest(name, live=live):
+                fresh_db([(live, "§1 Zugang", "L1", "Besucher tragen einen Ausweis.")])
+                diff = self.stage(name, "## §1 Lager\nPakete stehen im Keller neben der Heizung.\n")
+                self.assertEqual((diff["replacesDoc"], diff["removedChunkIds"], len(diff["hunks"]), diff["similarDocs"]), (None, [], 1, [live] if asks else []))
+                if asks:
+                    self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), diff["id"], **self.REASON)), "REPLACEMENT_UNDECIDED")
+                    self.assertEqual(self.docs(), {live})
+                    decide(diff["id"])
+                rag.approve_diff(token("L3"), diff["id"])
+                self.assertEqual(self.docs(), {live, name})
+
+    def test_shared_text_asks_whatever_the_name(self) -> None:
+        rows = [("Kantine.md", f"§{n}", "L1", t) for n, t in enumerate(("Die Küche öffnet um elf Uhr mittags.", "Geschirr kommt nach dem Essen zurück.", "Gäste zahlen an der Kasse bar."), 1)]
+        fresh_db(rows)
+        two = "## §1 Essen\nDie Küche öffnet um zwölf Uhr.\n## §2 Geschirr\nGeschirr kommt nach dem Essen zurück.\n"
+        self.assertEqual(self.stage("Essen.md", two)["similarDocs"], ["Kantine.md"])
+        self.assertEqual(self.stage("Lager.md", "## §1 Lager\nPakete stehen im Keller.\n## §2 Tor\nDas Tor schließt um acht.\n## §3 Uhr\nDie Küche öffnet um elf Uhr mittags.\n")["similarDocs"], [])
+
+    def test_l3_sees_what_ends_and_may_change_the_decision(self) -> None:
+        old = [("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail_v1.md", "§2 Archiv", "L3", "Der Vorstand liest mit."), ("Mail_v1.md", "§3 Ort", "L1", "Mails liegen in Wien.")]
+        fresh_db(old)
+        diff = self.stage("Mail_v2.md", "## §0 Vorbemerkung\nx\n## §1 Zugang\nDer Zugang ist gesperrt.\n## §3 Ort\nMails liegen in Wien.\n", "L2")
+        whole = [(h["id"], h["newContent"]) for h in diff["hunks"]]
+        first = decide(diff["id"], "mail_v1.md")
+        self.assertEqual((first["id"], first["replacesDoc"], first["replacement"], first["submitterRole"]), (diff["id"], "Mail_v1.md", "replaces", "L3"))
+        self.assertIn("chk-t001", first["removedChunkIds"])  # also the section the submitter could not see
+        self.assertNotIn("Mails liegen in Wien.", [h["newContent"] for h in first["hunks"]])
+        self.assertTrue({h["id"] for h in first["hunks"]} <= {i for i, _ in whole})
+        back = decide(diff["id"])
+        self.assertEqual((back["replacement"], back["ownBeside"], back["removedChunkIds"], [(h["id"], h["newContent"]) for h in back["hunks"]]), ("own", ["Mail_v1.md"], [], whole))
+        decide(diff["id"], "Mail_v1.md")
+        self.assertEqual(self.docs(), {"Mail_v1.md"})  # a decision releases nothing
+        rag.approve_diff(token("L3"), diff["id"], **self.REASON)
+        self.assertEqual((self.docs(), any("Vorstand" in c["content"] for c in rag.read_db()["live_chunks"])), ({"Mail_v2.md"}, False))
+        self.assertFalse([k for k in rag.VECTORS.vecs if k.startswith("stg:")])
+
+    def test_what_went_live_since_is_asked_about(self) -> None:
+        fresh_db([("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
+        ids = [self.stage(n, f"## §1 Zugang\nDer Zugang ist {t}.\n")["id"] for n, t in (("Mail_v2.md", "nachts gesperrt"), ("Mail_v3.md", "immer gesperrt"))]
+        for i in ids:
+            decide(i, "Mail_v1.md")
+        rag.approve_diff(token("L3"), ids[0])
+        self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), ids[1], **self.REASON)), "STALE_DIFF")
+        rag.decide_replacement(token("L3"), ids[1], "", ["Mail_v1.md", "Unbekannt.md"])  # an old view: names that are gone count for nothing
+        self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), ids[1], **self.REASON)), "REPLACEMENT_UNDECIDED")
+        self.assertEqual((self.draft()["similarDocs"], self.draft()["ownBeside"]), (["Mail_v2.md"], []))
+        decide(ids[1], "Mail_v2.md")
+        rag.approve_diff(token("L3"), ids[1])
+        self.assertEqual(self.docs(), {"Mail_v3.md"})
+
+    def test_the_same_name_asks_nothing_about_others(self) -> None:
+        fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail_Anhang.md", "§1 Ort", "L1", "Mails liegen in Wien.")])
+        diff = self.stage("mail.md", "## §1 Zugang\nDer Zugang ist gesperrt.\n")
+        self.assertEqual((diff["replacesDoc"], diff["replacement"], diff["similarDocs"]), ("Mail.md", "replaces", []))
+        self.assertEqual(self.refused(lambda: decide(diff["id"])), "NAME_TAKEN")
+        rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(self.docs(), {"mail.md", "Mail_Anhang.md"})
+
+    def test_a_document_marked_as_draft_waits_for_l3_under_a_live_name(self) -> None:
+        fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
+        diff = self.stage("Mail.md", "Status: Entwurf\n\n## §1 Zugang\nDer Zugang ist gesperrt.\n")
+        self.assertEqual((diff["replacesDoc"], diff["similarDocs"]), (None, ["Mail.md"]))
+        after = decide(diff["id"], "Mail.md")
+        self.assertEqual([c["kind"] for c in after["conflicts"]], ["draft"])
+        self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), diff["id"])), "CONFLICT_UNRESOLVED")
+
+    def test_a_document_of_its_own_below_the_role_of_a_similar_one_needs_a_reason(self) -> None:
+        fresh_db([("Bonus_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
+        diff = self.stage("Bonus_v2.md", "## §1 Ort\nPakete liegen im Lager.\n", "L2")
+        decide(diff["id"])
+        self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), diff["id"])), "ROLE_REASON_REQUIRED")
+        self.assertEqual(self.draft()["hunks"][0]["minRole"], "L1")
+        rag.approve_diff(token("L3"), diff["id"], override_reason="geprüft und gewollt")
+
+    def test_pasted_text_removes_nothing_also_after_a_decision(self) -> None:
+        fresh_db([("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail_v1.md", "§2 Ort", "L1", "Mails liegen in Wien.")])
+        diff = rag.stage_text(token("L3"), title="Zugang", target_doc="Mail_v2.md", new_text="## §1 Zugang\nDer Zugang ist gesperrt.")["diff"]
+        self.assertEqual(decide(diff["id"], "Mail_v1.md")["removedChunkIds"], [])
+        rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(sorted((c["docName"], c["content"]) for c in rag.read_db()["live_chunks"]), [("Mail_v2.md", "Der Zugang ist gesperrt."), ("Mail_v2.md", "Mails liegen in Wien.")])
+
+    def test_an_older_draft_is_compared_when_its_text_is_known(self) -> None:
+        for replaces, want in ((None, ""), ("Mail_v1.md", "STALE_DIFF")):
+            fresh_db([("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail_v1.md", "§2 Ort", "L1", "Mails liegen in Wien.")])
+            diff = self.stage("Mail_v2.md", "## §1 Zugang\nDer Zugang ist gesperrt.\n", replaces=replaces)
+            with staging.locked_db() as db:
+                for k in ("submitted", "similarDocs", "replacement", "base", "baseDocs", "submitterRole"):
+                    db["staged_diffs"][0].pop(k, None)
+            if want:
+                self.assertEqual(self.refused(lambda: decide(diff["id"], "Mail_v1.md")), want)
+            else:
+                self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), diff["id"])), "REPLACEMENT_UNDECIDED")
+                self.assertEqual(len(decide(diff["id"], "Mail_v1.md")["removedChunkIds"]), 1)
+                rag.approve_diff(token("L3"), diff["id"])
+                self.assertEqual(len(rag.read_db()["live_chunks"]), 1)
+
+    def test_l2_learns_nothing_about_a_hidden_document(self) -> None:
+        fresh_db([("Geheimbonus_v1.md", "§1 Boni", "L3", "Boni sind geheim.")])
+        text = "## §1 Boni\nBoni sind frei.\n"
+        for name in ("Geheimbonus_v2.md", "Geheimbonus_v1.md"):  # a similar name and the very same one
+            diff = self.stage(name, text, "L2")
+            self.assertFalse({"submitted", "similarDocs", "replacement", "ownBeside", "base", "baseDocs"} & set(diff))
+            self.assertEqual(self.refused(lambda: rag.decide_replacement(token("L2"), diff["id"], "", [])), "FORBIDDEN")
+            shown = decide(diff["id"], "Geheimbonus_v1.md")
+            self.assertNotIn("submitted", shown)
+            self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), diff["id"])), "CONFLICT_UNRESOLVED")  # the role goes down
+            log = [e for e in rag.read_db()["audit_logs"] if e["action"] in ("REPLACEMENT_DECIDED", "MERGE_BLOCKED", "POLICY_STAGED")]
+            self.assertEqual(log[-2]["detail"], f"{diff['id']}: entschieden, ob ein anderes Dokument ersetzt wird")
+            for e in log:
+                self.assertNotIn("Geheimbonus_v1", e["detail"])
+
+    def test_the_answer_to_a_resubmission_holds_no_hidden_text(self) -> None:
+        secret = "Postfächer werden 10 Jahre archiviert."
+        text = "## §1 Archiv\nPostfächer werden 5 Jahre archiviert.\n"
+        send = lambda name: rag.stage_document(token("L2"), doc_name=name, text=text)  # noqa: E731
+        fresh_db([("Vorstand.md", "§1 Archiv", "L3", secret)])
+        first = send("Mail.md")["diff"]
+        self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), first["id"])), "CONFLICTS_ADDED")
+        again = send("Mail.md")
+        self.assertEqual((again["diff"]["id"], again["duplicate"], again["diff"]["conflicts"]), (first["id"], True, []))
+        self.assertEqual(again["stats"]["conflicts"], 0)
+        first = send("Vorstand_v2.md")["diff"]
+        decide(first["id"], "Vorstand.md")
+        again = send("Vorstand_v2.md")
+        self.assertNotEqual(again["diff"]["id"], first["id"])  # decided: no duplicate
+        self.assertNotIn("10 Jahre", json.dumps(again, ensure_ascii=False))
+
+    def test_a_task_stays_with_its_conflict(self) -> None:
+        fresh_db([("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Archiv.md", "§1 Archiv", "L1", "Postfächer werden 10 Jahre archiviert.")])
+        diff = self.stage("Mail_v2.md", "## §1 Zugang\nDer Zugang ist zu.\n## §2 Archiv\nPostfächer werden 5 Jahre archiviert.\n")
+        with staging.locked_db() as db:
+            conflicts = db["staged_diffs"][0]["conflicts"]
+            conflicts[0] |= {"status": "ticket", "ticketId": "T-1"}
+            conflicts.append({**conflicts[0], "id": "cf-llm", "chunkId": "chk-t000", "docName": "Mail_v1.md", "ticketId": "T-2"})  # ends with the replaced document
+        with mock.patch.object(staging, "_rule_conflict", return_value={"has_conflict": False}):  # found by the model at staging, not now
+            after = decide(diff["id"], "Mail_v1.md")
+        self.assertEqual([(c["id"], c["ticketId"]) for c in after["conflicts"]], [(diff["conflicts"][0]["id"], "T-1")])
+
+    def test_two_answers_at_once_do_not_mix(self) -> None:
+        fresh_db([("Mail_v1.md", "§1 Zugang", "L1", "Der Zugang ist frei."), ("Mail_v2.md", "§1 Ort", "L1", "Mails liegen in Wien.")])
+        diff, real, done = self.stage("Mail_v3.md", "## §1 Zugang\nDer Zugang ist gesperrt.\n"), staging.compare, []
+
+        def slow(*a, **k):
+            if not done:
+                done.append(1)
+                decide(diff["id"], "Mail_v2.md")
+            return real(*a, **k)
+        with mock.patch.object(staging, "compare", slow):
+            self.assertEqual(self.refused(lambda: decide(diff["id"], "Mail_v1.md")), "STALE_BASE")
+        self.assertEqual(self.draft()["replacesDoc"], "Mail_v2.md")
 
 
 class LimitsSaySo(unittest.TestCase):

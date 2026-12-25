@@ -84,3 +84,11 @@ def stub_llm(judge: str | None = "JA"):
         return json.dumps({"parts": [part]}, ensure_ascii=False)
     with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=chat), same_subject():
         yield
+
+
+def decide(diff_id: str, replaces: str | None = None) -> dict:
+    """L3 sees the similar documents and says which one the draft replaces, or that all stay valid beside it."""
+    from engine import staging
+    db = rag.read_db()
+    diff = next(d for d in db["staged_diffs"] if d["id"] == diff_id)
+    return rag.decide_replacement(token("L3"), diff_id, replaces, staging.similar_docs({**diff, "replacesDoc": None}, db["live_chunks"]))["diff"]
