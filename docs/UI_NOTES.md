@@ -65,3 +65,10 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
   ist `overrideReason` Pflicht (400 `ROLE_REASON_REQUIRED`), bei Inbox-Dokumenten nicht. Der Dialog fragt „Wer darf dieses Dokument lesen?“.
 - 503 `DB_MISSING` / `DB_CORRUPT`: `fetchSnapshot` verwirft den Text und zeigt „Backend nicht erreichbar“. Erwartet: `error` der
   Antwort anzeigen.
+
+## 6. Warteschlange vor dem Modell
+
+- `query` kann bis zu 60 s warten (`LLM_QUEUE_WAIT`). Die Oberfläche zeigt nach 8 s „Prüfung nicht abgeschlossen“ und ersetzt das, sobald
+  die Antwort da ist. Erwartet: „wartet auf das Modell“, solange die Anfrage läuft.
+- `trace.overloaded: true` mit einem `note`-Segment: Es wurde keine Antwort geprüft, weil das Modell ausgelastet war. Bei `kind: "search"`
+  zeigt die Oberfläche `note`-Segmente nicht, es sieht aus wie „keine bestätigte Antwort“. Erwartet: den Hinweis anzeigen.

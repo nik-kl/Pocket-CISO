@@ -16,6 +16,7 @@ from .config import (
     LLM_NUM_CTX, LLM_TIMEOUT, OLLAMA_BASE_URL,
 )
 
+from .model_queue import CHECK, IMPORT, QUESTION, QUEUE
 from .search.normalize import content_stems
 
 OPENAI = LLM_API == "openai"
@@ -126,12 +127,20 @@ class OllamaClient:
 
     def chat(self, system: str, user: str, *, json_mode: bool = False, schema: dict[str, Any] | None = None, timeout: float = LLM_TIMEOUT,
              max_tokens: int = 256, judge: bool = False) -> str | None:
-        """judge=True: staging conflict decisions on JUDGE_MODEL; otherwise LLM_MODEL. schema = Ollama structured output."""
+        """judge=True: staging conflict decisions on JUDGE_MODEL; otherwise LLM_MODEL. schema = Ollama structured output.
+        `timeout` starts when it is this call's turn; None also when a question gave up waiting (QUEUE.take_refused)."""
         model = self.judge_model() if judge else self.llm_model()
         if not model:
             return None
-        if OPENAI:
-            return self._chat_openai(model, system, user, timeout, max_tokens, schema)
+        # the only call of a question without a schema is the check of an answer already written (structured.quote_answers)
+        with QUEUE.slot(IMPORT if judge else QUESTION if schema else CHECK) as my_turn:
+            if not my_turn:
+                return None
+            if OPENAI:
+                return self._chat_openai(model, system, user, timeout, max_tokens, schema)
+            return self._chat_ollama(model, system, user, timeout, max_tokens, json_mode, schema)
+
+    def _chat_ollama(self, model: str, system: str, user: str, timeout: float, max_tokens: int, json_mode: bool, schema: dict[str, Any] | None) -> str | None:
         payload: dict[str, Any] = {
             "model": model,
             "stream": False,

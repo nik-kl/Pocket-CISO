@@ -179,6 +179,7 @@ curl -s http://127.0.0.1:8000/health
   an. Abhilfe: Datenordner prüfen, sonst Sicherung einspielen (Abschnitt 8). Erkannt wird das an `.db-initialized` oder
   `vectors.json` im Datenordner. Zeigt `POCKET_CISO_DATA_DIR` auf einen ganz leeren Ordner, sieht das wie ein erster Start
   aus: Dann steht nur `Neue leere Datenbank angelegt: <Pfad>` im Log des Gateways.
+- `queue`: `running` und `waiting` zeigen, wie viele Modellaufrufe laufen und warten (Abschnitt 13).
 - `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
 
 ## 8. Sicherung
@@ -317,13 +318,20 @@ praktisch abgeschaltet. Zeiten enthalten das Warten in der Schlange.
 \* höher nur, weil abgebrochene Modellaufrufe schnell enden. Speicher in allen drei Läufen: Ollama 19,6 GB, Engine und
 Gateway je etwa 0,1 GB.
 
-Was passiert: Ollama bearbeitet eine Anfrage nach der anderen. Wartet ein Modellaufruf länger als `LLM_TIMEOUT` (14 s),
-gibt die Engine statt der Antwort die Fundstellen aus („nicht als Antwort bestätigt“); dauert die ganze Anfrage länger
-als 25 s, antwortet das Gateway über die einfache Ersatz-Engine. Es entstehen keine Fehler und keine falschen Antworten,
-aber ab drei Nutzern, die ohne Pause fragen, gehen Antworten verloren – ohne Hinweis, dass Überlast der Grund ist.
+Die Tabelle zeigt den Stand **vor** der Warteschlange: Die Wartezeit zählte als Modellzeit (`LLM_TIMEOUT`, 14 s), deshalb gingen ab
+drei Nutzern Antworten verloren. Mit dem echten Modell ist seither nicht neu gemessen.
+
+Seit dem 25.12.2026 stellt die Engine Modellaufrufe an (`engine/model_queue.py`): erst die Prüfung einer schon geschriebenen Antwort,
+dann die nächste Frage, Importe in den Lücken. Die Wartezeit zählt nicht als Modellzeit. Eine Frage wartet höchstens
+`LLM_QUEUE_WAIT` Sekunden (Standard 60, beide Prozesse brauchen denselben Wert), höchstens 16 Fragen warten. Danach zeigt die Engine
+Fundstellen mit `trace.overloaded` und dem Hinweis, dass das Modell ausgelastet war. Ein Import kann bei Dauerlast lange brauchen.
+Nur für Server, die mehrere Anfragen zugleich rechnen (vLLM): `LLM_PARALLEL`.
+
+Vergleich mit einer Attrappe statt des Modells (Linux, 3,5 s je Antwort plus 0,5 s Prüfung, 5 Nutzer mit je 3 Fragen): vorher 9 von 15
+beantwortet, nachher 15 von 15; längste Antwort 24,6 s vorher, 24,0 s nachher.
 
 Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
 gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
 ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
-abarbeiten. Offen (nicht gebaut): eine Warteschlange in der Engine, die die Wartezeit nicht als Modellzeit zählt und
-dem Nutzer „Platz n“ zeigt.
+abarbeiten. Offen (nicht gebaut): die Oberfläche zeigt weder den Platz in der Warteschlange noch den Hinweis auf Überlast, wenn
+Fundstellen da sind (UI_NOTES.md, Abschnitt 6).

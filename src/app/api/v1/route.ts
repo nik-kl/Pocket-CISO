@@ -15,7 +15,8 @@ export const runtime = "nodejs";
 
 const PY = (process.env.PYTHON_BACKEND_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 const HEALTH_TIMEOUT_MS = 3000;
-const QUERY_TIMEOUT_MS = 25_000;
+// a question may wait LLM_QUEUE_WAIT seconds for the model (engine/config.py) and then needs up to 25 s of its own
+const QUERY_TIMEOUT_MS = 25_000 + (Number(process.env.LLM_QUEUE_WAIT) || 60) * 1000;
 const FAST_TIMEOUT_MS = 5_000;
 // Upload and inbox sync: measured 377 s for 14 documents (248 chunks, injection stage 2, 30B, empty verdict cache);
 // default 900 s, POCKET_CISO_IMPORT_TIMEOUT_S overrides. A retry is idempotent (duplicate pending diffs are returned).

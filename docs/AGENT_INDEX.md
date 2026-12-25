@@ -33,6 +33,7 @@ First-time setup: `npm install` · `python3 -m venv engine/.venv && engine/.venv
 | `LLM_NUM_CTX` (4096), `LLM_KEEP_ALIVE` (30m) | Python | Chat context size and model residency in Ollama (7B: 4.8 GB) |
 | `OLLAMA_NUM_PARALLEL=1` | Ollama server | **Operating requirement:** one request at a time; with parallel slots identical prompts gave different outputs (1/40 dev); with it H50/ChemAlp were deterministic over 2 passes |
 | `CONFLICT_SIM` (0.68), `ALIGN_SIM` (0.60) | Python | Staging conflict / series alignment thresholds (query gate values are constants in `engine/answer/gate.py`, see Pipelines) |
+| `LLM_QUEUE_WAIT` (60 s), `LLM_PARALLEL` (1) | both, Python | Queue in front of the model: longest wait of a question; calls at once |
 | `LLM_TIMEOUT` (14 s), `EMBED_TIMEOUT`, `EMBED_TOTAL_BUDGET` (100 s), `CONFLICT_LLM_TIMEOUT` | Python | Timeouts; staging ≤ 100 s embeddings + ≤ 55 s conflicts < gateway 180 s |
 | `AUTO_SYNC=1`, `AUTO_SYNC_SECONDS` (30) | Python | Background inbox scan |
 | `MAX_UPLOAD_MB` (10), `CORS_ORIGINS`, `HOST`, `PORT` | Python | |
@@ -66,6 +67,7 @@ Both engines read/write the same data/pocket-ciso-db.json (+ data/vectors.json f
 | `engine/api.py` | FastAPI HTTP layer (size/auth pre-checks, 422 for malformed JSON, `/health`) — run `python -m engine.api` |
 | `engine/__init__.py` | Public interface of the engine package (used by api, eval, tests) |
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
+| `engine/model_queue.py` | Queue in front of the model (order: answer checks, questions, imports) |
 | `engine/accounts.py`, `src/lib/db/accounts.ts` | Commands for personal accounts · password check and signature in the gateway |
 | `engine/ingest/parse.py`, `isolated.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · uploads, inbox files and pasted texts over 100,000 characters are read and split into sections in a process of their own (`python -m engine.ingest`, 180 s computing time, 2 GB, else 413 `TOO_COMPLEX`; at most two at a time; stopped from outside = 503, the inbox tries three times per start) · heading-based chunker with table row statements |
 | `engine/ingest/clean.py` | Page furniture out before chunking: running headers/footers (kept once), table of contents, line-end hyphens; count of removed lines in `removedLines` (diff, stats, sync report) |

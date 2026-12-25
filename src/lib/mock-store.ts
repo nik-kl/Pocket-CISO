@@ -199,6 +199,7 @@ export interface QueryResult {
     answerBy?: string;
     contradiction?: boolean;
     retrievalCached?: boolean;
+    overloaded?: boolean; // the model was busy: no answer was checked (a "note" segment says so)
     parts?: { text: string; answered: boolean; coverage: number; reason: string; features?: Record<string, unknown> | null }[];
     sentences?: { text: string; source: string; verified: boolean; problems: string[] }[]; // span verifier per answer sentence
   };
