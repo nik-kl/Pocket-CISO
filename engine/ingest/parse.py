@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ApiError, MAX_UPLOAD_BYTES
+from ..search.normalize import split_sentences
 
 logging.getLogger("pdfminer").setLevel(logging.ERROR)  # "Could not get FontBBox …" warnings flood the import output
 
@@ -762,8 +763,8 @@ def _docx_header_marked(table: Any, styles: _DocxStyles, columns: int) -> bool:
     return style is not None and bool(style.xpath('./w:tblStylePr[@w:type="firstRow"]/*')) and tbl.xpath("./w:tblPr/w:tblLook/@w:firstRow") != ["0"]
 
 
-def _docx_table_lines(table: Any, styles: _DocxStyles, budget: TextBudget) -> list[str]:
-    """DOCX table → Markdown table so the chunker can turn rows into self-contained statements. Every value keeps its column:
+def _docx_table(table: Any, styles: _DocxStyles, budget: TextBudget) -> tuple[list[list[str]], int]:
+    """Rows of a DOCX table and how many of them are its header. Every value keeps its column:
     a cell merged over several columns stands in the first one (in the first row over all of them)."""
     rows: list[list[str]] = []
     for n, row in enumerate(_docx_rows(table, budget)):
@@ -777,9 +778,14 @@ def _docx_table_lines(table: Any, styles: _DocxStyles, budget: TextBudget) -> li
     columns = max(map(len, rows), default=0)
     keep = [k for k in range(columns) if any(k < len(r) and r[k] for r in rows)]
     rows = [[r[k] if k < len(r) else "" for k in keep] for r in rows if any(r)]
+    return rows, _header_rows(rows, _docx_header_marked(table, styles, columns)) if len(rows) > 1 else 0
+
+
+def _docx_table_lines(table: Any, styles: _DocxStyles, budget: TextBudget) -> list[str]:
+    """DOCX table → Markdown table so the chunker can turn rows into self-contained statements."""
+    rows, h = _docx_table(table, styles, budget)
     if not rows:
         return []
-    h = _header_rows(rows, _docx_header_marked(table, styles, columns)) if len(rows) > 1 else 0
     if h == 0:
         return _md_table([], rows)
     return _md_table(rows[0] if h == 1 else [b if a == b or not a else f"{a} {b}" for a, b in zip(rows[0], rows[1])], rows[h:])
@@ -872,6 +878,68 @@ def _docx_blocks(parent: Any) -> Any:
                 yield from _docx_blocks(content)
 
 
+def _docx_place_notes(doc: Any, body: Any, styles: _DocxStyles, budget: TextBudget) -> dict[Any, list[str]]:
+    """Footnotes and endnotes are parts of their own and often hold the exception to a rule. A note of one sentence goes into the
+    sentence that carries its number. Longer ones and those of headings and header rows are returned by paragraph or table: they
+    follow it as a line of their own that names what they belong to."""
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.table import Table
+
+    texts: dict[tuple[str, str], str] = {}
+    marks: dict[Any, None] = {}  # paragraphs with a note, in order
+    hidden = (f"{W}del", f"{W}moveFrom", f"{W}txbxContent")
+    for kind in ("footnote", "endnote"):
+        refs = [r for r in body.iter(f"{W}{kind}Reference") if not any(a.tag in hidden for a in r.iterancestors())]
+        part = next((r.target_part for r in doc.part.rels.values() if not r.is_external and r.reltype.endswith(f"/{kind}s")), None)
+        if part is None or not refs:
+            continue
+        marks |= {p: None for r in refs for p in itertools.islice(r.iterancestors(f"{W}p"), 1)}
+        for n in parse_xml(part.blob).iter(f"{W}{kind}"):
+            if n.get(f"{W}type") in (None, "normal"):
+                texts[f"{W}{kind}Reference", n.get(f"{W}id")] = " ".join(" ".join(_docx_text(p) for p in n.iter(f"{W}p")).split())
+    below: dict[Any, list[str]] = {}
+    headers: dict[Any, set[Any]] = {}  # header rows of the tables with notes
+    for p in marks:
+        table = next((a for a in reversed(list(p.iterancestors())) if a.tag == f"{W}tbl"), None)
+        row = next(p.iterancestors(f"{W}tr"), None)
+        if table is not None and table not in headers:
+            count = _docx_table(Table(table, doc), styles, TextBudget())[1]
+            headers[table] = set(itertools.islice((r for r in table.iter(f"{W}tr") if next(r.iterancestors(f"{W}tbl")) is table), count))
+        header = table is not None and any(a in headers[table] for a in p.iterancestors(f"{W}tr"))
+        whole = _docx_text(p).strip()
+        heading = table is None and bool(re.match(r"Title|Heading", styles.name(p)) or len(whole) <= 200 and re.match(r"§\s*\d.{0,100}(?<![.!?;:])$|\d[^.!?;:]*(?:\.\d+)*[^.!?;:]*$", whole))
+        subject = _docx_text(next(row.iter(f"{W}p"))).strip()[:60] if row is not None else ""
+        items = [e for e in p.iter(f"{W}t", f"{W}tab", f"{W}footnoteReference", f"{W}endnoteReference") if not any(a.tag in hidden for a in e.iterancestors())]
+        said, before = "", None
+        for k, e in enumerate(items):
+            if e.tag == f"{W}tab":
+                said += " "
+                continue
+            if e.tag == f"{W}t":
+                said, before = (said + (e.text or ""))[-400:], e if (e.text or "").strip() else before
+                continue
+            text = texts.get((e.tag, e.get(f"{W}id")))
+            if not text:
+                continue
+            budget.take(len(text) + 200)
+            rest = "".join(x.text or "" for x in itertools.takewhile(lambda x: x.tag in (f"{W}t", f"{W}tab"), items[k + 1 :]))
+            fits = len((split_sentences(said) or [""])[-1]) + len((split_sentences(rest) or [""])[0]) + len(text) < 500  # one section holds 600
+            if header or heading or not fits or len(split_sentences(text)) > 1:
+                rule = (split_sentences(said) or [""])[-1].rstrip(" .!?;:")[-140:]
+                about = ", ".join(dict.fromkeys(x for x in (subject, rule) if x))
+                below.setdefault(p if table is None else table, []).append(f"Fußnote zu „{about}“: {text}" if about and not heading else f"Fußnote: {text}")
+                continue
+            t = OxmlElement("w:t")
+            t.text = f" (Fußnote: {text.rstrip('.')})"
+            after = next((x.text.strip() for x in items[k + 1 :] if x.tag == f"{W}t" and (x.text or "").strip()), "Danach")
+            end = re.search(r"[.!?;:]+\s*$", before.text) if before is not None else None
+            if end and (end[0][0] in ";:" or len(split_sentences(f"{said.rstrip()} {after.split()[0]}")) > len(split_sentences(said))):  # else the stop of "inkl." or "31."
+                before.text, t.text = before.text[: end.start()], t.text + end[0]
+            e.getparent().replace(e, t)
+            said, before = (said + t.text)[-400:], t
+    return below
+
+
 def _docx_to_text(data: bytes) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
@@ -884,9 +952,12 @@ def _docx_to_text(data: bytes) -> str:
     lines: list[str] = []
     styles, budget = _DocxStyles(doc), TextBudget()
     numbers = _DocxNumbers(doc, styles)
+    notes = _docx_place_notes(doc, body, styles, budget)
     for child in _docx_blocks(body):
         if child.tag.endswith("}p"):
             lines.append(_docx_paragraph_line(child, styles, numbers))
+            lines += notes.get(child, [])
         elif child.tag.endswith("}tbl"):
             lines.extend(_docx_table_lines(Table(child, doc), styles, budget))
+            lines += ["", *notes.get(child, [])] if child in notes else []
     return "\n".join(lines)

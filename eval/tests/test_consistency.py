@@ -39,5 +39,96 @@ class Sentences(unittest.TestCase):
         self.assertEqual([sum(f"Aufgabe {n} " in c["content"] for c in chunks) for n in range(5)], [1] * 5)
 
 
+class Footnotes(unittest.TestCase):
+    @staticmethod
+    def lines(body: str, *notes: str) -> list[str]:
+        """Word file with this body; [n] stands for the number of note n."""
+        import io
+        import re
+        from docx import Document
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.opc.packuri import PackURI
+        from docx.opc.part import Part
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        for e in reversed(parse_xml(f'<w:body {nsdecls("w")}>' + re.sub(r"\[(\d)\]", r'</w:t></w:r><w:r><w:footnoteReference w:id="\1"/></w:r><w:r><w:t xml:space="preserve">', body) + "</w:body>")):
+            doc.element.body.insert(0, e)
+        blob = f'<w:footnotes {nsdecls("w")}>' + "".join(f'<w:footnote w:id="{n}"><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:footnote>' for n, t in enumerate(notes, 1)) + "</w:footnotes>"
+        doc.part.relate_to(Part(PackURI("/word/footnotes.xml"), "application/xml", blob.encode(), doc.part.package), RT.FOOTNOTES)
+        out = io.BytesIO()
+        doc.save(out)
+        return [x for x in rag.parse_document("a.docx", out.getvalue()).splitlines() if x.strip()]
+
+    @staticmethod
+    def p(text: str) -> str:
+        return f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+    def test_a_note_stays_with_its_sentence(self) -> None:
+        one, two = "Ausgenommen sind Servicekonten.", "Ausgenommen sind Servicekonten. Diese meldet das Team."
+        self.assertEqual(self.lines(self.p("MFA ist Pflicht.[1] Das Kennwort hat 12 Zeichen."), one),
+                         ["MFA ist Pflicht (Fußnote: Ausgenommen sind Servicekonten). Das Kennwort hat 12 Zeichen."])
+        self.assertEqual(self.lines(self.p("MFA ist Pflicht[1] für alle."), two), ["MFA ist Pflicht für alle.", f"Fußnote zu „MFA ist Pflicht“: {two}"])
+        self.assertEqual(self.lines(self.p("Kennwörter haben 12 Zeichen.[1] Laptops sind verschlüsselt."), two)[1], f"Fußnote zu „Kennwörter haben 12 Zeichen“: {two}")
+
+    def test_a_rule_that_begins_with_a_section_sign_is_no_heading(self) -> None:
+        self.assertEqual(self.lines(self.p("§ 5 gilt nicht für Gäste.[1]"), "Außer am Freitag."), ["§ 5 gilt nicht für Gäste (Fußnote: Außer am Freitag)."])
+
+    def test_a_note_too_long_for_the_section_of_its_sentence_follows_below(self) -> None:
+        note = "Ausgenommen sind " + ", ".join(f"Abteilung {n}" for n in range(40)) + "."
+        self.assertEqual(self.lines(self.p("Der Zugriff ist ohne Freigabe[1] in jedem Fall verboten."), note),
+                         ["Der Zugriff ist ohne Freigabe in jedem Fall verboten.", f"Fußnote zu „Der Zugriff ist ohne Freigabe“: {note}"])
+
+    def test_the_stop_of_an_abbreviation_or_a_date_stays(self) -> None:
+        for text in ("Konten inkl.[1] Dienstkonten brauchen MFA.", "Abgabe ist am 31.[1] Dezember fällig.", "Es gilt Abs.[1] 2 der Ordnung."):
+            line, = self.lines(self.p(text), "Ab Mai.")
+            self.assertEqual(split_sentences(line), [text.replace("[1]", " (Fußnote: Ab Mai)")])
+
+    def test_a_note_of_a_heading_or_header_row_follows_below(self) -> None:
+        self.assertEqual(self.lines(self.p("2 Nutzung[1]") + self.p("§ 3 Dauer[1]"), "Gilt ab Mai."), ["2 Nutzung", "Fußnote: Gilt ab Mai.", "§ 3 Dauer", "Fußnote: Gilt ab Mai."])
+        row = lambda *cells: "<w:tr>" + "".join(f"<w:tc>{self.p(c)}</w:tc>" for c in cells) + "</w:tr>"  # noqa: E731
+        table = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>" + "{}" + row("Admin", "3 Tage[2]") + "</w:tbl>"
+        below = self.lines(table.format(row("Rolle", "Frist")), "", "Gilt ab Mai. Gilt nicht am Wochenende.")
+        self.assertEqual(below[-1], "Fußnote zu „Admin, 3 Tage“: Gilt ab Mai. Gilt nicht am Wochenende.")
+        self.assertTrue(split_sentences("Tabelle [§1 A]: Rolle: Admin | Frist: 3 Tage. " + below[-1])[0].endswith("3 Tage."))
+        plain, noted = (self.lines(table.format(row("Rolle", head)), "Gilt ab Mai.", "Werktage.") for head in ("Frist (Fußnote: Gilt ab Mai)", "Frist[1]"))
+        wide = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>" + row("Rolle", "Frist[1]", "Ort") + row("Admin", "3 Tage", "Wien") + "</w:tbl>"
+        self.assertEqual(self.lines(wide, "Gilt ab Mai.")[-1], "Fußnote zu „Rolle, Frist“: Gilt ab Mai.")
+        self.assertEqual(noted, plain)  # two columns that look alike are a form: its first row is no header
+        self.assertIn("3 Tage (Fußnote: Werktage)", plain[-1])
+
+    def test_a_deleted_note_is_not_read(self) -> None:
+        gone = '<w:p><w:r><w:t>MFA ist Pflicht</w:t></w:r><w:del><w:r><w:footnoteReference w:id="1"/></w:r></w:del><w:ins><w:r><w:t> für alle.</w:t></w:r></w:ins></w:p>'
+        self.assertEqual(self.lines(gone, "Gilt nicht."), ["MFA ist Pflicht für alle."])
+
+    def test_a_footnote_stands_where_its_number_stands(self) -> None:
+        import io
+        from docx import Document
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.opc.packuri import PackURI
+        from docx.opc.part import Part
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        heading, para = doc.add_heading("Anmeldung", 1), doc.add_paragraph("MFA ist Pflicht")
+        table = doc.add_table(2, 2)
+        table.rows[0].cells[0].text, table.rows[0].cells[1].text = "Was", "Dauer"
+        cell = table.rows[1].cells
+        cell[0].text, cell[1].text = "Frist", "3 Tage"
+        for p, n in ((heading, 1), (para, 2), (cell[1].paragraphs[0], 3)):
+            p._p.append(parse_xml(f'<w:r {nsdecls("w")}><w:footnoteReference w:id="{n}"/></w:r>'))
+        para.add_run(" für alle.")
+        notes = ("Gilt ab Mai.", "Ausgenommen sind Servicekonten.", "Werktage.")
+        blob = f'<w:footnotes {nsdecls("w")}><w:footnote w:type="separator" w:id="0"><w:p><w:r><w:t>Strich</w:t></w:r></w:p></w:footnote>' + "".join(
+            f'<w:footnote w:id="{n}"><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:footnote>' for n, t in enumerate(notes, 1)) + "</w:footnotes>"
+        doc.part.relate_to(Part(PackURI("/word/footnotes.xml"), "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml", blob.encode(), doc.part.package), RT.FOOTNOTES)
+        out = io.BytesIO()
+        doc.save(out)
+        chunk, = rag.chunk_document(rag.parse_document("a.docx", out.getvalue()))[1]
+        self.assertEqual(chunk["section"], "§1 Anmeldung")
+        self.assertEqual(chunk["content"], "Fußnote: Gilt ab Mai. MFA ist Pflicht (Fußnote: Ausgenommen sind Servicekonten) für alle. "
+                                           "Tabelle [§1 Anmeldung]: Was: Dauer. Tabelle [§1 Anmeldung]: Frist: 3 Tage (Fußnote: Werktage).")
+
+
 if __name__ == "__main__":
     unittest.main()
