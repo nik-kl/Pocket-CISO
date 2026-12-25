@@ -1,5 +1,5 @@
 // SERVER ONLY. Pipeline A (local, md/txt): document series, conflicts, staging, approval/merge and rejection.
-import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, type StagedDiff } from "../mock-store";
+import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type LiveChunk, type Role, type StagedDiff } from "../mock-store";
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
@@ -63,8 +63,7 @@ function detectConflicts(db: Db, text: string, ignoreChunkIds: string[], ignoreD
   if (!numbersOf(text).size) return out;
   for (const c of db.live_chunks) {
     if (ROLE_RANK[c.minRole] > maxRank || ignoreChunkIds.includes(c.id) || ignoreDocs.has(c.docName) || docFamily(c.docName) === ignoreFamily) continue;
-    const theirs = contentTokens(c.content);
-    const overlap = [...mine].filter((t) => theirs.has(t)).length / Math.max(1, Math.min(mine.size, theirs.size));
+    const overlap = overlapOf(mine, contentTokens(c.content));
     const verdict = ruleConflict(text, c.content, overlap);
     if (!verdict) continue;
     out.push({
@@ -114,6 +113,29 @@ export function sameSeries(a: string, b: string): boolean {
   return common / Math.max(sa.size, sb.size) >= 0.5;
 }
 
+const overlapOf = (a: Set<string>, b: Set<string>) => [...a].filter((t) => b.has(t)).length / Math.max(1, Math.min(a.size, b.size));
+
+// The one document in force that a submission is a new version of: the same name, the same name but for the version, or a
+// similar name and at least half of its sections. A similar name alone is another document ("Hausordnung_Lager").
+function baseOf(chunks: LiveChunk[], docName: string, texts: string[]): string | null {
+  const names = [...new Set(chunks.map((c) => c.docName))];
+  const same = names.find((n) => n === docName) ?? names.find((n) => n.toLowerCase() === docName.toLowerCase());
+  if (same) return same;
+  const newest = (n: string) => chunks.filter((c) => c.docName === n).map((c) => c.updatedAt).sort().at(-1)!;
+  const versions = names.filter((n) => docFamily(n) === docFamily(docName)).sort((x, y) => newest(y).localeCompare(newest(x)));
+  if (versions.length) return versions[0];
+  const mine = texts.map(contentTokens);
+  const kept = (n: string) => {
+    const old = chunks.filter((c) => c.docName === n).map((c) => contentTokens(c.content));
+    return old.filter((o) => mine.some((m) => overlapOf(m, o) >= 0.5)).length / old.length;
+  };
+  return names.filter((n) => sameSeries(n, docName)).map((n) => [kept(n), n] as const).filter(([k]) => k >= 0.5).sort((x, y) => y[0] - x[0])[0]?.[1] ?? null;
+}
+
+// Every section counts, also one above the author's role; the ids are random, so the hash gives nothing away.
+const baseHash = (db: Db, docs: string[]) =>
+  sha256(JSON.stringify(db.live_chunks.filter((c) => docs.includes(c.docName)).map((c) => [c.id, c.docName, c.section, c.minRole, c.content]).sort((x, y) => (x[0] < y[0] ? -1 : 1))));
+
 /* ── Pipeline A core: chunk → align to series → diff → conflicts ── */
 
 // Unicode-aware (umlauts!) like Python's \w; names are NFC-normalised first because macOS hands out NFD file names.
@@ -159,11 +181,15 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
 
   const visible = db.live_chunks.filter((c) => ROLE_RANK[c.minRole] <= ROLE_RANK[a.role]);
   const draft = releaseStatus(p.docName, p.title || docTitle || "", p.text);
-  const seriesDocs = new Set( // a document marked as not released never replaces a released series
-    p.replaces ? visible.filter((c) => c.docName.toLowerCase() === p.replaces!.toLowerCase()).map((c) => c.docName) : draft ? [] : visible.filter((c) => sameSeries(c.docName, p.docName)).map((c) => c.docName)
-  );
-  if (p.replaces && !seriesDocs.size) return fail(404, "REPLACES_NOT_FOUND", `Zieldokument „${p.replaces}“ ist nicht in der Live-DB.`);
-  const series = visible.filter((c) => seriesDocs.has(c.docName));
+  const replacesDoc = p.replaces // a document marked as not released never replaces a released one
+    ? (visible.find((c) => c.docName === p.replaces) ?? visible.find((c) => c.docName.toLowerCase() === p.replaces!.toLowerCase()))?.docName ?? null
+    : draft ? null : baseOf(visible, p.docName, picked.map((ch) => ch.content));
+  if (p.replaces && !replacesDoc) return fail(404, "REPLACES_NOT_FOUND", `Zieldokument „${p.replaces}“ ist nicht in der Live-DB.`);
+  if (replacesDoc && visible.some((c) => c.docName !== replacesDoc && c.docName.toLowerCase() === p.docName.toLowerCase()))
+    return fail(409, "NAME_TAKEN", `„${p.docName}“ ist schon ein anderes gültiges Dokument. Bitte einen anderen Namen wählen oder dieses Dokument ersetzen.`);
+  const baseDocs = replacesDoc ? [replacesDoc] : [];
+  const series = visible.filter((c) => c.docName === replacesDoc);
+  const near = visible.filter((c) => c.docName !== replacesDoc && sameSeries(c.docName, p.docName)); // similar name, stays in force
 
   // align each new chunk to at most one old chunk (same § number first, then token overlap)
   const pairs: [number, number, number][] = [];
@@ -171,9 +197,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     series.forEach((old, j) => {
       const num = /^§(\d+(?:\.\d+)*)/.exec(old.section)?.[1];
       if (num !== undefined && num === ch.number) return pairs.push([2, i, j]);
-      const mine = contentTokens(ch.content);
-      const theirs = contentTokens(old.content);
-      const ov = [...mine].filter((t) => theirs.has(t)).length / Math.max(1, Math.min(mine.size, theirs.size));
+      const ov = overlapOf(contentTokens(ch.content), contentTokens(old.content));
       if (ov >= 0.5) pairs.push([ov, i, j]);
     })
   );
@@ -189,7 +213,8 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   picked.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
     // role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
-    const oldMinRole = old?.minRole ?? seriesRoles[0] ?? null;
+    const copied = near.filter((c) => ROLE_RANK[c.minRole] > ROLE_RANK[p.minRole] && overlapOf(contentTokens(ch.content), contentTokens(c.content)) >= 0.5).map((c) => c.minRole).sort().at(-1);
+    const oldMinRole = old?.minRole ?? seriesRoles[0] ?? copied ?? null; // copied: text of a similarly named document, still protected there
     // the inbox names no role: a new version keeps the role of what it replaces
     const minRole = p.trustedAuthor ? (old?.minRole ?? seriesRoles.at(-1) ?? p.minRole) : p.minRole;
     const sameHeading = !!old && (ch.section.startsWith("§0 Vorbemerkung") || headingWords(old.section) === headingWords(ch.section));
@@ -203,14 +228,12 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
       oldSection: old?.section ?? null, oldContent: old?.content ?? null, newContent: ch.content,
     });
   });
-  // a dropped section alone is a change too, but only of the document that was submitted again: an unchanged one ends no similarly named one
-  const matchedDocs = new Set([...usedOld].map((j) => series[j].docName));
-  const removedChunkIds = p.partial ? [] : series.filter((c, j) => !usedOld.has(j) && (hunks.length || matchedDocs.has(c.docName))).map((c) => c.id);
+  const removedChunkIds = p.partial ? [] : series.filter((_, j) => !usedOld.has(j)).map((c) => c.id); // a dropped section alone is a change too
   if (!hunks.length && !removedChunkIds.length) return fail(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.");
 
   const merged = new Map<string, Conflict>();
   for (const h of hunks)
-    for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), seriesDocs, docFamily(p.docName), ROLE_RANK[a.role]))
+    for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), new Set(baseDocs), docFamily(p.docName), ROLE_RANK[a.role]))
       if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, c);
   const conflicts = [...merged.values()].sort((x, y) => y.similarity - x.similarity).slice(0, 6);
   const unshown = merged.size - conflicts.length; // approveDiff adds them before anything is released
@@ -233,18 +256,18 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
       message: `Dokument ist als nicht freigegeben gekennzeichnet (${draft}). Es ersetzt keine freigegebene Fassung; Freigabe nur per Override mit Begründung.`,
     });
 
-  const replacesDoc = match.size ? [...match.values()].map((j) => series[j].docName).sort((x, y) => [...match.values()].filter((v) => series[v].docName === y).length - [...match.values()].filter((v) => series[v].docName === x).length)[0] : null;
+  const stay = p.partial ? [] : [...new Set(near.filter((c) => c.minRole !== "L3").map((c) => c.docName))]; // L2 reads the summary
   const aimed = hunks.filter((h) => INSTRUCTION.test(norm(`${h.section}\n${h.newContent}`))).length;
   const aiNote = (aimed ? `ACHTUNG: ${aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · ` : "") +
     `${hunks.length} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · `;
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt (kommen bei der Freigabe dazu)` : ""} · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt (kommen bei der Freigabe dazu)` : ""}${stay.length ? ` · ähnlich benannt, bleibt in Kraft: ${stay.join(", ")}` : ""} · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.length ? hunks.map((h) => h.newContent).join("\n") : p.text), targetCollection: COLLECTION, status: "pending",
-    decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
+    decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, baseDocs, base: baseHash(db, baseDocs), conflicts,
   };
-  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && stagedText(d.hunks, d.removedChunkIds) === stagedText(hunks, removedChunkIds) && d.author === diff.author);
+  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && d.base === diff.base && stagedText(d.hunks, d.removedChunkIds) === stagedText(hunks, removedChunkIds) && d.author === diff.author);
   if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);
@@ -270,9 +293,15 @@ export async function stagePolicy(token: string | null, p: { title: string; targ
   if (title.length < 3 || title.length > 120) return fail(400, "BAD_TITLE", "Titel: 3–120 Zeichen.");
   if (!DOC_NAME_RE.test(target)) return fail(400, "BAD_TARGET", "Zieldokument: 3–120 Zeichen (Buchstaben, Ziffern, Leerzeichen, . _ - & , ( )).");
   if (text.length < 10 || text.length > 2000) return fail(400, "BAD_TEXT", "Regeltext: 10–2000 Zeichen.");
-  const existing = await transact((db) => db.live_chunks.find((c) => c.docName.toLowerCase() === target.toLowerCase())?.docName ?? null);
+  const { existing, next } = await transact((db) => {
+    const names = db.live_chunks.map((c) => c.docName);
+    const existing = names.find((n) => n.toLowerCase() === target.toLowerCase()) ?? null;
+    let next = target;
+    if (existing) for (next = bumpVersion(existing); names.some((n) => n.toLowerCase() === next.toLowerCase()); ) next = bumpVersion(next);
+    return { existing, next };
+  });
   return stageDocument(token, {
-    docName: existing ? bumpVersion(existing) : /\.[A-Za-z0-9]{1,5}$/.test(target) ? target : `${target}.md`,
+    docName: existing ? next : /\.[A-Za-z0-9]{1,5}$/.test(target) ? target : `${target}.md`,
     title, text, minRole: p.minRole as Role, replaces: existing, partial: true,
   });
 }
@@ -284,6 +313,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     const idx = db.staged_diffs.findIndex((d) => d.id === diffId && d.status === "pending");
     if (idx < 0) return fail(404, "NOT_FOUND", "Pending-Diff nicht gefunden.");
     const diff = db.staged_diffs[idx];
+    const since = new Set(db.live_chunks.filter((c) => c.updatedAt > diff.uploadedAt).map((c) => c.docName));
     const stale = [
       ...diff.hunks.filter((h) => h.oldChunkId).map((h) => ({ id: h.oldChunkId!, content: h.oldContent })),
       ...(diff.removedChunkIds ?? []).map((id) => ({ id, content: null })),
@@ -293,12 +323,19 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     }) || ( // replaced or withdrawn since: the draft does not list the unchanged sections, alone it is a fragment
       !!diff.replacesDoc && !db.live_chunks.some((c) => c.docName === diff.replacesDoc)
     ) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
-      !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") &&
-      db.live_chunks.some((c) => c.updatedAt > diff.uploadedAt && sameSeries(c.docName, diff.docName))
+      !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") && baseOf(db.live_chunks.filter((c) => since.has(c.docName)), diff.docName, diff.hunks.map((h) => h.newContent)) !== null
+    ) || ( // the author and the CISO saw a diff against this very text; a second diff of the same document would mix with the first
+      diff.base !== undefined && diff.base !== baseHash(db, diff.baseDocs ?? [])
     );
     if (stale) {
       appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" });
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
+    }
+    const ends = new Set([...(diff.removedChunkIds ?? []), ...diff.hunks.map((h) => h.oldChunkId)]);
+    const ownDocs = new Set([diff.replacesDoc, ...db.live_chunks.filter((c) => ends.has(c.id)).map((c) => c.docName)]);
+    if (db.live_chunks.some((c) => c.docName.toLowerCase() === diff.docName.toLowerCase() && !ownDocs.has(c.docName))) { // e.g. above the author's role, or a draft version
+      appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" }); // L2 reads the log: it does not name the other document
+      return fail(409, "NAME_TAKEN", `„${diff.docName}“ ist schon ein anderes gültiges Dokument. Bitte unter einem anderen Namen oder als dessen neue Version einreichen.`);
     }
     // documents imported together saw no live text to compare with: check against what went live since (mirrors approval_conflicts in engine/staging.py)
     const known = new Set([...diff.conflicts.map((c) => c.chunkId), ...(diff.removedChunkIds ?? [])]);
