@@ -16,6 +16,8 @@ from .staging import same_series, stage_document
 from .store import append_audit, authorize, locked_db, read_db
 
 
+INTERRUPTED: dict[str, int] = {}  # hash → how often reading was interrupted; not stored, so a restart tries the file again
+MAX_INTERRUPTIONS = 3
 INBOX_LOCK = threading.Lock()  # manual trigger and background thread must never stage the same file twice
 
 
@@ -65,6 +67,8 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
         return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
+    if INTERRUPTED.get(digest, 0) >= MAX_INTERRUPTIONS:
+        return "failed", f"Lesen {MAX_INTERRUPTIONS}-mal abgebrochen. Neuer Versuch nach einem Neustart der Engine oder einer Änderung der Datei."
     if big:
         return "failed", _remember_failed(name, digest, f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
 
@@ -79,6 +83,11 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         if e.code != "NO_CHANGES":
             if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
                 _remember_failed(name, digest, e.error)
+            if e.code == "READING_INTERRUPTED":
+                INTERRUPTED[digest] = INTERRUPTED.get(digest, 0) + 1
+                if INTERRUPTED[digest] == MAX_INTERRUPTIONS:
+                    with locked_db() as db:
+                        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
             return "failed", e.error
         _remember_ingested(name, digest)
         return "skipped", "identisch mit der Live-Version"

@@ -89,14 +89,14 @@ def parse_document(filename: str, data: bytes) -> str:
                 return "\n\n".join(_plumber_pages(data, pages))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
                 return "\n\n".join(_pdf_page_text(p) for p in pages)
-        except ApiError:
+        except (ApiError, MemoryError):
             raise
         except Exception as e:  # noqa: BLE001
             raise ApiError(422, "PDF_UNREADABLE", f"PDF konnte nicht gelesen werden: {type(e).__name__}")
     _check_zip_budget(data)
     try:
         return _docx_to_text(data)
-    except ApiError:
+    except (ApiError, MemoryError):
         raise
     except Exception as e:  # noqa: BLE001
         raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")

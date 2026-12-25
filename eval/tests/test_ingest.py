@@ -1,6 +1,7 @@
 """Parsing and chunking: generated PDFs (layout tables, rows without blank lines), Markdown chunker, document names."""
 from __future__ import annotations
 
+import os
 import time
 import unittest
 
@@ -118,6 +119,28 @@ class DocxLimits(unittest.TestCase):
             with self.subTest(code), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], code, b"")), self.assertRaises(rag.ApiError) as ctx:
                 rag.parse_upload("a.md", b"x")
             self.assertEqual(ctx.exception.status, status)
+
+    def test_reading_waits_for_a_free_place_only_for_a_while(self) -> None:
+        import threading
+        from unittest import mock
+        from engine.ingest import isolated
+        with mock.patch.object(isolated, "SLOTS", threading.BoundedSemaphore(1)) as slots, mock.patch.object(isolated, "SLOT_SECONDS", 0.01):
+            with slots, self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", b"x")
+            self.assertEqual((ctx.exception.status, ctx.exception.code), (503, "READING_BUSY"))
+            self.assertEqual(rag.parse_upload("a.md", b"x"), "x")  # the place is free again
+
+    def test_unexpected_error_in_the_reader_is_the_file(self) -> None:
+        import subprocess
+        import sys
+        code = ("import runpy, sys, engine.ingest.parse as p\n"
+                "def broken(*a): raise {}\n"
+                "p.parse_document = broken; sys.argv = ['x', 'x.md', '60', '2048']\n"
+                "runpy.run_module('engine.ingest.__main__', run_name='__main__')")
+        for error, status, reply in (("RecursionError()", 0, b'{"error": [422, "UNREADABLE"'), ("MemoryError()", 1, b"")):
+            with self.subTest(error):
+                run = subprocess.run([sys.executable, "-B", "-c", code.format(error)], input=b"x", capture_output=True, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+                self.assertEqual((run.returncode, run.stdout[: len(reply) or None]), (status, reply))
 
     def test_expanding_characters_and_spaces(self) -> None:
         with self.assertRaises(rag.ApiError) as ctx:
@@ -413,6 +436,25 @@ class DocumentNames(unittest.TestCase):
 
 
 class InboxFailures(unittest.TestCase):
+    def test_interrupted_file_is_tried_three_times_until_the_restart(self) -> None:
+        from unittest import mock
+        from engine import inbox
+        stop = rag.ApiError(503, "READING_INTERRUPTED", "abgebrochen")
+        fresh_db([])
+        path = inbox.INBOX_DIR / "Unterbrochen.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Regel\n\nBesucher melden sich am Empfang an.\n", encoding="utf-8")
+        self.addCleanup(path.unlink)
+        self.addCleanup(inbox.INTERRUPTED.clear)
+        with mock.patch.object(inbox, "parse_upload", side_effect=stop) as parse:
+            results = [inbox._ingest_file(path, "Test") for _ in range(5)]
+        self.assertEqual(([r[0] for r in results], parse.call_count), (["failed"] * 5, 3))
+        db = rag.read_db()
+        self.assertNotIn(path.name, db["meta"].get("failedFiles", {}))
+        self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], [path.name])
+        inbox.INTERRUPTED.clear()  # what a restart does
+        self.assertEqual(inbox._ingest_file(path, "Test")[0], "staged")
+
     def test_broken_file_is_parsed_once_and_audited_once(self) -> None:  # audit 14: was parsed again on every cycle, never reported
         from unittest import mock
         import engine.inbox as inbox

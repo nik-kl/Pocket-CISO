@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import signal
 import sys
 import threading
 import time
@@ -21,7 +22,10 @@ def _used_mb() -> int:
 
 
 def _limit(cpu_seconds: int, memory_mb: int) -> None:
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
+    signal.signal(signal.SIGXCPU, signal.SIG_DFL)  # may be ignored by whoever started the engine
+    hard = resource.getrlimit(resource.RLIMIT_CPU)[1]  # may already be lower, and cannot be raised
+    soft = cpu_seconds if hard == resource.RLIM_INFINITY else min(cpu_seconds, hard)
+    resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))
 
     def watch() -> None:  # shortcut: checked every 50 ms, so the limit can be passed briefly; use cgroups if that is ever too much
         while _used_mb() < memory_mb:
@@ -38,4 +42,8 @@ if __name__ == "__main__":
         answer = {"text": parse_document(sys.argv[1], sys.stdin.buffer.read())}
     except ApiError as e:
         answer = {"error": [e.status, e.code, e.error]}
+    except MemoryError:  # the machine is short of memory: not the fault of the file
+        sys.exit(1)
+    except Exception as e:  # noqa: BLE001
+        answer = {"error": [422, "UNREADABLE", f"Datei konnte nicht gelesen werden: {type(e).__name__}"]}
     print(json.dumps(answer), file=reply_to, flush=True)
