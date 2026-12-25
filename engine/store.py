@@ -351,10 +351,13 @@ def verify_token(secret: str, token: str | None) -> tuple[str, str | None] | Non
         return None
 
 
+def _account_fields(a: dict[str, Any]) -> str:
+    return json.dumps([a["email"], a["role"], a["salt"], a["hash"], a["initialUntil"], a["disabled"], a["since"]], ensure_ascii=False, separators=(",", ":"))
+
+
 def account_signature(a: dict[str, Any]) -> str:
     """Byte-identical to signature() in src/lib/db/accounts.ts: write access to the database file alone does not make an account."""
-    fields = json.dumps([a["email"], a["role"], a["salt"], a["hash"], a["initialUntil"], a["disabled"], a["since"]], ensure_ascii=False, separators=(",", ":"))
-    return hmac.new(auth_secret().encode("utf-8"), f"account|{fields}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(auth_secret().encode("utf-8"), f"account|{_account_fields(a)}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def find_account(db: dict[str, Any], email: str) -> dict[str, Any] | None:
@@ -362,7 +365,7 @@ def find_account(db: dict[str, Any], email: str) -> dict[str, Any] | None:
 
 
 def accounts_hash(db: dict[str, Any]) -> str:
-    return sha256("|".join(a["sig"] for a in db.get("accounts", [])))
+    return sha256("|".join(_account_fields(a) + a["sig"] for a in db.get("accounts", [])))
 
 
 def _unchanged_since(db: dict[str, Any], start: int) -> bool:

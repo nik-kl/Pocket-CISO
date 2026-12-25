@@ -12,14 +12,15 @@ const same = (a: string, b: string) => {
 };
 
 // The secret signs every entry: write access to the database file alone does not make an account.
-const signature = (a: Account) => hmac(`account|${JSON.stringify([a.email, a.role, a.salt, a.hash, a.initialUntil, a.disabled, a.since])}`);
+const fields = (a: Account) => JSON.stringify([a.email, a.role, a.salt, a.hash, a.initialUntil, a.disabled, a.since]);
+const signature = (a: Account) => hmac(`account|${fields(a)}`);
 
 const passwordHash = (password: string, salt: string) => hmac(`account-password|${crypto.scryptSync(password.normalize("NFC"), Buffer.from(salt, "hex"), 64).toString("hex")}`);
 
 // The audit log records the list with every change. An emptied list or an older entry put back does not match it: then nobody
 // gets L2 or L3, also not with the shared password (repair: `npm run accounts -- accept`). The record counts only if the log
 // from there to its signed head is unchanged. An installation without accounts is not checked.
-export const accountsHash = (db: Db) => sha256((db.accounts ?? []).map((a) => a.sig).join("|"));
+export const accountsHash = (db: Db) => sha256((db.accounts ?? []).map((a) => fields(a) + a.sig).join("|"));
 
 export function accountsIntact(db: Db): boolean {
   for (let i = db.audit_logs.length - 1; i >= 0; i--) {

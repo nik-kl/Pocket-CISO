@@ -178,7 +178,6 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn(new["L3"], db)
 
     def test_personal_accounts_replace_the_shared_password(self) -> None:
-        import hashlib
         import subprocess
         import sys
         from engine import store
@@ -225,6 +224,8 @@ class ProductionStart(unittest.TestCase):
                 self.assertEqual(wrong[0], wrong[1])  # the answer does not tell which addresses exist
                 self.assertEqual(login("anna@firma.at", own.replace("Ä", "A\u0308"))[0], 200)  # the same letter typed on another system
 
+                self.assertIn("einzige", cli("role", "anna@firma.at", "L2", code=1))  # else the shared password of L3 would be back
+                cli("add", "carl@firma.at", "L3")
                 cli("role", "anna@firma.at", "L2")
                 self.assertEqual((who(anna), who(shared["L2"])), (nobody, nobody))
                 anna = login("anna@firma.at", own)[1]["token"]
@@ -236,7 +237,7 @@ class ProductionStart(unittest.TestCase):
 
                 # the file is edited: an older entry put back, the list emptied, a role written in
                 good = path.read_text(encoding="utf-8")
-                for accounts in (before["accounts"], [], None, [{**before["accounts"][0], "role": "L3"}]):
+                for accounts in (before["accounts"], [], None, [{**before["accounts"][0], "role": "L3"}, before["accounts"][1]]):
                     db = {**json.loads(good), "accounts": accounts}
                     if accounts is None:
                         del db["accounts"]
@@ -244,7 +245,7 @@ class ProductionStart(unittest.TestCase):
                     self.assertEqual((who(anna), who(shared["L2"]), who(shared["L3"])), (nobody,) * 3)
                     self.assertEqual([login("anna@firma.at", own)[0], post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[0]], [503, 503])
                     self.assertIn("Audit-Log", cli("unlock", "anna@firma.at", code=1))
-                for entry in ({"detail": "Rolle L2, aktiv; Konten " + hashlib.sha256(before["accounts"][0]["sig"].encode()).hexdigest()}, {"action": "NOTE"}):
+                for entry in ({"detail": "Rolle L2, aktiv; Konten " + store.accounts_hash(before)}, {"action": "NOTE"}):
                     db = {**json.loads(good), "accounts": before["accounts"]}  # an older entry put back and the audit log edited to match
                     next(e for e in db["audit_logs"] if e["action"] == "ACCOUNT_LOCK").update(entry)
                     path.write_text(json.dumps(db), encoding="utf-8")

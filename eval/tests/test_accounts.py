@@ -11,7 +11,7 @@ import helpers
 import engine as rag
 from engine.accounts import change
 from engine.config import DB_PATH
-from engine.store import accounts_intact, actor_for, locked_db
+from engine.store import accounts_hash, accounts_intact, actor_for, locked_db
 
 
 def session(role: str, email: str) -> str:
@@ -58,13 +58,32 @@ class Accounts(unittest.TestCase):
         self.assertEqual(actor_for(rag.read_db(), tok)["role"], "L1")
         self.assertEqual(actor_for(rag.read_db(), session("L2", "eva@firma.at"))["role"], "L2")
 
+    def test_accept_refuses_double_and_missing_accounts(self) -> None:
+        change("add", "eva@firma.at", "L2")
+        change("add", "ben@firma.at", "L3")
+        eva, ben = rag.read_db()["accounts"]
+        for accounts in ([{**eva, "role": "L3"}, eva, ben], [{**eva, "role": "L3"}, ben], [eva], []):
+            with locked_db() as db:
+                db["accounts"] = accounts
+            self.refused("ACCOUNTS_INCOMPLETE", "accept")
+            self.refused("ACCOUNTS_ALTERED", "reset", "eva@firma.at")  # never signs a role somebody wrote into the file
+
+    def test_commands_and_list_judge_the_entry_itself(self) -> None:
+        change("add", "eva@firma.at", "L2")
+        with locked_db() as db:  # even if the log had recorded such a list
+            eva = db["accounts"][0]
+            db["accounts"] = [{**eva, "role": "L3"}, eva]
+            rag.append_audit(db, "test", "SYSTEM", "ACCOUNT_TEST", "x", "SUCCESS", f"Konten {accounts_hash(db)}")
+        self.refused("BAD_SIGNATURE", "lock", "eva@firma.at")
+
     def test_an_entry_signed_with_another_secret_needs_a_reset(self) -> None:
         change("add", "eva@firma.at", "L2")
-        with locked_db() as db:
+        with locked_db() as db:  # what a new secret leaves behind: entry and log agree, the signature is of the old secret
             db["accounts"][0]["sig"] = "0" * 64
+        self.refused("ACCOUNTS_INCOMPLETE", "accept")
+        with locked_db() as db:
+            rag.append_audit(db, "test", "SYSTEM", "ACCOUNT_TEST", "x", "SUCCESS", f"Konten {accounts_hash(db)}")
         self.assertEqual(actor_for(rag.read_db(), session("L2", "eva@firma.at"))["role"], "L1")
-        self.refused("ACCOUNTS_ALTERED", "reset", "eva@firma.at")
-        change("accept")  # accepts the list, not the entry
         self.assertTrue(accounts_intact(rag.read_db()))
         self.assertEqual(actor_for(rag.read_db(), session("L2", "eva@firma.at"))["role"], "L1")
         self.refused("BAD_SIGNATURE", "unlock", "eva@firma.at")

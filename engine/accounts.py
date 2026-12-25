@@ -49,7 +49,12 @@ def change(command: str, email: str = "", role: str | None = None) -> str | None
             raise ApiError(409, "ACCOUNTS_ALTERED", "Die Kontenliste passt nicht zum Audit-Log. Zuerst mit list prüfen, dann accept.")
         actor = f"server:{pwd.getpwuid(os.getuid()).pw_name}"
         if command == "accept":
-            for a in [a for a in db.get("accounts", []) if find_account(db, a["email"]) is a]:  # an entry put back must not revive its old sessions
+            accounts = db.get("accounts", [])
+            bad = sorted({a["email"] for a in accounts if find_account(db, a["email"]) is not a})  # also the second of two entries
+            lost = sorted({e["target"] for e in logs if e["action"] == "ACCOUNT_ADD"} - {a["email"] for a in accounts})
+            if bad or lost or not accounts:  # a list with gaps could bring a shared password back
+                raise ApiError(409, "ACCOUNTS_INCOMPLETE", f"So nicht bestätigbar, bitte Sicherung einspielen. Ungültig oder doppelt: {', '.join(bad) or 'keine'}. Fehlend: {', '.join(lost) or 'keine'}.")
+            for a in accounts:  # an entry put back must not revive its old sessions
                 a["since"] = int(time.time() * 1000)
                 a["sig"] = account_signature(a)
             append_audit(db, actor, "SYSTEM", "ACCOUNT_ACCEPT", "accounts", "SUCCESS", f"Liste geprüft und bestätigt; Konten {accounts_hash(db)}")
@@ -65,11 +70,13 @@ def change(command: str, email: str = "", role: str | None = None) -> str | None
             accounts.append(account)
         elif not account:
             raise ApiError(404, "NOT_FOUND", f"Kein Konto mit der Adresse {email}.")
-        elif command != "reset" and not find_account(db, email):  # never sign what somebody else wrote into the file
+        elif command != "reset" and find_account(db, email) is not account:  # never sign what somebody else wrote into the file
             raise ApiError(409, "BAD_SIGNATURE", "Die Signatur des Kontos ist ungültig (neues Secret oder veränderte Datei). Rolle prüfen, dann reset.")
         if command in ("add", "reset"):
             password = _initial_password(account)
         elif command == "role":
+            if account["role"] != role and sum(a["role"] == account["role"] for a in accounts) == 1:  # the shared password would be back
+                raise ApiError(409, "LAST_ACCOUNT", f"{email} ist das einzige Konto mit {account['role']}. Zuerst ein anderes dafür anlegen.")
             account["role"] = role
         else:
             account["disabled"] = command == "lock"
@@ -94,7 +101,7 @@ def main() -> int:
         if args.command == "list":
             db = read_db()
             for a in db.get("accounts", []):
-                state = "ungültige Signatur" if not find_account(db, a["email"]) else "gesperrt" if a["disabled"] else "Startpasswort" if a["initialUntil"] else "aktiv"
+                state = "ungültige Signatur" if find_account(db, a["email"]) is not a else "gesperrt" if a["disabled"] else "Startpasswort" if a["initialUntil"] else "aktiv"
                 print(f"{a['email']}\t{a['role']}\t{state}")
             if not accounts_intact(db):
                 print("ACHTUNG: Die Liste passt nicht zum Audit-Log, Anmeldungen sind gesperrt. Nach Prüfung: accept.")

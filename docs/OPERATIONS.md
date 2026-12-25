@@ -151,6 +151,8 @@ npm run accounts -- reset anna.berger@firma.at     # Passwort vergessen: neues S
   Anmeldefenster über „Passwort ändern“.
 - **Umstieg:** Mit dem ersten Konto einer Rolle endet deren gemeinsames Passwort samt laufender Sitzungen, dauerhaft. Danach kann
   `POCKET_CISO_L2_PASSWORD` bzw. `POCKET_CISO_L3_PASSWORD` aus der `.env` entfernt werden (empfohlen). Deshalb alle Personen einer Rolle direkt nacheinander anlegen.
+- Das einzige Konto einer Rolle lässt sich nicht in die andere Rolle verschieben, sonst gälte das gemeinsame Passwort wieder.
+- `accept` lehnt Listen mit doppelten, fehlenden oder ungültig signierten Konten ab. Dann hilft nur die Sicherung.
 - Sperre, Rollenwechsel und neues Passwort beenden die Sitzungen der Person. Konten werden nicht gelöscht, damit eine Adresse im
   Audit-Log eindeutig bleibt.
 - Jeder Befehl steht im Audit-Log mit dem Benutzer des Betriebssystems (`server:<name>`). Eigene Benutzer auf dem Server verwenden.
