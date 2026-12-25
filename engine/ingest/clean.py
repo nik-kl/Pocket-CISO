@@ -9,10 +9,12 @@ from collections import Counter
 from .parse import CELL_BREAK, PAGE_FOOTER
 
 TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+LINE = 300  # a printed line is shorter; longer ones are no entry of a table of contents
 EDGE = 12  # lines at the top and bottom of a page that can belong to a running header or footer
 TOC_LINE = re.compile(r"^(?P<title>.*?[^\W\d_].*?)(?:\s*(?:\.\s?){2,}\s*|\s+)(?P<page>\d{1,3})\s*$")
 TOC_TITLE = re.compile(r"^#*\s*(?:inhalt|inhaltsverzeichnis|inhaltsübersicht|(?:table of )?contents)\s*:?$", re.I)
-SPLIT_WORD = re.compile(r"([^\W\d_]+)-$")
+WORD = r"(?<![^\W\d_])[^\W\d_]+"  # from its first letter on: a search that may start inside a word takes quadratic time
+SPLIT_WORD = re.compile(rf"({WORD})-$")
 SECTION_MARK = re.compile(r"^\s*(?:§|(?:abschnitt|anhang|anlage|artikel|kapitel|teil|annex|appendix|article|chapter|part|schedule|section)\b)", re.I)
 PAGE_PLACE = re.compile(r"^\W*(\d+)\b|\b(?:Seite|Page|S\.|p\.)\s*(\d+)|(\d+)(?:\s*(?:[/|]|von|of)\s*(\d+))?\W*$", re.I)  # first, last, "Seite 3", "3 / 9"
 AND_OR = {"und", "oder", "bzw", "sowie", "and", "or"}  # "Informations- und …": a suspended hyphen stays
@@ -124,7 +126,7 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
         page, count, wrapped, j = 0, 0, None, i
         while j < len(lines):
             text = " ".join(lines[j].strip().strip("|").split("|")) if TABLE_ROW.match(lines[j]) else lines[j]
-            m = TOC_LINE.match(text)
+            m = TOC_LINE.match(text) if len(text) <= LINE else None
             if m and int(m["page"]) >= page:
                 if wrapped is not None:
                     block.append((wrapped, lines[wrapped]))
@@ -160,7 +162,7 @@ def _join_split_words(lines: list[str]) -> list[str]:
     """"Umset-" + "zung" → "Umsetzung" when the next line goes on in lower case. A form that also stands inside a line of the
     document decides ("client-side" or "clientside"); otherwise German joins and English keeps the hyphen, because
     English office documents break at real hyphens."""
-    text = re.sub(rf"[^\W\d_]+-{CELL_BREAK}[^\W\d_]+", "", " ".join(re.sub(r"[^\W\d_]+-\s*$", "", ln) for ln in lines)).casefold()
+    text = re.sub(rf"{WORD}-{CELL_BREAK}[^\W\d_]+", "", " ".join(re.sub(rf"{WORD}-\s*$", "", ln) for ln in lines)).casefold()
     known = set(re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", text))
     plain = Counter(re.findall(r"[^\W\d_]+", text))
     german = sum(plain[w] for w in ("der", "die", "und", "ist", "von")) >= sum(plain[w] for w in ("the", "of", "and", "is", "to"))
@@ -174,7 +176,7 @@ def _join_split_words(lines: list[str]) -> list[str]:
         space = " " if m[2] in AND_OR else ""  # "Informations- und …"
         return f"{m[1]}-{space}{m[2]}" if keep(m[1], m[2]) else m[1] + m[2]
 
-    cell = re.compile(rf"([^\W\d_]+)-{CELL_BREAK}([^\W\d_]+)")
+    cell = re.compile(rf"({WORD})-{CELL_BREAK}([^\W\d_]+)")
     out = [cell.sub(in_cell, cell.sub(in_cell, ln)).replace(CELL_BREAK, "") for ln in lines]  # twice: "in-formationel-len"
     for i, line in enumerate(out):
         m = SPLIT_WORD.search(line.rstrip())

@@ -1,9 +1,11 @@
 """Parsing and chunking: generated PDFs (layout tables, rows without blank lines), Markdown chunker, document names."""
 from __future__ import annotations
 
+import time
 import unittest
 
 from helpers import ROOT, fresh_db, make_pdf, rag, token
+from engine.ingest.clean import clean_lines
 
 
 class Chunker(unittest.TestCase):
@@ -588,3 +590,11 @@ class InboxFailures(unittest.TestCase):
             self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["gross.md"])
         finally:
             big.unlink()
+
+
+class LongLines(unittest.TestCase):
+    def test_a_very_long_line_does_not_stall_the_import(self) -> None:
+        for line in ("a" * 20_000 + "!", "a-" * 10_000, "A " + "." * 20_000 + " 3x", "A " + ". " * 10_000 + "x", "| a " * 5_000, " " * 20_000 + "x"):
+            t = time.process_time()
+            clean_lines(line)
+            self.assertLess(time.process_time() - t, 1.0, line[:10])
