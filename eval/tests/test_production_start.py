@@ -177,6 +177,112 @@ class ProductionStart(unittest.TestCase):
             db = (Path(keep) / "pocket-ciso-db.json").read_text(encoding="utf-8")
             self.assertNotIn(new["L3"], db)
 
+    def test_personal_accounts_replace_the_shared_password(self) -> None:
+        import subprocess
+        import sys
+        from engine import store
+        from engine.store import actor_for
+        own = "Ännes eigenes Passwort"
+        with tempfile.TemporaryDirectory() as keep:
+            fixed = {"POCKET_CISO_DATA_DIR": keep}
+            path = Path(keep) / "pocket-ciso-db.json"
+
+            def cli(*args: str, code: int = 0, **env: str) -> str:
+                r = subprocess.run([sys.executable, "-m", "engine.accounts", *args], cwd=ev.ROOT, env={**ev.base_env(Path(keep), "python"), **fixed, **env}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                return r.stdout + r.stderr
+
+            def initial(*args: str) -> str:
+                return cli(*args).split("gültig): ")[1].split()[0]
+
+            def login(email: str, password: str, new: str = "") -> tuple[int, dict]:
+                return post({"action": "authenticate", "role": "L3", "email": email, "password": password, "newPassword": new})
+
+            def who(token: str) -> str:
+                """The person behind a session; gateway and Python engine must agree."""
+                engine = actor_for(json.loads(path.read_text(encoding="utf-8")), token)
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {token}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    s = json.loads(r.read())["session"]
+                self.assertEqual((s["email"], s["role"]), (engine["email"], engine["role"]))
+                return f"{s['email']} {s['role']}"
+
+            nobody = "employee@company.at L1"
+            with self.gateway(ev.PASSWORDS, **fixed) as (post, _):
+                shared = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+                first = initial("add", " Anna@Firma.at ", "L3")
+                self.assertEqual((who(shared["L3"]), who(shared["L2"])), (nobody, "admin@company.at L2"))  # only that role changes over
+                self.assertEqual(post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["code"], "PERSONAL_LOGIN_REQUIRED")
+                self.assertEqual(login("anna@firma.at", first)[1]["code"], "PASSWORD_CHANGE_REQUIRED")
+                self.assertEqual([login("anna@firma.at", first, n)[1]["code"] for n in ("short", first)], ["BAD_NEW_PASSWORD"] * 2)
+                status, body = login("ANNA@firma.at", first, own)
+                self.assertEqual((status, body["session"]["email"]), (200, "anna@firma.at"))
+                anna = body["token"]
+                self.assertEqual(who(anna), "anna@firma.at L3")
+                self.assertEqual(post({"action": "reject", "diffId": "x", "reason": "Test"}, anna)[0], 404)  # allowed: only the diff is missing
+                wrong = [login(e, p)[1] for e, p in (("anna@firma.at", first), ("nobody@firma.at", "my-secret-password"))]
+                self.assertEqual(wrong[0], wrong[1])  # the answer does not tell which addresses exist
+                self.assertEqual(login("anna@firma.at", own.replace("Ä", "A\u0308"))[0], 200)  # the same letter typed on another system
+
+                self.assertIn("einzige", cli("role", "anna@firma.at", "L2", code=1))  # else the shared password of L3 would be back
+                cli("add", "carl@firma.at", "L3")
+                cli("role", "anna@firma.at", "L2")
+                self.assertEqual((who(anna), who(shared["L2"])), (nobody, nobody))
+                anna = login("anna@firma.at", own)[1]["token"]
+                self.assertEqual(who(anna), "anna@firma.at L2")
+                before = json.loads(path.read_text(encoding="utf-8"))
+                cli("lock", "anna@firma.at")
+                self.assertEqual((who(anna), login("anna@firma.at", own)[0]), (nobody, 401))
+                self.assertIn("gesperrt", cli("list"))
+
+                # the file is edited: an older entry put back, the list emptied, a role written in
+                good = path.read_text(encoding="utf-8")
+                for accounts in (before["accounts"], [], None, [{**before["accounts"][0], "role": "L3"}, before["accounts"][1]]):
+                    db = {**json.loads(good), "accounts": accounts}
+                    if accounts is None:
+                        del db["accounts"]
+                    path.write_text(json.dumps(db), encoding="utf-8")
+                    self.assertEqual((who(anna), who(shared["L2"]), who(shared["L3"])), (nobody,) * 3)
+                    self.assertEqual([login("anna@firma.at", own)[0], post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[0]], [503, 503])
+                    self.assertIn("Audit-Log", cli("unlock", "anna@firma.at", code=1))
+                for entry in ({"detail": "Rolle L2, aktiv; Konten " + store.accounts_hash(before)}, {"action": "NOTE"}):
+                    db = {**json.loads(good), "accounts": before["accounts"]}  # an older entry put back and the audit log edited to match
+                    next(e for e in db["audit_logs"] if e["action"] == "ACCOUNT_LOCK").update(entry)
+                    path.write_text(json.dumps(db), encoding="utf-8")
+                    self.assertEqual((who(anna), login("anna@firma.at", own)[0]), (nobody, 503))
+                    self.assertIn("ACHTUNG", cli("list"))
+                    cli("role", "anna@firma.at", "L3", code=1)
+                path.write_text(good, encoding="utf-8")
+                self.assertIn("SECRET", cli("unlock", "anna@firma.at", code=1, POCKET_CISO_SECRET="x" * 40))
+
+                cli("unlock", "anna@firma.at")
+                self.assertEqual(who(anna), nobody)  # a session from before the lock stays ended
+                anna = login("anna@firma.at", own)[1]["token"]
+                again = initial("reset", "anna@firma.at")
+                self.assertEqual((who(anna), login("anna@firma.at", own)[0]), (nobody, 401))
+                anna = login("anna@firma.at", again, own + "2")[1]["token"]
+                post({"action": "logout"}, anna)
+                self.assertEqual(who(anna), nobody)
+                late = initial("add", "ben@firma.at", "L3")
+                db = json.loads(path.read_text(encoding="utf-8"))
+                ben = db["accounts"][-1]
+                ben["initialUntil"] = 1  # the initial password has run out
+                ben["sig"] = store.account_signature(ben)
+                store.append_audit(db, "test", "SYSTEM", "ACCOUNT_TEST", "ben@firma.at", "SUCCESS", f"Konten {store.accounts_hash(db)}")
+                path.write_text(json.dumps(db), encoding="utf-8")
+                for role in ("L2", "L3"):  # another command does not extend it
+                    cli("role", "ben@firma.at", role)
+                    self.assertEqual(login("ben@firma.at", late)[1]["code"], "INVALID_CREDENTIALS")
+                self.assertEqual(login("ben@firma.at", initial("reset", "ben@firma.at"))[1]["code"], "PASSWORD_CHANGE_REQUIRED")
+                report = post({"action": "export_report"}, login("anna@firma.at", own + "2")[1]["token"])[1]["report"]
+                self.assertTrue(report["chain"]["valid"])
+            with self.gateway({"L2": "", "L3": ""}, **fixed) as (post, _):  # the shared passwords can leave the .env
+                self.assertEqual(login("anna@firma.at", own + "2")[0], 200)
+            text = path.read_text(encoding="utf-8")
+            for secret in (first, again, own, "my-secret-password"):
+                self.assertNotIn(secret, text)
+            self.assertNotIn("nobody@firma.at", text)
+
     def test_live_texts_are_compared_with_the_audit_log(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, data):
             l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]

@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { AUTH_SECRET_PATH, DATA_DIR, DEMO_MODE, Db, g } from "./types";
 
 let authSecretCache: string | null = null;
-const MIN_PASSWORD_LENGTH = 14;
+export const MIN_PASSWORD_LENGTH = 14;
 const ENV_MANAGED = "env-managed"; // the DB never stores a password hash; credentials come from the environment
 
 function configuredPassword(role: "L2" | "L3"): string {
@@ -70,6 +70,7 @@ const passwordMark = (role: "L2" | "L3"): string =>
 
 export function applyCredentialPolicy(db: Db): void {
   for (const role of ["L2", "L3"] as const) {
+    if (db.accounts?.some((a) => a.role === role)) continue; // personal accounts replace the shared password
     configuredPassword(role); // throws on missing / too short non-demo passwords
     db.users.find((u) => u.role === role)!.passwordHash = ENV_MANAGED;
     const known = db.meta.passwordMarks?.[role];

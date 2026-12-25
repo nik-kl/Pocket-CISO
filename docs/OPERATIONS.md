@@ -131,8 +131,37 @@ Andere Proxys brauchen eine Anfragegröße von mindestens 11 MB und eine Warteze
 anderen Rechner: `npm run start -- -H <interne Adresse>` und den Port 3000 per Firewall nur für den Proxy öffnen; diese Strecke
 ist unverschlüsselt.
 
-L1 hat keine Anmeldung: Wer die Adresse erreicht, liest alle L1-Dokumente. L2 und L3 haben je **ein** gemeinsames Passwort,
-das Audit-Log nennt deshalb die Rolle und nicht die Person.
+L1 hat keine Anmeldung: Wer die Adresse erreicht, liest alle L1-Dokumente. Für L2 und L3 vor dem ersten Zugriff von anderen
+Rechnern persönliche Konten anlegen.
+
+### Persönliche Konten für L2 und L3
+
+Ohne Konten hat jede Rolle **ein** gemeinsames Passwort aus der `.env`, und das Audit-Log nennt die Rolle statt der Person. Konten
+verwaltet man auf dem Server, mit geladener `.env` und im laufenden Betrieb:
+
+```bash
+npm run accounts -- add anna.berger@firma.at L3    # zeigt einmal ein Startpasswort, 7 Tage gültig
+npm run accounts -- list
+npm run accounts -- lock anna.berger@firma.at      # sofort; unlock hebt die Sperre auf
+npm run accounts -- role anna.berger@firma.at L2
+npm run accounts -- reset anna.berger@firma.at     # Passwort vergessen: neues Startpasswort
+```
+
+- Das Startpasswort nur der Person geben. Beim ersten Anmelden legt sie ein eigenes fest (mindestens 14 Zeichen); später geht das im
+  Anmeldefenster über „Passwort ändern“.
+- **Umstieg:** Mit dem ersten Konto einer Rolle endet deren gemeinsames Passwort samt laufender Sitzungen, dauerhaft. Danach kann
+  `POCKET_CISO_L2_PASSWORD` bzw. `POCKET_CISO_L3_PASSWORD` aus der `.env` entfernt werden (empfohlen). Deshalb alle Personen einer Rolle direkt nacheinander anlegen.
+- Das einzige Konto einer Rolle lässt sich nicht in die andere Rolle verschieben, sonst gälte das gemeinsame Passwort wieder.
+- `accept` lehnt Listen mit doppelten, fehlenden oder ungültig signierten Konten ab. Dann hilft nur die Sicherung.
+- Sperre, Rollenwechsel und neues Passwort beenden die Sitzungen der Person. Konten werden nicht gelöscht, damit eine Adresse im
+  Audit-Log eindeutig bleibt.
+- Jeder Befehl steht im Audit-Log mit dem Benutzer des Betriebssystems (`server:<name>`). Eigene Benutzer auf dem Server verwenden.
+- `ACCOUNTS_ALTERED` (vor `accept` jede Zeile von `list` mit den letzten Kontoeinträgen im Audit-Log vergleichen, danach fragliche
+  Konten sofort mit `lock` oder `reset` behandeln; im Zweifel zuerst die Sicherung einspielen): Die Kontenliste passt nicht zum Audit-Log, etwa weil die Datei von Hand geändert wurde. Alle L2- und
+  L3-Anmeldungen sind dann gesperrt. Sicherung einspielen oder mit `list` prüfen und mit `accept` bestätigen. Dasselbe gilt, wenn das
+  Audit-Log seit der letzten Kontoänderung verändert wurde; passt der Anker nicht, zuerst Abschnitt 8.
+- Nach einem neuen `POCKET_CISO_SECRET` den Audit-Anker neu setzen (Abschnitt 8) und jedes Konto mit `reset` versehen.
+- Nach dem Einspielen einer Sicherung `list` prüfen: Seither gesperrte Konten sind dort wieder aktiv, alte Passwörter gelten wieder.
 
 ## 7. Health-Check
 

@@ -138,6 +138,7 @@ export interface Ticket {
 
 export interface Snapshot {
   session: { role: Role; email: string; clearance: string };
+  personalLogin: Role[]; // roles that log in with a personal account (e-mail) instead of the shared password
   collection: string;
   liveVersion: number;
   pendingCount: number;

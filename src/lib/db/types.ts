@@ -23,12 +23,26 @@ export interface Meta {
   auditAnchor?: string; // HMAC(secret, count|headHash): makes truncating the audit tail detectable without the secret
   passwordMarks?: Partial<Record<Role, { mark: string; since: number }>>; // scrypt of the role password; a session issued before `since` has ended
   revokedTokens?: Record<string, number>; // SHA-256 of a logged-out token → its expiry (ms); read by both engines
+  unknownLoginAt?: number; // last failed login without a known account
   anchorBroken?: string; // set when an append found anchor and head apart: the anchor is no longer re-signed
+}
+
+// A person with a login of their own; `sig` covers every other field (accounts.ts).
+export interface Account {
+  email: string;
+  role: "L2" | "L3";
+  salt: string;
+  hash: string;
+  initialUntil: number; // > 0: initial password, valid until then (ms), it only opens the form for an own one
+  disabled: boolean;
+  since: number; // a session issued before (ms) has ended
+  sig: string;
 }
 
 export interface Db {
   meta: Meta;
-  users: DbUser[];
+  users: DbUser[]; // L1 and the shared role logins
+  accounts?: Account[];
   live_chunks: LiveChunk[];
   staged_diffs: StagedDiff[];
   audit_logs: AuditLog[];
