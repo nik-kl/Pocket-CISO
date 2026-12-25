@@ -426,6 +426,22 @@ class NewVersion(unittest.TestCase):
         self.assertIn("2 geänderte/neue Abschnitt(e)", diff["summary"])
         self.assertIn("2 Abschnitt(e)", rag.read_db()["audit_logs"][-1]["detail"])
 
+    def test_an_older_version_replaces_a_newer_one_only_with_a_reason(self) -> None:
+        text = "## §1 Zugang\nDer Zugang ist {}.\n"
+        for live, name, older in (("Mail_v2.md", "Mail_v1.md", True), ("Mail_v2.md", "Mail.md", True), ("Mail_v10.md", "Mail_v9.md", True), ("Mail_1.10.md", "Mail_1.9.md", True),
+                                  ("Mail_01.03.2026.md", "Mail_15.02.2026.md", True), ("Mail_15.02.2026.md", "Mail_01.03.2026.md", False), ("Mail_v1.md", "Mail_v2.md", False), ("Mail.md", "Mail_2026.md", False),
+                                  ("Mail_v2.md", "Mail_v2.md", False)):
+            with self.subTest(name, live=live):
+                fresh_db([(live, "§1 Zugang", "L1", "Der Zugang ist frei.")])
+                self.inbox_file(name, text.format("gesperrt"))()
+                (inbox.INBOX_DIR / name).unlink()
+                diff = rag.read_db()["staged_diffs"][0]
+                self.assertEqual((diff["replacesDoc"], [c.get("kind") for c in diff["conflicts"]]), (live, ["older"] if older else []))
+                if older:
+                    with self.assertRaises(rag.ApiError) as ctx:
+                        rag.approve_diff(token("L3"), diff["id"])
+                    self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
+
     def test_a_stale_draft_never_comes_back_as_the_duplicate(self) -> None:
         fresh_db([])
         text = "## §7 Muster\nDas Muster liegt im Archiv.\n"

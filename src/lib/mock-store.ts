@@ -64,7 +64,7 @@ export interface Conflict {
   ticketResolved?: boolean;
   hunkId?: string; // the section of the draft that matches best; absent without a certain one, in older drafts, and when the reader may not see it
   verifiedBy?: "llm" | "rules" | "llm+rules";
-  kind?: "draft" | "truncated" | "downgrade"; // not released, cut at the staging cap, or readable by a lower role than before: only an override with a reason releases it
+  kind?: "draft" | "truncated" | "downgrade" | "older"; // not released, cut at the staging cap, an older version by its name, or readable by a lower role than before: only an override with a reason releases it
 }
 
 export interface DiffHunk {

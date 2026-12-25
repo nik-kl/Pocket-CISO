@@ -33,6 +33,12 @@ def name_words(name: str) -> set[str]:
     return {t for t in toks if not re.fullmatch(r"v?\d+(?:\.\d+)*", t) and t not in {"final", "draft", "entwurf"}}
 
 
+def name_version(name: str) -> tuple[int, ...]:
+    """Numbers of a file name, a date as year, month, day; without any it is the first version ("Mail.md" before "Mail_v2.md")."""
+    stem_ = re.sub(r"\b(\d{1,2})[._-](\d{1,2})[._-](\d{4})\b", r"\3.\2.\1", re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).replace("_", " "))
+    return tuple(int(n) for n in re.findall(r"\bv?(\d+)\b", stem_.lower()))
+
+
 def series_tokens(name: str) -> set[str]:
     return name_words(name) - GENERIC
 
@@ -454,6 +460,11 @@ def stage_document(
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}",
             "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+    if old_doc and name_words(old_doc) == name_words(doc_name) and name_version(doc_name) < name_version(old_doc):  # an old file may still lie in the inbox
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "older", "chunkId": "", "docName": doc_name, "section": "Fassung", "quote": f"{old_doc} → {doc_name}",
+            "message": f"Dem Namen nach ältere Fassung: {doc_name} würde {old_doc} ersetzen. Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
@@ -597,7 +608,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             raise ApiError(409, "CONFLICTS_ADDED", f"{len(found)} neue(r) Konflikt(e) mit inzwischen freigegebenen Dokumenten. Bitte prüfen und erneut freigeben.")
         open_conflicts = []
         for conflict in diff["conflicts"]:
-            if conflict["status"] == "open" or conflict.get("kind"):  # draft, truncated or downgrade: only an override releases it
+            if conflict["status"] == "open" or conflict.get("kind"):  # draft, truncated, downgrade or older: only an override releases it
                 open_conflicts.append(conflict)
                 continue
             ticket = next((t for t in db["tickets"] if t["id"] == conflict.get("ticketId")), None)
