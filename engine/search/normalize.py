@@ -51,7 +51,7 @@ ABBREV = frozenset("z b bzw ca inkl exkl nr art abs max min mind ggf evtl vgl u 
 
 def split_sentences(text: str) -> list[str]:
     """Sentence spans; generated table statements ("Tabelle [§…]: …") always start a new span."""
-    pieces = re.split(r"\s+(?=Tabelle \[)", text)
+    pieces = re.split(r"(?<!\s)\s+(?=Tabelle \[)", text)
     if len(pieces) > 1:
         return [s for p in pieces for s in split_sentences(p)]
     out: list[str] = []

@@ -66,7 +66,7 @@ Both engines read/write the same data/pocket-ciso-db.json (+ data/vectors.json f
 | `engine/api.py` | FastAPI HTTP layer (size/auth pre-checks, 422 for malformed JSON, `/health`) — run `python -m engine.api` |
 | `engine/__init__.py` | Public interface of the engine package (used by api, eval, tests) |
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
-| `engine/ingest/parse.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · heading-based chunker with table row statements |
+| `engine/ingest/parse.py`, `isolated.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · uploads and inbox files are read in a process of their own (`python -m engine.ingest`, 180 s computing time, 2 GB, else 413 `TOO_COMPLEX`) · heading-based chunker with table row statements |
 | `engine/search/normalize.py`, `facts.py`, `lexical.py`, `dense.py` | Folding, CISTEM, compounds, glossary, instruction spans · facts and unit-aware values · lexical index, role views, key terms, coverage · bge-m3 dense scores, RRF, diversified candidates |
 | `engine/answer/gate.py`, `evidence.py`, `structured.py`, `verify.py`, `compose.py`, `contradictions.py`, `keysentence.py`, `pipeline.py` | Parts, windows, gate · evidence pack · structured call + guarantees + subject check call · answer checks (numbers, negation, modality, roles, values) · search hits · contradiction rule · key sentence per question type · `retrieve` (cached, no LLM), `run_fast` (stage 1), `run_query` (stage 2) |
 | `engine/staging.py`, `inbox.py` | Pipeline A staging/approval · watched-inbox connector |

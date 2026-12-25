@@ -140,7 +140,7 @@ def query_fast(body: QueryBody, authorization: str | None = Header(default=None)
 
 def _parse_upload(token: str | None, name: str, data: bytes) -> str:
     try:
-        return rag.parse_document(name, data)
+        return rag.parse_upload(name, data)
     except rag.ApiError as e:  # an unreadable, encrypted or oversized upload leaves a trace: who sent what
         with locked_db() as db:
             actor = actor_for(db, token)

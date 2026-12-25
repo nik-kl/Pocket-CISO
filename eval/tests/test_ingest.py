@@ -97,6 +97,27 @@ class DocxLimits(unittest.TestCase):
                 rag.chunk_document(parse_document(name, data))
                 self.assertLess(time.monotonic() - started, 5)
 
+    def test_upload_is_read_with_limits(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        self.assertEqual(rag.parse_upload("-ä b.md", "# Titel\n\nÄrger".encode()), parse_document("a.md", "# Titel\n\nÄrger".encode()))
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.parse_upload("a.docx", b"kein Archiv")
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (422, "DOCX_UNREADABLE"))
+        big = b"| a | b |\n|---|---|\n" + b"| x | b |\n\n" * 700_000
+        for limit, value in (("CPU_SECONDS", 1), ("MEMORY_MB", 60)):
+            with self.subTest(limit), mock.patch.object(isolated, limit, value), self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", big)
+            self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
+
+    def test_expanding_characters_and_spaces(self) -> None:
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.chunk_document("\ufdfa" * 5_000_000)
+        self.assertEqual(ctx.exception.status, 413)
+        started = time.monotonic()
+        rag.chunk_document(f"| a |\n|---|\n| a{' ' * 60_000}b |")
+        self.assertLess(time.monotonic() - started, 3)
+
     def test_many_styles_and_short_lines(self) -> None:
         from docx import Document
         from docx.oxml import parse_xml
@@ -391,7 +412,7 @@ class InboxFailures(unittest.TestCase):
         bad = inbox.INBOX_DIR / "kaputt.pdf"
         bad.write_bytes(b"%PDF-1.4 kein PDF")
         try:
-            with mock.patch.object(inbox, "parse_document", wraps=inbox.parse_document) as parse:
+            with mock.patch.object(inbox, "parse_upload", wraps=inbox.parse_upload) as parse:
                 first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
                 second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
                 self.assertEqual(parse.call_count, 1)

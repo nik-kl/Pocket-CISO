@@ -156,10 +156,11 @@ def _section_paragraphs(lines: list[str], label: str, budget: TextBudget) -> lis
 
 def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
+    text, budget = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""), TextBudget()
+    for at in range(0, len(text), 100_000):  # counted before it is built: NFKC can turn one character into many
+        budget.take(len(unicodedata.normalize("NFKC", text[at : at + 100_000])))
     # PDF ligatures (ﬁ → fi); no invisible format characters in stored text
-    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
-    budget = TextBudget()
-    budget.take(len(text))  # NFKC can turn one character into many
+    text = unicodedata.normalize("NFKC", text).translate(INVISIBLE)
     lines_in = [ln for ln in text.split("\n") if not PAGE_FOOTER.search(ln)]
     # "1. Host & VLAN Isolation" inside a §-structured document is a list/table item, not a heading
     explicit = any(HEAD_MD.match(ln) or HEAD_PARA.match(ln) for ln in lines_in)

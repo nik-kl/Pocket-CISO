@@ -9,7 +9,8 @@ from typing import Any
 from .config import (
     AUTO_SYNC, AUTO_SYNC_SECONDS, ApiError, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, INBOX_DIR, MAX_UPLOAD_BYTES,
 )
-from .ingest.parse import ALLOWED_EXT, parse_document, safe_doc_name
+from .ingest.isolated import parse_upload
+from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
 from .staging import same_series, stage_document
 from .store import append_audit, authorize, locked_db, read_db
@@ -68,7 +69,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         return "failed", _remember_failed(name, digest, f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
 
     try:
-        text = parse_document(name, data)
+        text = parse_upload(name, data)
         role = _inbox_role(db, doc_name)
         result = stage_document(
             None, doc_name=doc_name, text=text, min_role=role, author=CONNECTOR_AUTHOR,

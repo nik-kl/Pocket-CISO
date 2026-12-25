@@ -55,7 +55,7 @@ def _check_zip_budget(data: bytes) -> None:
     if len(infos) > 2000 or sum(i.file_size for i in infos) > MAX_UNZIPPED_BYTES:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX entpackt zu groß (möglicher Zip-Bomb).")
     try:
-        tags = sum(archive.read(i).count(b"<") for i in infos if i.filename.endswith((".xml", ".rels")))
+        tags = sum(archive.read(i).count(b"<") for i in infos)  # a part may have any name
     except Exception as e:  # noqa: BLE001 — wrong checksum or size, encrypted entry
         raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
     if tags > MAX_DOCX_TAGS:
@@ -408,6 +408,8 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
     prev: dict[str, Any] | None = None  # last table of the previous page: header + column x positions
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
+            if n:
+                pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
             tables = []
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()

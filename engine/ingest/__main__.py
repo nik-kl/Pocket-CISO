@@ -1,0 +1,41 @@
+"""python -m engine.ingest NAME CPU_SECONDS MEMORY_MB: file on stdin, text or error as JSON on stdout (started by isolated.py)."""
+from __future__ import annotations
+
+import json
+import os
+import resource
+import sys
+import threading
+import time
+
+from ..config import ApiError
+from .parse import parse_document
+
+
+def _used_mb() -> int:
+    """Most memory used so far. Not ru_maxrss on Linux: there a new process starts with the maximum of the engine that started it."""
+    if sys.platform == "darwin":
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 20
+    with open("/proc/self/status") as f:
+        return next(int(ln.split()[1]) for ln in f if ln.startswith("VmHWM")) >> 10
+
+
+def _limit(cpu_seconds: int, memory_mb: int) -> None:
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
+
+    def watch() -> None:  # shortcut: checked every 50 ms, so the limit can be passed briefly; use cgroups if that is ever too much
+        while _used_mb() < memory_mb:
+            time.sleep(0.05)
+        os._exit(3)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+if __name__ == "__main__":
+    reply_to, sys.stdout = sys.stdout, sys.stderr  # whatever a library prints must not end up in the reply
+    _limit(int(sys.argv[2]), int(sys.argv[3]))
+    try:
+        answer = {"text": parse_document(sys.argv[1], sys.stdin.buffer.read())}
+    except ApiError as e:
+        answer = {"error": [e.status, e.code, e.error]}
+    print(json.dumps(answer), file=reply_to, flush=True)
