@@ -147,6 +147,43 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn("GAMMA", seen_by_l2())
             self.assertIn("Konten.md", seen_by_l2())  # control: L2 still sees what it may read
 
+    def test_tickets_export_and_inbox_follow_the_reading_role(self) -> None:
+        """New inbox documents wait for the CISO; export and tickets list what the role may read."""
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def seen(role: str) -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[role]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())
+
+            def stage(doc: str, text: str, role: str) -> dict:
+                return post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+
+            (data.parent / "inbox").mkdir(exist_ok=True)
+            (data.parent / "inbox" / "Gehaltsband.md").write_text("## §1 Stufen\nDas Gehaltsband GAMMA gilt ab Januar.\n", encoding="utf-8")
+            self.assertEqual(len(post({"action": "sync_inbox"}, tok["L2"])[1]["report"]["staged"]), 1)
+            self.assertNotIn("GAMMA", json.dumps(seen("L2")))
+            waiting = next(d for d in seen("L3")["diffs"] if d["docName"] == "Gehaltsband.md")
+            self.assertEqual(post({"action": "approve", "diffId": waiting["id"]}, tok["L3"])[0], 200)
+            self.assertIn("GAMMA", json.dumps(seen("L2")))  # decided: readable from L2 on
+
+            first = stage("Tresor.md", "## §1 Notfallzugang DELTA\nNotfallzugang Administratorkonten Tresor wird nach 12 Stunden gesperrt.", "L3")
+            self.assertEqual(post({"action": "approve", "diffId": first["id"]}, tok["L3"])[0], 200)
+            diff = stage("Konten.md", "## §1 Sperre\nNotfallzugang Administratorkonten Tresor wird nach 48 Stunden gesperrt.", "L2")
+            ticket = post({"action": "create_sync_ticket", "diffId": diff["id"], "conflictId": diff["conflicts"][0]["id"]}, tok["L3"])[1]["ticket"]
+            solve = {"action": "resolve_ticket", "ticketId": ticket["id"], "resolutionNote": "erledigt"}
+            self.assertEqual(post(solve, tok["L2"])[0], 404)
+            report = post({"action": "export_report"}, tok["L2"])[1]["report"]
+            self.assertEqual((report["tickets"], [p["docName"] for p in report["activePolicies"]], report["omittedPolicies"]), ([], ["Gehaltsband.md"], 1))
+            self.assertNotIn("§1 Notfallzugang DELTA", json.dumps(report, ensure_ascii=False))
+            report = post({"action": "export_report"}, tok["L3"])[1]["report"]
+            self.assertEqual((len(report["tickets"]), len(report["activePolicies"]), "omittedPolicies" in report), (1, 2, False))
+            self.assertEqual(post(solve, tok["L3"])[0], 200)
+
+            asked = [post({"action": "query", "question": q})[1]["result"] for q in ("Notfallzugang Administratorkonten Tresor", "Papageien Kaugummi Fahrrad")]
+            self.assertEqual(*[(r["kind"], r["segments"], sorted(r["trace"]), r["trace"]["topScore"], r["trace"]["confidence"]) for r in asked])
+
     def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:  # Node engine, mirrors FirstImport
         with self.gateway(ev.PASSWORDS) as (post, data):
             inbox = data.parent / "inbox"

@@ -190,11 +190,14 @@ class FirstImport(unittest.TestCase):
         rag.approve_diff(token("L3"), b, override=True, override_reason="Gilt bis zur Überarbeitung")
         rag.approve_diff(token("L3"), c)  # unrelated: no conflict
 
-    def test_l3_clause_is_not_written_into_an_l2_diff(self) -> None:
+    def test_l3_clause_is_compared_and_marked_as_l3(self) -> None:  # the snapshot hides such a conflict from L2
         a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", "L3")
         b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
         rag.approve_diff(token("L3"), a)
-        rag.approve_diff(token("L3"), b)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b)
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        self.assertEqual([c["minRole"] for d in rag.read_db()["staged_diffs"] for c in d["conflicts"]], ["L3"])
 
     def test_missing_vectors_do_not_hide_a_conflict(self) -> None:
         a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")

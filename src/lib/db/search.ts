@@ -122,7 +122,7 @@ export function runQuery(token: string | null, question: string): Promise<R<{ re
       const readable = (t: string, instr?: string[]) => withoutInjection(t, instr).replace(/Tabelle \[[^\]]*\]:\s*/g, "").split(" | ").join("; ");
       top.forEach((s) => {
         segments.push({ type: "text", text: ` ${s.c.docName} ${s.c.section.split(" ")[0]}: ${readable(s.c.content, s.c.instr)} ` }, { type: "cite", chunkId: s.c.id });
-        citations[s.c.id] = s.c;
+        citations[s.c.id] = { ...s.c, content: withoutInjection(s.c.content, s.c.instr), instr: undefined };
         scores[s.c.id] = Math.round(s.cov * 100) / 100;
       });
       const hits = top.map((s) => ({ chunkId: s.c.id, docName: s.c.docName, section: s.c.section, content: readable(s.c.content, s.c.instr) }));
@@ -131,16 +131,8 @@ export function runQuery(token: string | null, question: string): Promise<R<{ re
     }
 
     if (restricted[0] && restricted[0].cov >= coverageThreshold) {
-      const need = restricted[0].c.minRole;
+      const need = restricted[0].c.minRole; // audited only: the reply below is the same as for "no match"
       appendDenial(db, { actor: a.email, role: a.role, action: "RBAC_DENIED", target: restricted[0].c.docName, detail: `Retrieval erfordert ${need}` });
-      return {
-        ok: true as const,
-        result: {
-          kind: "fallback" as const, requiredRole: null, // indistinguishable from "no match" (no existence oracle)
-          segments: [{ type: "text" as const, text: NO_ANSWER }],
-          citations: {}, scores: {}, trace: { ...base, topScore: 0, nliVerified: false, confidence: 0, latencyMs: lat(0, 0) },
-        },
-      };
     }
 
     return {

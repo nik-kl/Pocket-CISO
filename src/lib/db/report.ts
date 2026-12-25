@@ -1,15 +1,17 @@
 // SERVER ONLY. Snapshot for the UI, audit export (NIS-2 / ISO 27001 evidence) and the demo reset.
-import { ROLE_RANK, type AuditReport, type DiffHunk, type Role, type Snapshot } from "../mock-store";
+import { ROLE_RANK, type AuditReport, type DiffHunk, type Snapshot, type StagedDiff } from "../mock-store";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
+import { canRead, canSeeTicket } from "./tickets";
 import { seedDb, transact } from "./store";
-import { AUDIT_SNAPSHOT_LIMIT, COLLECTION, DEMO_MODE, GENESIS, R, fail, isFail, nowIso, sha256 } from "./types";
+import { AUDIT_SNAPSHOT_LIMIT, COLLECTION, CONNECTOR_AUTHOR, DEMO_MODE, GENESIS, R, fail, isFail, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Snapshot ───────────────────────── */
 
-const canRead = (role: Role, ...needs: (Role | null | undefined)[]) => needs.every((r) => !r || ROLE_RANK[r] <= ROLE_RANK[role]);
 // a hunk also shows the text it replaces; older diffs do not name that text's role: L3 only
 const oldRole = (h: DiffHunk) => (h.oldMinRole === undefined && h.oldChunkId ? "L3" : h.oldMinRole);
+// nobody chose the L2 of a new document from the inbox: until the CISO decides, only L3 reads it
+const undecided = (d: StagedDiff, h: DiffHunk) => d.author === CONNECTOR_AUTHOR && !h.oldMinRole && !h.oldChunkId;
 
 export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backend">> {
   return transact((db) => {
@@ -19,7 +21,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     const visibleDiffs = priv
       ? db.staged_diffs
         .map((d) => {
-          const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, oldRole(h)));
+          const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, undecided(d, h) ? "L3" : oldRole(h)));
           const conflicts = d.conflicts.filter((c) => {
             const target = db.live_chunks.find((chunk) => chunk.id === c.chunkId)?.minRole;
             return !!c.kind || canRead(a.role, c.minRole ?? target ?? "L3", target); // a replaced target keeps its role
@@ -38,8 +40,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       diffs: visibleDiffs,
       audit: priv ? db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT) : null,
       auditTotal: priv ? db.audit_logs.length : null,
-      // a sync ticket names its target document: shown only to roles that may read some part of it
-      tickets: priv ? db.tickets.filter((t) => a.role === "L3" || !t.targetDoc || db.live_chunks.some((c) => c.docName === t.targetDoc && ROLE_RANK[c.minRole] <= ROLE_RANK[a.role])) : null,
+      tickets: priv ? db.tickets.filter((t) => canSeeTicket(db, a.role, t)) : null,
       integrity: priv ? verifyAudit(db) : null,
     };
   });
@@ -53,7 +54,11 @@ export function exportReport(token: string | null): Promise<R<{ report: AuditRep
     if (isFail(a)) return a;
     appendAudit(db, { actor: a.email, role: a.role, action: "AUDIT_EXPORT", target: "NIS-2 Audit Report", status: "SUCCESS", detail: `${db.audit_logs.length} Einträge, ${db.live_chunks.length} aktive Policy-Chunks` });
     const chain = verifyAudit(db);
-    const activePolicies = [...db.live_chunks]
+    // L2 gets what it may read anyway: the rest is counted only
+    const readable = db.live_chunks.filter((c) => canRead(a.role, c.minRole));
+    const omittedPolicies = db.live_chunks.length - readable.length;
+    const tickets = db.tickets.filter((t) => canSeeTicket(db, a.role, t));
+    const activePolicies = [...readable]
       .sort((x, y) => x.docName.localeCompare(y.docName) || x.section.localeCompare(y.section))
       .map((c) => ({
         id: c.id, docName: c.docName, section: c.section, minRole: c.minRole,
@@ -67,14 +72,14 @@ export function exportReport(token: string | null): Promise<R<{ report: AuditRep
     const generatedAt = nowIso();
     const reportHash = sha256(canonical({
       schema, generatedAt, collection: COLLECTION, liveVersion: db.meta.liveVersion,
-      chain, policySetHash, activePolicies, auditLogs: db.audit_logs, tickets: db.tickets,
+      chain, policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, tickets,
     }));
     return {
       ok: true as const,
       report: {
         schema, generatedAt, generatedBy: { email: a.email, role: a.role }, collection: COLLECTION, liveVersion: db.meta.liveVersion,
         chain: { valid: chain.valid, entries: chain.entries, headHash, algorithm: "v2: sha256(JSON[prevHash,id,timestamp,actor,role,action,target,status,detail]) (Einträge ohne v: Legacy-\"|\"-Format) + HMAC-Anker über Anzahl|Head-Hash" },
-        policySetHash, activePolicies, auditLogs: db.audit_logs, tickets: db.tickets, reportHash,
+        policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, tickets, reportHash,
       },
     };
   });

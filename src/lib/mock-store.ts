@@ -122,6 +122,7 @@ export interface Ticket {
   title: string;
   description: string;
   targetDoc: string | null;
+  minRole?: Role; // role of the clause a POLICY_SYNC ticket names; absent in older tickets
   ref: string | null;
   createdBy: string;
   createdAt: string;
@@ -264,6 +265,7 @@ export interface AuditReport {
   chain: { valid: boolean; entries: number; headHash: string; algorithm: string };
   policySetHash: string;
   activePolicies: { id: string; docName: string; section: string; minRole: Role; sha256: string; approvedAt: string; approvedBy: string; contentHash: string }[];
+  omittedPolicies?: number; // clauses above the exporter's role: counted, not listed
   auditLogs: AuditLog[];
   tickets: Ticket[];
   reportHash: string;

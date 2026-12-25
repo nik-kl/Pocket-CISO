@@ -276,8 +276,8 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     const known = new Set([...diff.conflicts.map((c) => c.chunkId), ...(diff.removedChunkIds ?? [])]);
     const own = new Set([diff.replacesDoc, ...diff.hunks.map((h) => h.oldDocName)].filter((x): x is string => !!x));
     const found = new Map<string, Conflict>();
-    for (const h of diff.hunks) // L3 clauses only for an L3 document: a conflict must not show them to L2
-      for (const c of detectConflicts(db, h.newContent, [...known], own, "", Math.max(ROLE_RANK.L2, ROLE_RANK[h.minRole])))
+    for (const h of diff.hunks) // against every role: only L3 approves, and the snapshot hides conflicts with clauses above the reader's role
+      for (const c of detectConflicts(db, h.newContent, [...known], own, "", ROLE_RANK.L3))
         if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, c);
     if (found.size) { // stops even an override: nobody has seen these yet; the next attempt knows them
       const added = [...found.values()].sort((x, y) => y.similarity - x.similarity);

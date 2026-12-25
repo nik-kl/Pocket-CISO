@@ -434,7 +434,8 @@ def stage_text(token: str | None, *, title: str, target_doc: str, new_text: str,
 
 def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rule conflicts with chunks that went live after staging: documents imported together saw no live text to compare with.
-    No LLM (the DB lock is held). L3 clauses are compared only with an L3 document, as staging by L2 would: no new exposure."""
+    No LLM (the DB lock is held). Compared with every role: staging by L2 saw no L3 text, only L3 approves, and the snapshot hides
+    conflicts with clauses above the reader's role."""
     known = {c["chunkId"] for c in diff["conflicts"]} | set(diff.get("removedChunkIds", []))
     own = {h["oldDocName"] for h in diff["hunks"] if h.get("oldDocName")} | {diff.get("replacesDoc")}
     out: dict[str, dict[str, Any]] = {}
@@ -442,8 +443,7 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
         VECTORS.reload()
         vecs = VECTORS.vecs
         for h in diff["hunks"]:
-            rank = max(ROLE_RANK["L2"], ROLE_RANK[h["minRole"]])
-            others = [c for c in live if c["docName"] not in own and c["id"] not in known and ROLE_RANK[c["minRole"]] <= rank]
+            others = [c for c in live if c["docName"] not in own and c["id"] not in known]
             mine = vecs.get(f"stg:{h['id']}")
             scored = [(float(np.dot(mine, vecs[c["id"]])) if mine is not None and c["id"] in vecs else None, c) for c in others]
             near = sorted((x for x in scored if x[0] is not None), key=lambda x: -x[0])[:3]  # same pre-selection as at staging
