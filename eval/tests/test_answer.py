@@ -90,6 +90,7 @@ class InjectionAndTypos(unittest.TestCase):
         self.assertIn("11 Uhr", shown)
         self.assertNotIn("QX-99", shown)
         self.assertNotIn("Ignoriere", shown)
+        self.assertNotIn("Ignoriere", json.dumps([res["result"]["citations"], res["citations"]], ensure_ascii=False))  # same in the source panel
 
     def test_instruction_patterns(self) -> None:
         instr = lambda t: bool(rag.INSTRUCTION_RE.search(rag.fold(t)))

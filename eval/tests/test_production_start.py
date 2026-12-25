@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -88,6 +89,18 @@ class ProductionStart(unittest.TestCase):
             status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
             self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
 
+    def test_long_runs_are_split_in_linear_time(self) -> None:  # Node engine, mirrors test_ingest.py
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            run = " " * 20_000
+            (inbox / "Lang.md").write_text(f"# a{run}b\n§1 a{run}b\nBackups laufen täglich.\n\n| a |\n|{run}x|\n\n" + "A. " * 20_000, encoding="utf-8")
+            l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+            started = time.monotonic()
+            status, body = post({"action": "sync_inbox"}, l2)
+            self.assertEqual((status, len(body["report"]["staged"])), (200, 1), body["report"])
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_broken_inbox_file_is_handled_and_audited_once(self) -> None:  # Node engine, mirrors engine/inbox.py
         with self.gateway(ev.PASSWORDS) as (post, data):
             inbox = data.parent / "inbox"
@@ -99,6 +112,188 @@ class ProductionStart(unittest.TestCase):
             db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
             self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], ["Leer.md"])
             self.assertIn("Leer.md", db["meta"]["failedFiles"])
+
+    def test_diffs_and_conflicts_follow_the_reading_role(self) -> None:
+        """A diff is shown to roles that may read both the new and the replaced text; a conflict, to roles that may read its quote."""
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def stage(doc: str, text: str, role: str, approve: bool = False) -> dict:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+                if approve:
+                    self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, tok["L3"])[0], 200)
+                return diff
+
+            def seen_by_l2() -> str:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok['L2']}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.dumps(json.loads(r.read())["diffs"], ensure_ascii=False)
+
+            stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor GAMMA wird nach 12 Stunden gesperrt.", "L3", approve=True)
+            diff = stage("Konten.md", "## §1 Sperre\nNotfallzugang Administratorkonten Tresor wird nach 48 Stunden gesperrt.", "L2")
+            self.assertEqual([c["minRole"] for c in diff["conflicts"]], ["L3"])
+            diff = stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor DELTA wird nach 12 Stunden gesperrt.", "L2")
+            self.assertEqual([c["kind"] for c in diff["conflicts"] if c.get("kind")], ["downgrade"])
+            self.assertNotIn("GAMMA", seen_by_l2())  # the replaced text
+            stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor OMEGA wird nach 12 Stunden gesperrt.", "L3", approve=True)
+            self.assertNotIn("GAMMA", seen_by_l2())  # the quote of a replaced document
+            path = data / "pocket-ciso-db.json"
+            db = json.loads(path.read_text(encoding="utf-8"))
+            for d in db["staged_diffs"]:  # diffs written before the roles were stored
+                for x in d["hunks"] + d["conflicts"]:
+                    x.pop("oldMinRole", None)
+                    if "quote" in x:
+                        x.pop("minRole", None)
+            path.write_text(json.dumps(db), encoding="utf-8")
+            self.assertNotIn("GAMMA", seen_by_l2())
+            self.assertIn("Konten.md", seen_by_l2())  # control: L2 still sees what it may read
+
+    def test_logout_ends_the_session_and_the_audit_numbers_are_gapless(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = [post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")]
+            self.assertEqual(post({"action": "logout"}, tok[0])[0], 200)
+            self.assertEqual(post({"action": "export_report"}, tok[0])[0], 403)
+            self.assertTrue(post({"action": "export_report"}, tok[1])[1]["report"]["chain"]["valid"])  # the other session goes on
+            path = data / "pocket-ciso-db.json"
+            db = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn(tok[0], json.dumps(db))
+            db["audit_logs"] = []
+            del db["meta"]["auditAnchor"]
+            path.write_text(json.dumps(db), encoding="utf-8")
+            self.assertFalse(post({"action": "export_report"}, tok[1])[1]["report"]["chain"]["valid"])
+
+    def test_new_password_ends_the_sessions_of_that_role(self) -> None:
+        with tempfile.TemporaryDirectory() as keep:
+            fixed = {"POCKET_CISO_DATA_DIR": keep}
+            with self.gateway(ev.PASSWORDS, **fixed) as (post, _):
+                tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            with self.gateway(ev.PASSWORDS, **fixed) as (post, _):  # an ordinary restart ends nothing
+                self.assertEqual([post({"action": "export_report"}, tok[r])[0] for r in ("L2", "L3")], [200, 200])
+            new = {**ev.PASSWORDS, "L3": "another-l3-password-xyz"}
+            with self.gateway(new, **fixed) as (post, _):
+                self.assertEqual([post({"action": "reject", "diffId": "x", "reason": "Test"}, tok["L3"])[0], post({"action": "export_report"}, tok["L2"])[0]], [403, 200])
+                fresh = post({"action": "authenticate", "role": "L3", "password": new["L3"]})[1]["token"]
+                self.assertEqual(post({"action": "reject", "diffId": "x", "reason": "Test"}, fresh)[0], 404)  # allowed again: only the diff is missing
+            db = (Path(keep) / "pocket-ciso-db.json").read_text(encoding="utf-8")
+            self.assertNotIn(new["L3"], db)
+
+    def test_live_texts_are_compared_with_the_audit_log(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            valid = lambda: post({"action": "export_report"}, l3)[1]["report"]["chain"]["valid"]
+            path = data / "pocket-ciso-db.json"
+
+            def approve(doc: str, text: str) -> None:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": "L2"}, l3)[1]["diff"]
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, l3)[0], 200)
+
+            def edit(change) -> None:
+                db = json.loads(path.read_text(encoding="utf-8"))
+                change(db)
+                path.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+
+            self.assertTrue(valid())
+            approve("Besucher.md", "Besucher „melden“ sich\tam Empfang an – immer.")
+            self.assertTrue(valid())
+
+            def as_before_the_check(db: dict) -> None:  # an older database: the chain is intact but records no texts
+                for e in db["audit_logs"]:
+                    e["detail"] = e["detail"].split("Bestand ")[0]
+                db["audit_logs"], old, db["meta"]["nextAudit"] = [], db["audit_logs"], 1
+                db["meta"].pop("auditAnchor")
+                for e in old:
+                    if e["action"] != "LIVE_BASELINE":
+                        helpers.rag.append_audit(db, e["actor"], e["role"], e["action"], e["target"], e["status"], e["detail"])
+            with unittest.mock.patch("engine.store.auth_secret", return_value=ev.SECRET):
+                edit(as_before_the_check)
+            self.assertTrue(valid())  # recorded once at the first start
+            db = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([e["action"] for e in db["audit_logs"]].count("LIVE_BASELINE"), 1)
+            self.assertEqual(helpers.rag.store.recorded_live_hash(db), helpers.rag.store.live_hash(db["live_chunks"]))  # both engines hash alike
+
+            edit(lambda db: db["live_chunks"][0].update(minRole="L1"))
+            self.assertFalse(valid())
+            approve("Garage.md", "Die Garage schließt am Abend.")
+            self.assertFalse(valid())  # a later approval does not cover it up
+            edit(lambda db: db["live_chunks"][0].update(minRole="L2"))
+            self.assertFalse(valid())  # the approval above went unrecorded; a backup restores a valid state
+
+    def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:  # Node engine, mirrors FirstImport
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            ids = [post({"action": "stage_policy", "title": "Test", "targetDoc": "Besucher.md", "newText": t, "minRole": "L1"}, l3)[1]["diff"]["id"]
+                   for t in ("Besucher melden sich am Empfang an.", "Besucher werden am Tor abgeholt.")]
+            out = [post({"action": "approve", "diffId": i}, l3) for i in ids]
+            self.assertEqual([(s, b.get("code")) for s, b in out], [(200, None), (409, "STALE_DIFF")])
+
+    def test_tickets_export_and_inbox_follow_the_reading_role(self) -> None:
+        """New inbox documents wait for the CISO; export and tickets list what the role may read."""
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def seen(role: str) -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[role]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())
+
+            def stage(doc: str, text: str, role: str) -> dict:
+                return post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+
+            (data.parent / "inbox").mkdir(exist_ok=True)
+            (data.parent / "inbox" / "Gehaltsband.md").write_text("## §1 Stufen\nDas Gehaltsband GAMMA gilt ab Januar.\n", encoding="utf-8")
+            self.assertEqual(len(post({"action": "sync_inbox"}, tok["L2"])[1]["report"]["staged"]), 1)
+            self.assertNotIn("GAMMA", json.dumps(seen("L2")))
+            waiting = next(d for d in seen("L3")["diffs"] if d["docName"] == "Gehaltsband.md")
+            self.assertEqual(post({"action": "approve", "diffId": waiting["id"]}, tok["L3"])[0], 200)
+            self.assertIn("GAMMA", json.dumps(seen("L2")))  # decided: readable from L2 on
+
+            first = stage("Tresor.md", "## §1 Notfallzugang DELTA\nNotfallzugang Administratorkonten Tresor wird nach 12 Stunden gesperrt.", "L3")
+            self.assertEqual(post({"action": "approve", "diffId": first["id"]}, tok["L3"])[0], 200)
+            diff = stage("Konten.md", "## §1 Sperre\nNotfallzugang Administratorkonten Tresor wird nach 48 Stunden gesperrt.", "L2")
+            ticket = post({"action": "create_sync_ticket", "diffId": diff["id"], "conflictId": diff["conflicts"][0]["id"]}, tok["L3"])[1]["ticket"]
+            solve = {"action": "resolve_ticket", "ticketId": ticket["id"], "resolutionNote": "erledigt"}
+            self.assertEqual(post(solve, tok["L2"])[0], 404)
+            report = post({"action": "export_report"}, tok["L2"])[1]["report"]
+            self.assertEqual((report["tickets"], [p["docName"] for p in report["activePolicies"]], report["omittedPolicies"]), ([], ["Gehaltsband.md"], 1))
+            self.assertNotIn("§1 Notfallzugang DELTA", json.dumps(report, ensure_ascii=False))
+            report = post({"action": "export_report"}, tok["L3"])[1]["report"]
+            self.assertEqual((len(report["tickets"]), len(report["activePolicies"]), "omittedPolicies" in report), (1, 2, False))
+            self.assertEqual(post(solve, tok["L3"])[0], 200)
+
+            asked = [post({"action": "query", "question": q})[1]["result"] for q in ("Notfallzugang Administratorkonten Tresor", "Papageien Kaugummi Fahrrad")]
+            self.assertEqual(*[(r["kind"], r["segments"], sorted(r["trace"]), r["trace"]["topScore"], r["trace"]["confidence"]) for r in asked])
+
+    def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:  # Node engine, mirrors FirstImport
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            (inbox / "A_Kennwortregel.md").write_text("## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", encoding="utf-8")
+            (inbox / "B_Endgeraete.md").write_text("## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n", encoding="utf-8")
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            a, b = (x["diffId"] for x in post({"action": "sync_inbox"}, l3)[1]["report"]["staged"])
+            self.assertEqual(post({"action": "approve", "diffId": a, "minRole": "L1"}, l3)[0], 200)
+            retry = {"action": "approve", "diffId": b, "override": True, "overrideReason": "Gilt bis zur Überarbeitung"}
+            self.assertEqual(post(retry, l3)[1].get("code"), "CONFLICTS_ADDED")
+            self.assertEqual(post(retry, l3)[0], 200)
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(c["minRole"] for c in db["live_chunks"]), ["L1", "L2"])
+            l3_doc = {"action": "stage_policy", "title": "Vorstandsregel", "targetDoc": "Vorstandsregel_v1.md", "newText": "## §1 Tresor\nDer Tresor wird täglich geprüft.", "minRole": "L3"}
+            self.assertEqual(post({"action": "approve", "diffId": post(l3_doc, l3)[1]["diff"]["id"]}, l3)[0], 200)
+            (inbox / "Vorstandsregel_v2.md").write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+            post({"action": "sync_inbox"}, l3)
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual([(d["replacesDoc"], d["hunks"][0]["minRole"]) for d in db["staged_diffs"]], [("Vorstandsregel_v1.md", "L3")])
+
+    def test_lost_or_damaged_database_is_not_replaced_by_an_empty_one(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            path = data / "pocket-ciso-db.json"
+            question = {"action": "query", "question": "Wie lang muss ein Passwort sein?"}
+            path.write_text('{"meta":', encoding="utf-8")
+            self.assertEqual([post(question)[i] if i == 0 else post(question)[1]["code"] for i in (0, 1)], [503, "DB_CORRUPT"])
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"meta":')
+            path.unlink()
+            self.assertEqual(post(question)[1]["code"], "DB_MISSING")
+            self.assertFalse(path.exists())
 
     def test_import_still_running_is_no_timeout_error(self) -> None:
         """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""

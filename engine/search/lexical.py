@@ -98,6 +98,13 @@ class LexIndex:
         return {"version": INDEX_VERSION, "sig": self.sig, "words": sorted(self.words), "terms": self.doc_terms, "spanText": self.span_text,
                 "spanTerms": [[sorted(t) for t in s] for s in self.span_terms], "ctx": [sorted(t) for t in self.ctx_terms]}
 
+    def quotable(self, c: dict[str, Any]) -> dict[str, Any]:
+        """The chunk as a citation: without the sentences aimed at the assistant (the source panel shows the whole content)."""
+        i, out = self.pos[c["id"]], {k: v for k, v in c.items() if k != "instr"}
+        if any(self.span_instr[i]):
+            out["content"] = " ".join(s for s, bad in zip(self.span_text[i], self.span_instr[i]) if not bad)
+        return out
+
     def view(self, role: str) -> "RoleView":
         if role not in self._views:
             self._views[role] = RoleView(self, role)

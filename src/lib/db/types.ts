@@ -21,6 +21,8 @@ export interface Meta {
   ingestedFiles: Record<string, string>; // watched_inbox filename → SHA-256 of the last ingested content
   failedFiles?: Record<string, { sha256: string; error: string }>; // watched_inbox files that failed on their own content
   auditAnchor?: string; // HMAC(secret, count|headHash): makes truncating the audit tail detectable without the secret
+  passwordMarks?: Partial<Record<Role, { mark: string; since: number }>>; // scrypt of the role password; a session issued before `since` has ended
+  revokedTokens?: Record<string, number>; // SHA-256 of a logged-out token → its expiry (ms); read by both engines
   anchorBroken?: string; // set when an append found anchor and head apart: the anchor is no longer re-signed
 }
 
@@ -43,12 +45,20 @@ export interface Actor {
   role: Role;
 }
 
+export const CONNECTOR_AUTHOR = "Auto-Connector (watched_inbox)";
 export const COLLECTION = "policies_live_v1";
 export const GENESIS = "0".repeat(64);
 export const AUDIT_SNAPSHOT_LIMIT = 200; // full log is available via export_report; the chain is always verified over all entries
 export const TOKEN_TTL_MS = 8 * 3600 * 1000;
 export const DB_PATH = path.join(process.env.POCKET_CISO_DATA_DIR ?? path.join(process.cwd(), "data"), "pocket-ciso-db.json");
 export const DATA_DIR = path.dirname(DB_PATH);
+// Written with the first save and never removed: a data folder that carries it (or Python's vectors) but no database has lost it.
+export const INITIALIZED_PATH = path.join(DATA_DIR, ".db-initialized");
+export class DbDamaged extends Error {
+  constructor(public code: "DB_MISSING" | "DB_CORRUPT", message: string) {
+    super(message);
+  }
+}
 export const AUTH_SECRET_PATH = path.join(DATA_DIR, ".auth-secret");
 const IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.POCKET_CISO_ENV === "production";
 export const DEMO_MODE = !IS_PRODUCTION && (process.env.POCKET_CISO_DEMO === "1" || process.env.POCKET_CISO_DEMO_MODE === "1");
@@ -62,5 +72,6 @@ export const g = globalThis as unknown as {
   __pcQueue?: Promise<unknown>;
   __pcFails?: Record<string, number[]>;
   __pcDenials?: Record<string, { at: number; n: number }>;
+  __pcMark?: Partial<Record<"L2" | "L3", string>>;
   __pcCred?: Partial<Record<"L2" | "L3", { salt: Buffer; hash: Buffer }>>;
 };

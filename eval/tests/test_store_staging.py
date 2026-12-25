@@ -4,12 +4,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 import unittest
 
 import httpx
 from unittest import mock
 
 from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, token
+from engine import store
+from engine.config import CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DB_PATH, INBOX_DIR
 
 
 class AuditParity(unittest.TestCase):
@@ -47,6 +50,10 @@ class AuditParity(unittest.TestCase):
         del db["meta"]["auditAnchor"]  # deleting the anchor is no way around it either
         rag.append_audit(db, "admin@company.at", "L2", "W", "t", "SUCCESS")
         self.assertNotIn("auditAnchor", db["meta"])
+        db["audit_logs"].clear()  # an empty log counts as new only before the first number
+        db["meta"].pop("anchorBroken")
+        rag.append_audit(db, "admin@company.at", "L2", "V", "t", "SUCCESS")
+        self.assertEqual(([e["action"] for e in db["audit_logs"]], "auditAnchor" in db["meta"]), (["ANCHOR_BROKEN", "V"], False))
 
 
 class Resubmission(unittest.TestCase):
@@ -117,6 +124,174 @@ class Approval(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 403)
 
 
+class RoleChanges(unittest.TestCase):
+    """A new version carries the role of the text it replaces: raising works for every clause, lowering needs an override."""
+    DOC = "## §1 Zugang\nZugang zur Werkstatt nur mit Karte.\n\n## §2 Schlüssel\nDer Schlüsselkasten wird monatlich geprüft.\n"
+
+    def live(self, role: str) -> None:
+        fresh_db([])
+        rag.VECTORS.__init__()
+        rag.approve_diff(token("L3"), self.stage("Werkstatt_v1.md", self.DOC, role)["id"])
+
+    def stage(self, name: str, text: str, role: str, who: str = "L3") -> dict:
+        return rag.stage_document(token(who), doc_name=name, text=text, min_role=role)["diff"]
+
+    def roles(self) -> list[str]:
+        return [c["minRole"] for c in rag.read_db()["live_chunks"]]
+
+    def test_raising_the_role_covers_unchanged_clauses(self) -> None:
+        for text in (self.DOC, self.DOC.replace("Karte", "Ausweis")):
+            self.live("L1")
+            diff = self.stage("Werkstatt_v2.md", text, "L3")
+            self.assertEqual(([h["oldMinRole"] for h in diff["hunks"]], diff["conflicts"]), (["L1", "L1"], []))
+            rag.approve_diff(token("L3"), diff["id"])
+            self.assertEqual(self.roles(), ["L3", "L3"])
+
+    def test_same_text_and_role_is_still_no_change(self) -> None:
+        self.live("L2")
+        with self.assertRaises(rag.ApiError) as ctx:
+            self.stage("Werkstatt_v2.md", self.DOC, "L2")
+        self.assertEqual(ctx.exception.code, "NO_CHANGES")
+
+    def test_lowering_the_role_needs_an_override(self) -> None:
+        self.live("L3")
+        for text in (self.DOC, self.DOC + "\n## §3 Neu\nBesucher tragen immer einen Ausweis.\n"):
+            diff = self.stage("Werkstatt_v2.md", text, "L1")
+            self.assertEqual([c["kind"] for c in diff["conflicts"]], ["downgrade"])
+            self.assertEqual({h["oldMinRole"] for h in diff["hunks"]}, {"L3"})  # also the clause new to the document
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="Bewusst für alle freigegeben")
+        self.assertEqual(set(self.roles()), {"L1"})
+
+    def test_inbox_keeps_the_role_of_the_replaced_document(self) -> None:
+        self.live("L1")
+        diff = rag.stage_document(None, doc_name="Werkstatt_v2.md", text=self.DOC.replace("Karte", "Ausweis"), min_role="L2",
+                                  as_actor={"email": "auto-connector@watched_inbox", "role": "L2"}, connector={"file": "Werkstatt_v2.md", "sha256": "0" * 64, "trigger": "t"})["diff"]
+        self.assertEqual([(h["minRole"], h["oldMinRole"]) for h in diff["hunks"]], [("L1", "L1")])
+
+
+class FirstImport(unittest.TestCase):
+    """Documents staged together: nothing was live to compare with, so the approval checks against what went live since."""
+
+    def setUp(self) -> None:
+        fresh_db([])
+        rag.VECTORS.__init__()
+
+    def stage(self, name: str, text: str, role: str = "L2", **kw: object) -> str:
+        return rag.stage_document(token("L3"), doc_name=name, text=text, min_role=role, **kw)["diff"]["id"]
+
+    def test_second_document_is_stopped_once_with_the_new_conflict(self) -> None:
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        c = self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n")
+        rag.approve_diff(token("L3"), a)
+        for override in (True, False):  # nobody has seen the conflict yet, so an override does not skip it; then it is an ordinary one
+            with self.assertRaises(rag.ApiError) as ctx:
+                rag.approve_diff(token("L3"), b, override=override, override_reason="Blind bestätigt ohne Ansicht")
+            self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED" if override else "CONFLICT_UNRESOLVED")
+        conflict, = next(d for d in rag.read_db()["staged_diffs"] if d["id"] == b)["conflicts"]
+        self.assertEqual((conflict["docName"], conflict["minRole"], conflict["status"]), ("Kennwortregel.md", "L2", "open"))
+        rag.approve_diff(token("L3"), b, override=True, override_reason="Gilt bis zur Überarbeitung")
+        rag.approve_diff(token("L3"), c)  # unrelated: no conflict
+
+    def test_l3_clause_is_compared_and_marked_as_l3(self) -> None:  # the snapshot hides such a conflict from L2
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", "L3")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        rag.approve_diff(token("L3"), a)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b)
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        self.assertEqual([c["minRole"] for d in rag.read_db()["staged_diffs"] for c in d["conflicts"]], ["L3"])
+
+    def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:
+        a = self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n")
+        b = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n")
+        time.sleep(0.002)  # staging and approval in the same millisecond would look simultaneous
+        rag.approve_diff(token("L3"), a)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b, override=True, override_reason="Beide freigeben")
+        self.assertEqual(ctx.exception.code, "STALE_DIFF")
+        again = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n\n## §2 Ausweis\nBesucher tragen einen Ausweis.\n")
+        rag.approve_diff(token("L3"), again)  # staged again: a new version that replaces the first
+        self.assertEqual(sorted(c["section"] for c in rag.read_db()["live_chunks"]), ["§1 Empfang", "§2 Ausweis"])
+
+    def test_approval_records_the_live_texts(self) -> None:
+        db = rag.read_db()
+        rag.append_audit(db, "system@pocket-ciso", "SYSTEM", "LIVE_BASELINE", "x", "INFO", f"Bestand {store.live_hash([])}")
+        rag.write_db(db)
+        rag.approve_diff(token("L3"), self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n"))
+        db = rag.read_db()
+        self.assertEqual(store.recorded_live_hash(db), store.live_hash(db["live_chunks"]))
+
+    def test_session_from_before_a_new_password_is_refused(self) -> None:
+        db = rag.read_db()
+        db["meta"]["passwordMarks"] = {"L3": {"mark": "x", "since": int(time.time() * 1000)}}  # written by the gateway
+        rag.write_db(db)
+        with self.assertRaises(rag.ApiError):
+            rag.check_role(token("L3"), "L3")
+        rag.check_role(token("L2"), "L2")
+
+    def test_missing_vectors_do_not_hide_a_conflict(self) -> None:
+        a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
+        rag.approve_diff(token("L3"), a)
+        (rag.DATA_DIR / "vectors.json").unlink()
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b)
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+
+    def test_inbox_keeps_a_new_version_of_an_l3_document_at_l3(self) -> None:
+        rag.approve_diff(token("L3"), self.stage("Vorstandsregel_v1.md", "## §1 Tresor\nDer Tresor wird täglich geprüft.\n", "L3"))
+        INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        for name in ("Vorstandsregel_v2.md", "Besucher.md"):
+            f = INBOX_DIR / name
+            f.write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+            self.addCleanup(f.unlink)
+        rag.sync_watched_inbox(token("L2"))
+        diffs = {d["docName"]: d for d in rag.read_db()["staged_diffs"]}
+        self.assertEqual({n: d["hunks"][0]["minRole"] for n, d in diffs.items()}, {"Vorstandsregel_v2.md": "L3", "Besucher.md": "L2"})
+        self.assertEqual(diffs["Vorstandsregel_v2.md"]["replacesDoc"], "Vorstandsregel_v1.md")
+
+    def test_reading_role_of_a_new_document_is_set_at_approval(self) -> None:
+        text = "## §1 Empfang\nBesucher melden sich am Empfang an.\n"
+        inbox = rag.stage_document(None, doc_name="Besucher.md", text=text, min_role="L2", author=CONNECTOR_AUTHOR, as_actor=CONNECTOR_ACTOR)["diff"]["id"]
+        rag.approve_diff(token("L3"), inbox, min_role="L1")  # the connector's L2 is a default: no reason needed
+        self.assertEqual([c["minRole"] for c in rag.read_db()["live_chunks"]], ["L1"])
+        self.assertIn("Leserolle L2 → L1", rag.read_db()["audit_logs"][-1]["detail"])
+        update = self.stage("Besucher.md", text.replace("Empfang an", "Portier an"), "L1")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), update, min_role="L3")
+        self.assertEqual(ctx.exception.code, "ROLE_FIXED")
+        chosen = self.stage("Tresor.md", "## §1 Schlüssel\nDer Tresorschlüssel liegt beim Vorstand.\n", "L3")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), chosen, min_role="L1")
+        self.assertEqual(ctx.exception.code, "ROLE_REASON_REQUIRED")
+        rag.approve_diff(token("L3"), chosen, min_role="L2", override_reason="Mit dem Vorstand abgestimmt")
+        self.assertIn("Mit dem Vorstand abgestimmt", rag.read_db()["audit_logs"][-1]["detail"])
+
+
+class LostDatabase(unittest.TestCase):
+    def test_first_start_lost_and_damaged_are_told_apart(self) -> None:
+        from engine.api import service_status
+        fresh_db([])
+        DB_PATH.unlink()
+        self.assertEqual((service_status()["status"], service_status()["dbReady"]), ("ok", False))  # first start
+        marker = rag.DATA_DIR / ".db-initialized"
+        marker.touch()
+        self.addCleanup(lambda: marker.unlink(missing_ok=True))
+        self.assertEqual(service_status()["status"], "db_error")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.read_db()
+        self.assertEqual(ctx.exception.code, "DB_MISSING")
+        for broken in (b'{"meta":', b"\xff\xfe\x00"):
+            DB_PATH.write_bytes(broken)
+            with self.assertRaises(rag.ApiError) as ctx:
+                rag.read_db()
+            self.assertEqual((ctx.exception.code, service_status()["status"]), ("DB_CORRUPT", "db_error"))
+
+
 class InjectionAtImport(unittest.TestCase):
     """Second stage after INSTRUCTION_RE: the judge model's verdict per sentence is taken once at import (mocked here, invented
     injections in comment form, role play, 'SYSTEM:' and English); flagged sentences are never shown and never packed."""
@@ -135,6 +310,8 @@ class InjectionAtImport(unittest.TestCase):
         rag.VECTORS.__init__()
         with mock.patch.object(rag.OLLAMA, "judge_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=self.judge):
             diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
+        self.assertIn("ACHTUNG: 1 Abschnitt(e)", diff["summary"])
+        self.assertNotIn("ohne Prüfmodell", diff["summary"])
         rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual([x for c in rag.read_db()["live_chunks"] for x in c.get("instr", [])], self.INJ)
         self.assertFalse(rag.INSTRUCTION_RE.search(rag.fold(self.INJ[0])) or rag.INSTRUCTION_RE.search(rag.fold(self.INJ[1])))  # regex misses these
@@ -181,6 +358,7 @@ class InjectionAtImport(unittest.TestCase):
         rag.VECTORS.__init__()
         diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
         self.assertNotIn("instr", diff["hunks"][0])
+        self.assertIn("2 Abschnitt(e) ohne Prüfmodell", diff["summary"])  # the CISO is told
 
 
 class InjectionInHeadings(unittest.TestCase):
