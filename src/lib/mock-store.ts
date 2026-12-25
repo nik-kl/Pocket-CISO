@@ -54,6 +54,7 @@ export interface Conflict {
   chunkId: string;
   docName: string;
   section: string;
+  minRole?: Role; // role of the quoted chunk at staging; absent in older diffs
   quote: string;
   message: string;
   similarity: number;
@@ -62,13 +63,14 @@ export interface Conflict {
   ticketId: string | null;
   ticketResolved?: boolean;
   verifiedBy?: "llm" | "rules" | "llm+rules";
-  kind?: "draft" | "truncated"; // not released, or cut at the staging cap: only an override with a reason releases it
+  kind?: "draft" | "truncated" | "downgrade"; // not released, cut at the staging cap, or readable by a lower role than before: only an override with a reason releases it
 }
 
 export interface DiffHunk {
   id: string;
   section: string;
   minRole: Role;
+  oldMinRole?: Role | null; // role that protects the replaced text; null = new document, absent in older diffs
   oldChunkId: string | null;
   oldDocName: string | null;
   oldSection: string | null;
@@ -121,6 +123,7 @@ export interface Ticket {
   title: string;
   description: string;
   targetDoc: string | null;
+  minRole?: Role; // role of the clause a POLICY_SYNC ticket names; absent in older tickets
   ref: string | null;
   createdBy: string;
   createdAt: string;
@@ -136,6 +139,7 @@ export interface Ticket {
 
 export interface Snapshot {
   session: { role: Role; email: string; clearance: string };
+  personalLogin: Role[]; // roles that log in with a personal account (e-mail) instead of the shared password
   collection: string;
   liveVersion: number;
   pendingCount: number;
@@ -264,6 +268,7 @@ export interface AuditReport {
   chain: { valid: boolean; entries: number; headHash: string; algorithm: string };
   policySetHash: string;
   activePolicies: { id: string; docName: string; section: string; minRole: Role; sha256: string; approvedAt: string; approvedBy: string; contentHash: string }[];
+  omittedPolicies?: number; // clauses above the exporter's role: counted, not listed
   auditLogs: AuditLog[];
   tickets: Ticket[];
   reportHash: string;

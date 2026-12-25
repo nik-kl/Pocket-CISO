@@ -1,11 +1,14 @@
 """Parsing and chunking: generated PDFs (layout tables, rows without blank lines), Markdown chunker, document names."""
 from __future__ import annotations
 
+import os
 import time
 import unittest
 
 from helpers import ROOT, fresh_db, make_pdf, rag, token
 from engine.ingest.clean import clean_lines
+from engine.ingest.chunk import split_document
+from engine.ingest.parse import parse_document
 
 
 class Chunker(unittest.TestCase):
@@ -39,6 +42,226 @@ class Chunker(unittest.TestCase):
     def test_chunking_is_deterministic(self) -> None:
         text = (ROOT / "dummy-data" / "comp_1_policy-samples" / "docs" / "Passwort_Richtlinie_v4.md").read_text(encoding="utf-8")
         self.assertEqual(rag.chunk_document(text), rag.chunk_document(text))
+
+    def test_heading_with_closing_hashes_and_padding(self) -> None:
+        title, chunks = rag.chunk_document("# Titel ##  \n## §1 Zweck  ##\nBackups laufen täglich.\n§ 2  Regeln \t\nBackups laufen täglich.\n## C#\nBackups laufen täglich.\n")
+        self.assertEqual((title, [c["section"] for c in chunks]), ("Titel", ["§1 Zweck", "§2 Regeln", "§3 C"]))
+
+    def test_long_runs_are_split_in_linear_time(self) -> None:
+        run = " " * 50_000
+        for text in (f"# a{run}b", f"# a{'#' * 50_000}b", f"§1 a{run}b", f"| a |\n|{run}x|", f"<p{run}x", "A. " * 50_000, f"{run}- x", f"§ {'1.' * 50_000}x",
+                     "Inhalt\n" + f"Titel {'.' * 50_000} 1\n" * 3, "Inhalt\n" + f"T{'. ' * 50_000}x\n" * 3, f"Seite 1{run}von x", "§ 2\n" * 30_000,
+                     "\n\f\n".join(f"Kopf {n}\nText {n * 7} x\nSeite {n}" for n in range(3000))):
+            with self.subTest(text[:8]):
+                started = time.monotonic()
+                rag.chunk_document(parse_document("a.md", text.encode()))
+                self.assertLess(time.monotonic() - started, 3)
+
+
+class DocxLimits(unittest.TestCase):
+    """Element limits and merged table cells."""
+
+    @staticmethod
+    def docx(body: str) -> bytes:
+        import io
+        import zipfile
+        from docx import Document
+        plain, out = io.BytesIO(), io.BytesIO()
+        Document().save(plain)
+        with zipfile.ZipFile(plain) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for n in src.namelist():
+                dst.writestr(n, src.read(n).replace(b"<w:body>", b"<w:body>" + body.encode()) if n == "word/document.xml" else src.read(n))
+        return out.getvalue()
+
+    def test_merged_cells_repeat_their_text(self) -> None:
+        cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+        rows = [cell('<w:gridSpan w:val="400000000"/>', "breit"), cell('<w:vMerge w:val="restart"/>', "oben") + cell("", "b")]
+        rows += [cell("<w:vMerge/>", "") + cell("", "c")] * 3000
+        started = time.monotonic()
+        lines = parse_document("a.docx", self.docx("<w:tbl>" + "".join(f"<w:tr>{r}</w:tr>" for r in rows) + "</w:tbl>")).split("\n")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([x for x in lines if x][:4], ["| breit oben | breit b |", "|---|---|", "| oben | c |", "| oben | c |"])
+
+    def test_nested_content_is_limited(self) -> None:
+        cell = lambda prop, inner: f"<w:tc><w:tcPr>{prop}</w:tcPr>{inner}</w:tc>"
+        table = lambda rows: f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{''.join(f'<w:tr>{r}</w:tr>' for r in rows)}</w:tbl>"
+        many, nested = "<w:p/>" * 50_001, "<w:p><w:r><w:t>tief</w:t></w:r></w:p>"
+        for _ in range(8):
+            nested = table([cell('<w:gridSpan w:val="60"/><w:vMerge w:val="restart"/>', nested)] + [cell('<w:gridSpan w:val="60"/><w:vMerge/>', "<w:p/>")] * 30) + "<w:p/>"
+        for name, body in (("control", f"<w:sdt><w:sdtContent>{many}</w:sdtContent></w:sdt>"), ("cell", table([cell("", many)])), ("nested", nested)):
+            with self.subTest(name):
+                started = time.monotonic()
+                with self.assertRaises(rag.ApiError) as ctx:
+                    parse_document("a.docx", self.docx(body))
+                self.assertEqual(ctx.exception.status, 413)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_styles_based_on_each_other(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        import io
+        doc, out = Document(), io.BytesIO()
+        for a, b in (("L1", "L2"), ("L2", "L1")):
+            doc.styles.element.append(parse_xml(f'<w:style {nsdecls("w")} w:type="paragraph" w:styleId="{a}"><w:name w:val="{a}"/><w:basedOn w:val="{b}"/></w:style>'))
+        doc.element.body.insert(0, parse_xml(f'<w:p {nsdecls("w")}><w:pPr><w:pStyle w:val="L1"/><w:numPr><w:ilvl w:val="400000000"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>'))
+        doc.save(out)
+        self.assertEqual(parse_document("a.docx", out.getvalue()).strip(), "- Text")
+
+    def test_repeated_text_is_limited(self) -> None:
+        cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+        long, row = "wort " * 20_000, "<w:tr>" + cell("<w:vMerge/>", "") + cell("", "c") + "</w:tr>"
+        merged = "<w:tbl><w:tr>" + cell('<w:vMerge w:val="restart"/>', long) + cell("", "b") + "</w:tr>" + row * 200 + "</w:tbl>"
+        with self.assertRaises(rag.ApiError) as ctx:  # small tables, many of them
+            parse_document("a.docx", self.docx(merged * 5))
+        self.assertEqual(ctx.exception.status, 413)
+        for name, text in (("Kopfzeile", f"| {long} | b |\n|---|---|\n" + "| x | y |\n" * 1000), ("Titel", f"# T\n## {long}\n" + "Ein ganzer Satz. " * 50_000)):
+            with self.subTest(name), self.assertRaises(rag.ApiError) as ctx:
+                rag.chunk_document(parse_document("a.md", text.encode()))
+            self.assertEqual(ctx.exception.status, 413)
+
+    def test_joined_lines_take_linear_time(self) -> None:
+        breaks = "<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * 100_000 + "</w:r></w:p>"
+        for name, data in (("a.docx", self.docx(breaks)), ("a.md", b"Wort\n" * 600_000), ("a.md", b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * 100_000)):
+            with self.subTest(name):
+                started = time.monotonic()
+                rag.chunk_document(parse_document(name, data))
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_upload_is_read_with_limits(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        data = "# Titel\n\n## §1 Lärm\nÄrger mit den Nachbarn vermeiden.\n".encode()
+        self.assertEqual(rag.parse_upload("-ä b.md", data), split_document(parse_document("a.md", data)))
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.parse_upload("a.docx", b"kein Archiv")
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (422, "DOCX_UNREADABLE"))
+        big = b"| a | b |\n|---|---|\n" + b"| x | b |\n\n" * 700_000
+        for limit, value in (("CPU_SECONDS", 1), ("MEMORY_MB", 60)):
+            with self.subTest(limit), mock.patch.object(isolated, limit, value), self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", big)
+            self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
+
+    def test_sections_are_made_within_the_same_limits(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        fresh_db([])
+        long = "## §1 Lärm\n" + "Ein ganzer Satz mit Wort. " * 200_000
+        with mock.patch.object(isolated, "CPU_SECONDS", 1):  # reading it takes far less, splitting it more
+            for way in (lambda: rag.parse_upload("a.md", long.encode()), lambda: rag.stage_document(token("L2"), doc_name="a.md", text=long)):
+                with self.assertRaises(rag.ApiError) as ctx:
+                    way()
+                self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
+
+    def test_long_text_gives_the_same_sections_as_short(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        text = "Entwurf\n# Hausordnung\n" + "".join(f"## §{n} Regel {n}\nDie Ruhezeit {n} beginnt um 22 Uhr.\n" for n in range(1, 1500))
+        direct = isolated.split_text(text)
+        self.assertEqual((direct.title, len(direct.chunks), direct.total, direct.start[:7]), ("Hausordnung", 1000, 1499, "Entwurf"))
+        self.assertEqual(direct.chunks, rag.chunk_document(text)[1][:1000])
+        with mock.patch.object(isolated, "DIRECT_CHARS", 0):
+            self.assertEqual(isolated.split_text(text), direct)
+
+    def test_interrupted_reading_is_no_fault_of_the_file(self) -> None:
+        import signal
+        from unittest import mock
+        for code, status in ((-signal.SIGKILL, 503), (-signal.SIGTERM, 503), (1, 503), (3, 413), (-signal.SIGXCPU, 413), (-signal.SIGSEGV, 413)):
+            with self.subTest(code), mock.patch("engine.ingest.isolated._read", return_value=(code, b"")), self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", b"x")
+            self.assertEqual(ctx.exception.status, status)
+
+    def test_stopping_the_engine_ends_reading(self) -> None:
+        import signal
+        import subprocess
+        import sys
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        reader = "import engine.ingest.parse as p, runpy, sys, time; p.parse_document = lambda *a: time.sleep(60); sys.argv = ['x', 'x.md', '60', '2048', sys.argv[1]]; runpy.run_module('engine.ingest.__main__', run_name='__main__')"
+        engine = f"""import subprocess, sys, threading, time
+import engine.api as api, engine.ingest.isolated as i, uvicorn
+start = subprocess.Popen
+i.subprocess.Popen = lambda cmd, **kw: start([sys.executable, "-B", "-c", {reader!r}, cmd[-1]], **kw)
+def read():
+    try: i.parse_upload("a.md", b"x")
+    except api.rag.ApiError as e: print(e.status, flush=True)
+t = threading.Thread(target=read); t.start()
+while not i.READERS: time.sleep(0.01)
+print(next(iter(i.READERS)).pid, flush=True)
+if sys.argv[1] == "stop":
+    api.Server(uvicorn.Config(api.app)).handle_exit(15, None); t.join()
+else: time.sleep(60)
+"""
+        for way in ("stop", "kill"):  # a signal that uvicorn handles, and an engine that is gone at once
+            with self.subTest(way), subprocess.Popen([sys.executable, "-B", "-c", engine, way], stdout=subprocess.PIPE, text=True, cwd=root) as run:
+                pid = int(run.stdout.readline())
+                if way == "kill":
+                    run.send_signal(signal.SIGKILL)
+                else:
+                    self.assertEqual(run.stdout.readline(), "503\n")
+                run.wait(10)
+                for _ in range(100):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    self.fail("the reader is still running")
+
+    def test_reading_waits_for_a_free_place_only_for_a_while(self) -> None:
+        import threading
+        from unittest import mock
+        from engine.ingest import isolated
+        with mock.patch.object(isolated, "SLOTS", threading.BoundedSemaphore(1)) as slots, mock.patch.object(isolated, "SLOT_SECONDS", 0.01):
+            with slots, self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", b"x")
+            self.assertEqual((ctx.exception.status, ctx.exception.code), (503, "READING_BUSY"))
+            self.assertEqual(rag.parse_upload("a.md", b"x").start, "x")  # the place is free again
+
+    def test_unexpected_error_in_the_reader_is_the_file(self) -> None:
+        import subprocess
+        import sys
+        code = ("import runpy, sys, engine.ingest.parse as p\n"
+                "def broken(*a): raise {}\n"
+                "p.parse_document = broken; sys.argv = ['x', 'x.md', '60', '2048', str(__import__('os').getppid())]\n"
+                "runpy.run_module('engine.ingest.__main__', run_name='__main__')")
+        for error, status, reply in (("RecursionError()", 0, b'{"error": [422, "UNREADABLE"'), ("MemoryError()", 1, b"")):
+            with self.subTest(error):
+                run = subprocess.run([sys.executable, "-B", "-c", code.format(error)], input=b"x", capture_output=True, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+                self.assertEqual((run.returncode, run.stdout[: len(reply) or None]), (status, reply))
+
+    def test_expanding_characters_and_spaces(self) -> None:
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.chunk_document("\ufdfa" * 5_000_000)
+        self.assertEqual(ctx.exception.status, 413)
+        started = time.monotonic()
+        rag.chunk_document(f"| a |\n|---|\n| a{' ' * 60_000}b |")
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_many_styles_and_short_lines(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        import io
+        doc, out = Document(), io.BytesIO()
+        for n in range(6000):
+            doc.styles.element.append(parse_xml(f'<w:style {nsdecls("w")} w:type="paragraph" w:styleId="S{n}"><w:name w:val="heading {n % 9 + 1}"/></w:style>'))
+            doc.element.body.insert(n, parse_xml(f'<w:p {nsdecls("w")}><w:pPr><w:pStyle w:val="S{n}"/></w:pPr><w:r><w:t>Titel</w:t></w:r></w:p>'))
+        doc.save(out)
+        for name, data in (("a.docx", out.getvalue()), ("a.md", b"Wort\n" * 60_000)):
+            with self.subTest(name):
+                started = time.monotonic()
+                text = parse_document(name, data)
+                rag.chunk_document(text)
+                self.assertLess(time.monotonic() - started, 3)
+                self.assertTrue(text.startswith("## Titel" if name == "a.docx" else "Wort"))
+
+    def test_too_many_elements_are_refused(self) -> None:
+        for body in ("<w:p/>" * 3_100_000, "<w:p/>" * 50_001):
+            with self.assertRaises(rag.ApiError) as ctx:
+                parse_document("a.docx", self.docx(body))
+            self.assertEqual(ctx.exception.code, "DOCX_TOO_LARGE")
 
 
 class PdfLayoutTables(unittest.TestCase):
@@ -333,6 +556,13 @@ class DocumentNames(unittest.TestCase):
         self.assertIn("const DOC_NAME_RE = /^[\\p{L}\\p{N}_.\\-&,() ]{3,120}$/u;", ts)
         self.assertIn('re.sub(r"[^\\w.\\-&,() ]", "_", base)', (ROOT / "engine" / "ingest" / "parse.py").read_text(encoding="utf-8"))
 
+    def test_same_topic_of_another_house_is_another_series(self) -> None:
+        """A name where each side has a word of its own is another document: it must never replace the sections of the first."""
+        self.assertFalse(rag.same_series("Tierpark_IT-Hausordnung.pdf", "Freibad_IT-Hausordnung.pdf"))
+        self.assertFalse(rag.same_series("Zoo Hausordnung Nord.docx", "Zoo Hausordnung Süd.docx"))
+        self.assertTrue(rag.same_series("Zoo_Hausordnung_v1.pdf", "Zoo Hausordnung v2 final.docx"))
+        self.assertTrue(rag.same_series("Zoo Hausordnung.pdf", "Zoo Hausordnung überarbeitet.pdf"))
+
     def test_legacy_underscore_name_is_the_same_series(self) -> None:
         self.assertTrue(rag.same_series("Business Impact Analyse _BIA_ _ Kritikalitätskatalog 2026.pdf", "Business Impact Analyse (BIA) & Kritikalitätskatalog 2026.pdf"))
         self.assertTrue(rag.same_series("Richtlinie für IAM_ Endgeräte _ Wechselmedien.pdf", "Richtlinie für IAM, Endgeräte & Wechselmedien.pdf"))
@@ -573,6 +803,25 @@ class WordStructure(unittest.TestCase):
 
 
 class InboxFailures(unittest.TestCase):
+    def test_interrupted_file_is_tried_three_times_until_the_restart(self) -> None:
+        from unittest import mock
+        from engine import inbox
+        stop = rag.ApiError(503, "READING_INTERRUPTED", "abgebrochen")
+        fresh_db([])
+        path = inbox.INBOX_DIR / "Unterbrochen.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Regel\n\nBesucher melden sich am Empfang an.\n", encoding="utf-8")
+        self.addCleanup(path.unlink)
+        self.addCleanup(inbox.INTERRUPTED.clear)
+        with mock.patch.object(inbox, "parse_upload", side_effect=stop) as parse:
+            results = [inbox._ingest_file(path, "Test") for _ in range(5)]
+        self.assertEqual(([r[0] for r in results], parse.call_count), (["failed"] * 5, 3))
+        db = rag.read_db()
+        self.assertNotIn(path.name, db["meta"].get("failedFiles", {}))
+        self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], [path.name])
+        inbox.INTERRUPTED.clear()  # what a restart does
+        self.assertEqual(inbox._ingest_file(path, "Test")[0], "staged")
+
     def test_broken_file_is_parsed_once_and_audited_once(self) -> None:  # audit 14: was parsed again on every cycle, never reported
         from unittest import mock
         import engine.inbox as inbox
@@ -581,7 +830,7 @@ class InboxFailures(unittest.TestCase):
         bad = inbox.INBOX_DIR / "kaputt.pdf"
         bad.write_bytes(b"%PDF-1.4 kein PDF")
         try:
-            with mock.patch.object(inbox, "parse_document", wraps=inbox.parse_document) as parse:
+            with mock.patch.object(inbox, "parse_upload", wraps=inbox.parse_upload) as parse:
                 first = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
                 second = rag.sync_watched_inbox(None, system=True)["report"]["failed"]
                 self.assertEqual(parse.call_count, 1)

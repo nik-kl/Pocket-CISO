@@ -9,12 +9,15 @@ from typing import Any
 from .config import (
     AUTO_SYNC, AUTO_SYNC_SECONDS, ApiError, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, INBOX_DIR, MAX_UPLOAD_BYTES,
 )
-from .ingest.parse import ALLOWED_EXT, parse_document, safe_doc_name
+from .ingest.isolated import parse_upload
+from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
-from .staging import stage_document
+from .staging import same_series, stage_document
 from .store import append_audit, authorize, locked_db, read_db
 
 
+INTERRUPTED: dict[str, int] = {}  # hash → how often reading was interrupted; not stored, so a restart tries the file again
+MAX_INTERRUPTIONS = 3
 INBOX_LOCK = threading.Lock()  # manual trigger and background thread must never stage the same file twice
 
 
@@ -40,6 +43,13 @@ def _remember_failed(file: str, digest: str, error: str) -> str:
     return error
 
 
+def _inbox_role(db: dict[str, Any], doc_name: str) -> str:
+    """L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role."""
+    l3 = {c["docName"] for c in db["live_chunks"] if c["minRole"] == "L3"}
+    l3 |= {d["docName"] for d in db["staged_diffs"] if d["status"] == "pending" and any(h["minRole"] == "L3" for h in d["hunks"])}
+    return "L3" if any(same_series(n, doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
+
+
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     """Dedupe by hash / pending diff, then stage. Returns ("staged", diff) | ("skipped", reason) | ("failed", error)."""
     name = path.name
@@ -57,19 +67,27 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
         return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
+    if INTERRUPTED.get(digest, 0) >= MAX_INTERRUPTIONS:
+        return "failed", f"Lesen {MAX_INTERRUPTIONS}-mal abgebrochen. Neuer Versuch nach einem Neustart der Engine oder einer Änderung der Datei."
     if big:
         return "failed", _remember_failed(name, digest, f"Datei größer als {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
 
     try:
-        text = parse_document(name, data)
+        text = parse_upload(name, data)
+        role = _inbox_role(db, doc_name)
         result = stage_document(
-            None, doc_name=doc_name, text=text, min_role="L2", author=CONNECTOR_AUTHOR,
-            as_actor=CONNECTOR_ACTOR, connector={"file": name, "sha256": digest, "trigger": trigger},
+            None, doc_name=doc_name, text=text, min_role=role, author=CONNECTOR_AUTHOR,
+            as_actor={**CONNECTOR_ACTOR, "role": role}, connector={"file": name, "sha256": digest, "trigger": trigger},
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
             if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
                 _remember_failed(name, digest, e.error)
+            if e.code == "READING_INTERRUPTED":
+                INTERRUPTED[digest] = INTERRUPTED.get(digest, 0) + 1
+                if INTERRUPTED[digest] == MAX_INTERRUPTIONS:
+                    with locked_db() as db:
+                        append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
             return "failed", e.error
         _remember_ingested(name, digest)
         return "skipped", "identisch mit der Live-Version"

@@ -90,7 +90,7 @@ npm run engine              # Terminal 1: Python-Engine auf http://127.0.0.1:800
 npm run dev                 # Terminal 2: UI auf http://localhost:3000
 ```
 
-Login: L1 ohne Passwort; L2 mit dem Wert von `POCKET_CISO_L2_PASSWORD`, L3 mit dem Wert von `POCKET_CISO_L3_PASSWORD` aus der `.env`.
+Login: L1 ohne Passwort; L2 mit dem Wert von `POCKET_CISO_L2_PASSWORD`, L3 mit dem Wert von `POCKET_CISO_L3_PASSWORD` aus der `.env`. Persönliche Konten statt gemeinsamer Passwörter: [Betriebsanleitung, Abschnitt 6](./docs/OPERATIONS.md#6-start).
 Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder `data/inbox/` (Beispiele: `cp dummy-data/comp_1_policy-samples/docs/* data/inbox/`, dann *Sync Inbox*).
 
 ## Production configuration
@@ -230,7 +230,7 @@ Model switch only via `LLM_MODEL` (default `qwen3:30b-a3b-instruct-2507-q4_K_M`,
 
 This is a local MVP, not a production certification platform. See [docs/ARCHITECTURE_OVERVIEW.md](./docs/ARCHITECTURE_OVERVIEW.md) → *Known limitations and RAG proposals* for measured numbers. In short:
 
-- role-level identity only (shared accounts) — OIDC/Entra ID SSO and individual actors are the next step;
+- personal accounts for L2/L3 are managed on the server (`npm run accounts`); no OIDC/Entra ID SSO, no second factor, L1 has no login;
 - tamper-evident (hash chain + HMAC anchor), not append-only: PostgreSQL / an external anchor or signing service is needed for stronger guarantees;
 - in-memory, per-process rate limits (per-IP needs a reverse proxy with `TRUST_PROXY=1`);
 - answer quality: about half of the answerable holdout questions end as search hits or abstentions, not answers; the code guarantees (verbatim quote, numbers/units, negation, modality, roles, subject check) cannot catch a **subject swap when the passage about the asked subject was not retrieved** — the model then quotes a neighbouring subject verbatim (holdouts H50 + ChemAlp: 30B 3 false answers, 7B 1); every answer shows its source sentence, document and section;

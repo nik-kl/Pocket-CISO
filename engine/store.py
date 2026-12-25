@@ -1,11 +1,13 @@
 """Shared JSON DB (cross-process lock with the Node app), vector store, audit trail, HMAC tokens and RBAC checks."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import numpy as np
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -93,8 +95,10 @@ def read_db() -> dict[str, Any]:
     try:
         db = json.loads(DB_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if not DEMO_MODE and ((DATA_DIR / ".db-initialized").exists() or VEC_PATH.exists()):  # marker: src/lib/db/store.ts
+            raise ApiError(503, "DB_MISSING", "Datenbank fehlt, obwohl der Datenordner schon benutzt wurde — Datenordner prüfen oder Sicherung einspielen.")
         raise ApiError(503, "DB_NOT_READY", "Datenbank noch nicht initialisiert — Web-App einmal öffnen (GET /api/v1).")
-    except json.JSONDecodeError:
+    except ValueError:  # no JSON or no UTF-8
         raise ApiError(500, "DB_CORRUPT", "pocket-ciso-db.json ist beschädigt.")
     if "meta" not in db or "live_chunks" not in db:
         raise ApiError(500, "DB_CORRUPT", "Datenbank-Schema ungültig.")
@@ -273,12 +277,27 @@ def audit_anchor(count: int, head: str) -> str:
     return hmac.new(auth_secret().encode("utf-8"), f"audit-anchor|{count}|{head}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def live_hash(chunks: list[dict[str, Any]]) -> str:
+    """Hash of everything a reader or the role filter relies on; byte-identical to liveHash in src/lib/db/audit.ts."""
+    rows = [[c["id"], c["docName"], c["section"], c["minRole"], c["content"], c["updatedAt"], c.get("approvedBy"), c.get("instr")] for c in sorted(chunks, key=lambda c: c["id"])]
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest()
+
+
+def recorded_live_hash(db: dict[str, Any]) -> str | None:
+    """The live texts as the audit chain last recorded them (baseline or approval)."""
+    for e in reversed(db["audit_logs"]):
+        m = re.search(r"Bestand ([0-9a-f]{64})$", e["detail"]) if e["action"] in ("APPROVED_AND_MERGED", "LIVE_BASELINE") else None
+        if m:
+            return m[1]
+    return None
+
+
 def append_audit(db: dict[str, Any], actor: str, role: str, action: str, target: str, status: str, detail: str = "") -> None:
     """Appends a hash-chained entry. The head anchor is re-signed only if it matched the head before (a fresh, empty log
     excepted); a cut or rewritten log stays visible: one ANCHOR_BROKEN entry, the anchor is left as it is."""
     meta = db["meta"]
     logs = db["audit_logs"]
-    intact = meta.get("auditAnchor") == audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS) or not (logs or meta.get("auditAnchor"))
+    intact = meta.get("auditAnchor") == audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS) or not (logs or meta.get("auditAnchor") or meta["nextAudit"] > 1)
     if not intact and not meta.get("anchorBroken"):
         meta["anchorBroken"] = now_iso()
         append_audit(db, "system@pocket-ciso", "SYSTEM", "ANCHOR_BROKEN", "audit_logs", "FAILED",
@@ -311,26 +330,84 @@ def append_denial(db: dict[str, Any], actor: str, role: str, action: str, target
     append_audit(db, actor, role, action, target, "DENIED", detail + suffix)
 
 
-def verify_token(secret: str, token: str | None) -> str | None:
+TOKEN_TTL_MS = 8 * 3600 * 1000  # same in src/lib/db/types.ts
+
+
+def verify_token(secret: str, token: str | None) -> tuple[str, str | None] | None:
+    """(role, e-mail of the person or None for a shared role login); ROLE.expiry[.base64url(email)].mac, see src/lib/db/auth.ts."""
     if not token:
         return None
     parts = token.split(".")
-    if len(parts) != 3 or parts[0] not in ("L2", "L3"):
+    if len(parts) not in (3, 4) or parts[0] not in ("L2", "L3"):
         return None
-    role, exp, sig = parts
-    expected = hmac.new(secret.encode("utf-8"), f"{role}.{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    role, exp, sig = parts[0], parts[1], parts[-1]
+    expected = hmac.new(secret.encode("utf-8"), ".".join(parts[:-1]).encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
         return None
     try:
-        return role if int(exp) > time.time() * 1000 else None
+        email = base64.urlsafe_b64decode(parts[2] + "=" * (-len(parts[2]) % 4)).decode("utf-8") if len(parts) == 4 else None
+        return (role, email) if int(exp) > time.time() * 1000 else None
     except ValueError:
         return None
 
 
+def _account_fields(a: dict[str, Any]) -> str:
+    return json.dumps([a["email"], a["role"], a["salt"], a["hash"], a["initialUntil"], a["disabled"], a["since"]], ensure_ascii=False, separators=(",", ":"))
+
+
+def account_signature(a: dict[str, Any]) -> str:
+    """Byte-identical to signature() in src/lib/db/accounts.ts: write access to the database file alone does not make an account."""
+    return hmac.new(auth_secret().encode("utf-8"), f"account|{_account_fields(a)}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def find_account(db: dict[str, Any], email: str) -> dict[str, Any] | None:
+    return next((a for a in db.get("accounts", []) if a["email"] == email and hmac.compare_digest(str(a["sig"]).encode("utf-8"), account_signature(a).encode("utf-8"))), None)
+
+
+def accounts_hash(db: dict[str, Any]) -> str:
+    return sha256("|".join(_account_fields(a) + a["sig"] for a in db.get("accounts", [])))
+
+
+def _unchanged_since(db: dict[str, Any], start: int) -> bool:
+    """Audit entries from `start` to the signed head are the ones that were written."""
+    logs = db["audit_logs"]
+    prev = logs[start]["prevHash"]
+    for e in logs[start:]:
+        fields = [prev, e["id"], e["timestamp"], e["actor"], e["role"], e["action"], e["target"], e["status"], e["detail"]]
+        if e.get("v") != 2 or e["prevHash"] != prev or e["hash"] != hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest():
+            return False
+        prev = e["hash"]
+    return db["meta"].get("auditAnchor") == audit_anchor(len(logs), prev)
+
+
+def accounts_intact(db: dict[str, Any]) -> bool:
+    """Mirror of accountsIntact in src/lib/db/accounts.ts: the list is the one the audit log last recorded."""
+    for i in range(len(db["audit_logs"]) - 1, -1, -1):
+        e = db["audit_logs"][i]
+        m = re.search(r"Konten ([0-9a-f]{64})$", e["detail"]) if e["action"].startswith("ACCOUNT_") or e["action"] == "PASSWORD_CHANGED" else None
+        if m:
+            return m[1] == accounts_hash(db) and _unchanged_since(db, i)
+    return not db.get("accounts")
+
+
+def has_accounts(db: dict[str, Any], role: str) -> bool:
+    return any(a["role"] == role for a in db.get("accounts", []))
+
+
 def actor_for(db: dict[str, Any], token: str | None) -> dict[str, str]:
-    role = verify_token(auth_secret(), token) or "L1"
-    user = next(u for u in db["users"] if u["role"] == role)
-    return {"email": user["email"], "role": role}
+    """Mirror of actorFor in src/lib/db/auth.ts. A session ends by logout, a new password, a lock or a role change."""
+    def shared(role: str) -> dict[str, str]:
+        return {"email": next(u["email"] for u in db["users"] if u["role"] == role), "role": role}
+
+    valid = verify_token(auth_secret(), token)
+    if not valid or not token or sha256(token) in db["meta"].get("revokedTokens", {}) or not accounts_intact(db):
+        return shared("L1")
+    (role, email), issued = valid, int(token.split(".")[1]) - TOKEN_TTL_MS
+    if email:
+        a = find_account(db, email)
+        return {"email": email, "role": role} if a and not a["disabled"] and a["role"] == role and issued >= a["since"] else shared("L1")
+    ended = has_accounts(db, role) or issued < db["meta"].get("passwordMarks", {}).get(role, {}).get("since", 0)
+    return shared("L1" if ended else role)
 
 
 def authorize(db: dict[str, Any], token: str | None, need: str, action: str, target: str) -> dict[str, str]:

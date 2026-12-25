@@ -184,8 +184,11 @@ export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () =>
 const DEMO_HINT: Record<string, string> = { L2: "admin2026", L3: "ciso2026" };
 
 export function ElevationModal({
-  role, onClose, onSubmit,
-}: { role: Role | null; onClose: () => void; onSubmit: (password: string) => Promise<string | null> }) {
+  role, personal, onClose, onSubmit,
+}: { role: Role | null; personal: boolean; onClose: () => void; onSubmit: (login: { password: string; email: string; newPassword: string }) => Promise<{ code: string; error: string } | null> }) {
+  const [email, setEmail] = useState("");
+  const [change, setChange] = useState(false); // own password: mandatory after an initial one, otherwise on request
+  const [next, setNext] = useState(["", ""]);
   const [pw, setPw] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,6 +198,8 @@ export function ElevationModal({
   useEffect(() => {
     if (role) {
       setPw("");
+      setChange(false);
+      setNext(["", ""]);
       setError(null);
       setHint(false);
       setTimeout(() => input.current?.focus(), 30);
@@ -204,12 +209,15 @@ export function ElevationModal({
   if (!role) return null;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (personal && change && next[0] !== next[1]) return setError("Die neuen Passwörter stimmen nicht überein.");
     setBusy(true);
     setError(null);
-    const err = await onSubmit(pw);
+    const err = await onSubmit({ password: pw, email: personal ? email : "", newPassword: personal && change ? next[0] : "" });
     setBusy(false);
     if (err) {
-      setError(err);
+      setError(err.error);
+      if (err.code === "PASSWORD_CHANGE_REQUIRED") return setChange(true);
+      if (err.code === "BAD_NEW_PASSWORD") return;
       setPw("");
       input.current?.focus();
     }
@@ -223,7 +231,7 @@ export function ElevationModal({
       footer={
         <>
           <Button variant="ghost" type="button" onClick={onClose}>Abbrechen</Button>
-          <Button type="submit" form="elevation-form" disabled={!pw || busy}>
+          <Button type="submit" form="elevation-form" disabled={!pw || (personal && (!email || (change && !next[0]))) || busy}>
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />} Entsperren
           </Button>
         </>
@@ -239,22 +247,31 @@ export function ElevationModal({
             <p className="text-xs text-faint">Passwort erforderlich. Der Versuch wird im Audit Log protokolliert.</p>
           </div>
         </div>
+        {personal && (
+          <input ref={input} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="E-Mail" aria-label="E-Mail" autoComplete="username" className={inputCls} />
+        )}
         <input
-          ref={input}
+          ref={personal ? undefined : input}
           type="password"
           value={pw}
           onChange={(e) => setPw(e.target.value)}
-          placeholder="Rollen-Passwort"
-          aria-label="Rollen-Passwort"
-          autoComplete="off"
+          placeholder={personal ? "Passwort" : "Rollen-Passwort"}
+          aria-label={personal ? "Passwort" : "Rollen-Passwort"}
+          autoComplete={personal ? "current-password" : "off"}
           className={`${inputCls} ${error ? "!border-bad focus:!ring-bad" : ""}`}
         />
+        {personal && change && ["Neues Passwort (mind. 14 Zeichen)", "Neues Passwort wiederholen"].map((label, i) => (
+          <input key={label} type="password" value={next[i]} onChange={(e) => setNext(next.map((v, k) => (k === i ? e.target.value : v)))} placeholder={label} aria-label={label} autoComplete="new-password" className={inputCls} />
+        ))}
+        {personal && !change && (
+          <button type="button" onClick={() => setChange(true)} className="text-xs text-faint hover:text-fg">Passwort ändern</button>
+        )}
         {error && (
           <p role="alert" className="flex items-center gap-1.5 text-xs font-medium text-bad-fg">
             <XCircle size={13} /> {error}
           </p>
         )}
-        <div>
+        {!personal && <div>
           <button type="button" onClick={() => setHint((h) => !h)} aria-expanded={hint} className="flex items-center gap-1 text-xs text-faint hover:text-fg">
             {hint ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Demo Credentials Hint
           </button>
@@ -263,7 +280,7 @@ export function ElevationModal({
               admin2026 / ciso2026 <span className="text-faint">(hier: {DEMO_HINT[role]})</span>
             </p>
           )}
-        </div>
+        </div>}
       </form>
     </Modal>
   );

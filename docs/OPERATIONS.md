@@ -104,7 +104,64 @@ npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http
 ```
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
-Vor das Gateway gehört ein Reverse Proxy mit TLS (`TRUST_PROXY=1`; der Proxy muss `X-Forwarded-For` überschreiben).
+
+Ein neues Rollenpasswort gilt nach dem Neustart des Gateways und beendet alle laufenden Sitzungen dieser Rolle.
+
+### Zugriff aus dem Firmennetz
+
+Das Gateway lauscht nur auf `127.0.0.1`. Andere Rechner greifen über einen Reverse Proxy mit TLS auf demselben Rechner zu,
+z. B. Caddy mit diesem `Caddyfile`:
+
+```
+https://pocket-ciso.firma.intern {
+	tls /pfad/zertifikat.pem /pfad/schluessel.pem
+	reverse_proxy 127.0.0.1:3000
+}
+```
+
+1. DNS-Namen auf den Rechner zeigen lassen und ein Zertifikat der Firmen-CA einsetzen. Ohne Firmen-CA: `tls internal`; dann
+   muss das Stammzertifikat von Caddy auf jedem Arbeitsplatz als vertrauenswürdig eingetragen werden.
+2. `TRUST_PROXY=1` in die `.env`, sonst teilen sich alle Nutzer ein Limit für Anfragen und Fehlversuche. Der Proxy muss
+   `X-Forwarded-For` überschreiben; Caddy tut das ohne weitere Einstellung.
+3. In der Firewall nur den TLS-Port öffnen, nur für das interne Netz. Die Ports 3000 (Gateway), 8000 (Engine) und der des
+   LLM-Servers bleiben zu.
+4. Ruhezustand des Rechners abschalten.
+
+Andere Proxys brauchen eine Anfragegröße von mindestens 11 MB und eine Wartezeit von 900 s (Importe). Läuft der Proxy auf einem
+anderen Rechner: `npm run start -- -H <interne Adresse>` und den Port 3000 per Firewall nur für den Proxy öffnen; diese Strecke
+ist unverschlüsselt.
+
+L1 hat keine Anmeldung: Wer die Adresse erreicht, liest alle L1-Dokumente. Für L2 und L3 vor dem ersten Zugriff von anderen
+Rechnern persönliche Konten anlegen.
+
+### Persönliche Konten für L2 und L3
+
+Ohne Konten hat jede Rolle **ein** gemeinsames Passwort aus der `.env`, und das Audit-Log nennt die Rolle statt der Person. Konten
+verwaltet man auf dem Server, mit geladener `.env` und im laufenden Betrieb:
+
+```bash
+npm run accounts -- add anna.berger@firma.at L3    # zeigt einmal ein Startpasswort, 7 Tage gültig
+npm run accounts -- list
+npm run accounts -- lock anna.berger@firma.at      # sofort; unlock hebt die Sperre auf
+npm run accounts -- role anna.berger@firma.at L2
+npm run accounts -- reset anna.berger@firma.at     # Passwort vergessen: neues Startpasswort
+```
+
+- Das Startpasswort nur der Person geben. Beim ersten Anmelden legt sie ein eigenes fest (mindestens 14 Zeichen); später geht das im
+  Anmeldefenster über „Passwort ändern“.
+- **Umstieg:** Mit dem ersten Konto einer Rolle endet deren gemeinsames Passwort samt laufender Sitzungen, dauerhaft. Danach kann
+  `POCKET_CISO_L2_PASSWORD` bzw. `POCKET_CISO_L3_PASSWORD` aus der `.env` entfernt werden (empfohlen). Deshalb alle Personen einer Rolle direkt nacheinander anlegen.
+- Das einzige Konto einer Rolle lässt sich nicht in die andere Rolle verschieben, sonst gälte das gemeinsame Passwort wieder.
+- `accept` lehnt Listen mit doppelten, fehlenden oder ungültig signierten Konten ab. Dann hilft nur die Sicherung.
+- Sperre, Rollenwechsel und neues Passwort beenden die Sitzungen der Person. Konten werden nicht gelöscht, damit eine Adresse im
+  Audit-Log eindeutig bleibt.
+- Jeder Befehl steht im Audit-Log mit dem Benutzer des Betriebssystems (`server:<name>`). Eigene Benutzer auf dem Server verwenden.
+- `ACCOUNTS_ALTERED` (vor `accept` jede Zeile von `list` mit den letzten Kontoeinträgen im Audit-Log vergleichen, danach fragliche
+  Konten sofort mit `lock` oder `reset` behandeln; im Zweifel zuerst die Sicherung einspielen): Die Kontenliste passt nicht zum Audit-Log, etwa weil die Datei von Hand geändert wurde. Alle L2- und
+  L3-Anmeldungen sind dann gesperrt. Sicherung einspielen oder mit `list` prüfen und mit `accept` bestätigen. Dasselbe gilt, wenn das
+  Audit-Log seit der letzten Kontoänderung verändert wurde; passt der Anker nicht, zuerst Abschnitt 8.
+- Nach einem neuen `POCKET_CISO_SECRET` den Audit-Anker neu setzen (Abschnitt 8) und jedes Konto mit `reset` versehen.
+- Nach dem Einspielen einer Sicherung `list` prüfen: Seither gesperrte Konten sind dort wieder aktiv, alte Passwörter gelten wieder.
 
 ## 7. Health-Check
 
@@ -117,6 +174,11 @@ curl -s http://127.0.0.1:8000/health
   `EMBED_MODEL`) ist auf dem Server nicht installiert. Abfragen und Importe antworten dann mit 503
   `MODEL_NOT_INSTALLED`; es wird nie ersatzweise ein anderes Modell verwendet. Abhilfe: Modellnamen prüfen oder das
   Modell laden.
+- `"status": "db_error"` mit `error`: Die Datenbank fehlt, obwohl der Datenordner schon benutzt wurde (`DB_MISSING`), oder sie
+  ist nicht lesbar (`DB_CORRUPT`). Gateway und Engine antworten dann mit einem Fehler und legen **keine** neue Datenbank
+  an. Abhilfe: Datenordner prüfen, sonst Sicherung einspielen (Abschnitt 8). Erkannt wird das an `.db-initialized` oder
+  `vectors.json` im Datenordner. Zeigt `POCKET_CISO_DATA_DIR` auf einen ganz leeren Ordner, sieht das wie ein erster Start
+  aus: Dann steht nur `Neue leere Datenbank angelegt: <Pfad>` im Log des Gateways.
 - `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
 
 ## 8. Sicherung

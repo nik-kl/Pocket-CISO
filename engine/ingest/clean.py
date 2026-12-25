@@ -8,7 +8,7 @@ import re
 from bisect import bisect_left
 from collections import Counter
 
-from .parse import CELL_BREAK, PAGE_FOOTER
+from .parse import CELL_BREAK, MAX_PDF_PAGES, PAGE_FOOTER
 
 TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_SEP = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
@@ -68,6 +68,8 @@ def _tables(page: list[str]) -> list[list[int]]:
 def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
     """A line at a page edge that is the same (page number aside) on ≥ 3 and ≥ half of the pages stays only where it first
     occurs, so version, date and release survive once; a bare page number stays nowhere."""
+    if len(pages) > MAX_PDF_PAGES:  # only a text file can have more; the comparison of all pages would take too long
+        return pages, 0
     limit = max(3, len(pages) / 2)
     full = Counter(k for p in pages for k in {_key(ln) for ln in _edges(p)})
     heads = Counter(k for p in pages for k in {_head(ln) for ln in [x for x in p if x.strip()][:1] + [x for x in p if x.strip()][-1:]} if k)
@@ -138,7 +140,7 @@ class _Later:
     """Where a title stands after a line of the document: anywhere, or as one or more whole lines, a section number aside."""
 
     def __init__(self, lines: list[str], on_page: list[int]) -> None:
-        bare = lambda t: _squeeze(re.sub(r"^\W*(?:\d+(?:\.\d+)*\.?\s)?", "", t))  # noqa: E731
+        bare = lambda t: _squeeze(re.sub(r"^\W*(?:\d+(?:\.\d+){0,9}\.?\s)?", "", t))  # noqa: E731
         self.starts: dict[int, int] = {}  # place in the text → page
         self.stops: set[int] = set()
         self.after: list[int] = []  # line → place in the text behind it
