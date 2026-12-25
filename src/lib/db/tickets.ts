@@ -86,7 +86,7 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     });
     conflict.status = "ticket";
     conflict.ticketId = ticket.id;
-    appendAudit(db, { actor: a.email, role: a.role, action: "SYNC_TICKET_CREATED", target: conflict.docName, status: "SUCCESS", detail: `${ticket.id} für Konflikt mit ${diff.docName}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "SYNC_TICKET_CREATED", target: ticket.id, status: "SUCCESS", detail: `Konflikt mit dem Entwurf ${diff.docName}` }); // L2 reads the log and may not know the other document
     return { ok: true as const, ticket };
   });
 }

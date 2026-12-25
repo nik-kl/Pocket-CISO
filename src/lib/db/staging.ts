@@ -143,7 +143,7 @@ const nameTaken = (db: Db, diff: StagedDiff) => db.live_chunks.some((c) => c.doc
 // Unicode-aware (umlauts!) like Python's \w; names are NFC-normalised first because macOS hands out NFD file names.
 // Same character rule as safe_doc_name in engine/ingest/parse.py: letters, digits, space . _ - & , ( ) — everything else → "_".
 const DOC_NAME_RE = /^[\p{L}\p{N}_.\-&,() ]{3,120}$/u;
-export const safeDocName = (name: string) => name.normalize("NFC").replace(/[^\p{L}\p{N}_.\-&,() ]/gu, "_").slice(0, 120);
+export const safeDocName = (name: string) => name.normalize("NFC").replace(/[^\p{L}\p{N}_.\-&,() ]/gu, "_").slice(0, 120).replace(/^(?!.*\.[A-Za-z0-9]{1,5}$)(.{0,116}).*$/, "$1.txt");
 
 interface StageInput {
   docName: string;
@@ -165,7 +165,28 @@ function authorLabel(a: Actor, p: StageInput): string {
 
 // A heading without its number, part and spelling: "§4 Erlaubt" = "7. ERLAUBT:", but not "§4 Verboten".
 const headingWords = (section: string) => (norm(section.replace(/^§\S+\s*/, "").replace(/\s*\(Teil \d+\)$/, "")).match(/[\p{L}\p{N}\p{S}]+/gu) ?? []).join(" ");
-const sentences = (text: string) => text.split(/(?<=[.!?;])\s+|\n+/).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x));
+// Whole sentences, no left-over heading or single word; without the label of a table row: it holds the number of the section.
+const sentences = (text: string) => new Set(text.split(/(?<=[.!?;])\s+|\n+/).map((x) => x.replace(/\s+/g, " ").trim().replace(/^Tabelle \[[^\]]*\]: /, "")).filter((x) => (x.match(/[\p{L}\p{N}_]+/gu) ?? []).length >= 3));
+const highest = (roles: Role[]) => roles.reduce<Role | null>((x, y) => (x && ROLE_RANK[x] >= ROLE_RANK[y] ? x : y), null);
+
+/** The role that protects a text in the document it comes from, wherever it stands there now: that of the same text, else the highest of
+ *  the section it replaces, of every similar one and of the sentences it takes over (split, merged). Mirrors source_role in engine/staging.py. */
+function sourceRole(sections: LiveChunk[]): (text: string, match?: LiveChunk) => Role | null {
+  const old = sections.map((c) => ({ role: c.minRole, text: c.content.trim(), said: sentences(c.content), words: contentTokens(c.content) }));
+  return (text, match) => {
+    const same = old.filter((c) => c.text === text.trim());
+    if (same.length) return highest(same.map((c) => c.role));
+    const mine = sentences(text), words = contentTokens(text);
+    const taken = [...mine].map((x) => old.filter((c) => c.said.has(x)).map((c) => c.role)) // a sentence is readable from the lowest role it stands at
+      .filter((roles) => roles.length).map((roles) => roles.reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x)));
+    return highest([...taken, ...(match ? [match.minRole] : []), ...old.filter((c) => overlapOf(words, c.words) >= 0.5).map((c) => c.role)]);
+  };
+}
+
+const downgrade = (docName: string, n: number, was: Role, now: Role): Conflict => ({
+  id: uid("cf"), kind: "downgrade", chunkId: "", docName, section: "Leserolle", quote: `${was} → ${now}`, minRole: was, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
+  message: `Leserolle wird herabgestuft: ${n} Abschnitt(e) bisher ab ${was}, künftig ab ${now} lesbar. Freigabe nur per Override mit Begründung.`,
+});
 const stagedText = (d: StagedDiff) => JSON.stringify(d.submitted ? [d.submitted.minRole, d.submitted.partial, d.submitted.sections.map((x) => [x.section, x.content])]
   : [d.hunks.map((h) => [h.section, h.minRole, h.newContent]), d.removedChunkIds]);
 
@@ -183,17 +204,12 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   // align each new chunk to at most one old chunk (the same text first: a new section moves all numbers; then the § number, then token overlap)
   const pairs: [number, number, number][] = [];
   const tokens = series.map((c) => contentTokens(c.content));
-  const said = series.map((c) => new Set(sentences(c.content)));
-  const like: number[][] = []; // the old sections each new one holds text of, also after a split, a merge or a move
   sections.forEach((ch, i) => {
     const mine = contentTokens(ch.content);
-    const text = ch.content.trim();
-    const equal = series.flatMap((old, j) => (old.content.trim() === text ? [j] : []));
-    like[i] = equal.length ? equal : series.flatMap((_, j) => (overlapOf(mine, tokens[j]) >= 0.5 || sentences(text).some((x) => said[j].has(x)) ? [j] : []));
     series.forEach((old, j) => {
       const num = /^§(\d+(?:\.\d+)*)/.exec(old.section)?.[1];
       const sameNumber = num !== undefined && num === /^§(\d+(?:\.\d+)*)/.exec(ch.section)?.[1];
-      if (equal.includes(j)) return pairs.push([sameNumber ? 4 : 3, i, j]);
+      if (old.content.trim() === ch.content.trim()) return pairs.push([sameNumber ? 4 : 3, i, j]);
       if (sameNumber) return pairs.push([2, i, j]);
       const ov = overlapOf(mine, tokens[j]);
       if (ov >= 0.5) pairs.push([ov, i, j]);
@@ -207,13 +223,12 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   const hunks: DiffHunk[] = [];
   let unchanged = 0;
   let roleChanges = 0;
+  const roleOf = sourceRole(series);
   const seriesRoles = series.map((c) => c.minRole).sort((x, y) => ROLE_RANK[x] - ROLE_RANK[y]);
   sections.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
-    // role that protects this text today: the highest one of the same text, else of the replaced chunk and those it holds text of; a clause new to an existing document: the document's lowest
-    const sources = like[i].map((j) => series[j]);
-    if (old && !sources.some((c) => c.content.trim() === ch.content.trim())) sources.push(old);
-    const protectedBy = sources.length ? sources.map((c) => c.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x)) : undefined;
+    // role that protects this text today; a clause new to an existing document: the document's lowest
+    const protectedBy = roleOf(ch.content, old);
     const oldMinRole = protectedBy ?? seriesRoles[0] ?? null;
     // the inbox names no role: a new version keeps the role of what it replaces
     const minRole = trusted ? (protectedBy ?? seriesRoles.at(-1) ?? submitted.minRole) : submitted.minRole;
@@ -238,10 +253,7 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   const lowered = hunks.filter((h) => h.oldMinRole && ROLE_RANK[h.minRole] < ROLE_RANK[h.oldMinRole]);
   if (lowered.length) { // more people could read it after the merge: only an override with a reason releases it
     const was = lowered.map((h) => h.oldMinRole!).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
-    found.unshift({
-      id: uid("cf"), kind: "downgrade", chunkId: "", docName, section: "Leserolle", quote: `${was} → ${submitted.minRole}`, minRole: was, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
-      message: `Leserolle wird herabgestuft: ${lowered.length} Abschnitt(e) bisher bis ${was}, künftig ab ${submitted.minRole} lesbar. Freigabe nur per Override mit Begründung.`,
-    });
+    found.unshift(downgrade(docName, lowered.length, was, submitted.minRole));
   }
   return { hunks, removedChunkIds, unchanged, roleChanges, found, baseDocs, base: baseHash(db, baseDocs) };
 }
@@ -368,6 +380,8 @@ export function isStale(db: Db, diff: StagedDiff): boolean {
   }) || ( // replaced or withdrawn since: the draft does not list the unchanged sections, alone it is a fragment
     !!diff.replacesDoc && !db.live_chunks.some((c) => c.docName === diff.replacesDoc)
   ) || ( // the author and the CISO saw a diff against this very text; a second diff of the same document would mix with the first
+    !diff.submitted && !!diff.replacesDoc && diff.replacesDoc.toLowerCase() !== diff.docName.toLowerCase() // of an older version, which chose the document by its name
+  ) || (
     diff.base !== undefined && diff.base !== baseHash(db, diff.baseDocs ?? [])
   );
 }
@@ -405,6 +419,12 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     for (const h of diff.hunks) // against every role: only L3 approves, and the snapshot hides conflicts with clauses above the reader's role
       for (const c of detectConflicts(db, h.newContent, skip, new Set(), ROLE_RANK.L3))
         if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, { ...c, hunkId: h.id });
+    // the submitter could not see that this text is protected here: L3 is told once
+    const roleOf = sourceRole(db.live_chunks.filter((c) => own.has(c.docName)));
+    const rose = diff.hunks.map((h) => ({ now: h.minRole, was: roleOf(h.newContent) })).filter((x): x is { now: Role; was: Role } => !!x.was && ROLE_RANK[x.was] > ROLE_RANK[x.now]);
+    const was = highest(rose.map((x) => x.was)), told = highest(diff.conflicts.filter((c) => c.kind === "downgrade").map((c) => c.minRole ?? "L1"));
+    if (was && ROLE_RANK[was] > ROLE_RANK[told ?? "L1"])
+      found.set("role", downgrade(diff.docName, rose.length, was, rose.map((x) => x.now).reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x))));
     if (found.size) { // stops even an override: nobody has seen these yet; the next attempt knows them
       const added = [...found.values()].sort((x, y) => y.similarity - x.similarity);
       diff.conflicts.push(...added);
@@ -487,7 +507,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Abschnitt(e) live, ${superseded} ersetzt; ${resolution}${roleNote}${oldVersion}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.ownBeside ? `${diff.id} freigegeben` : `${diff.hunks.length} Abschnitt(e) live, ${superseded} ersetzt`}; ${resolution}${roleNote}${oldVersion}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }
@@ -510,10 +530,14 @@ export function decideReplacement(token: string | null, diffId: string, target: 
       diff.submitted = { minRole: diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x)), partial: false, sections: diff.hunks.map((h) => ({ id: h.id, section: h.section, content: h.newContent, ...(h.instr ? { instr: h.instr } : {}) })) };
     }
     const next = compare(db, a.role, { docName: diff.docName, title: diff.title, trusted: diff.author === CONNECTOR_AUTHOR, submitted: diff.submitted }, replaces);
-    // what was found before stays, with its ticket: the Python engine finds more than the rules here
-    const docOf = new Map(db.live_chunks.map((c) => [c.id, c.docName]));
-    const kept = diff.conflicts.filter((c) => c.kind === "draft" || c.kind === "truncated" || (!c.kind && docOf.has(c.chunkId) && docOf.get(c.chunkId) !== replaces && (!c.hunkId || next.hunks.some((h) => h.id === c.hunkId))));
-    const { conflicts, unshown } = shownOf([...kept, ...next.found.filter((c) => c.kind || !kept.some((k) => k.chunkId === c.chunkId))]);
+    // what was found before stays: the Python engine finds more than the rules here; a ticket belongs to one section
+    const docOf = new Map(db.live_chunks.map((c) => [c.id, c.docName])), before = diff.conflicts.filter((c) => !c.kind);
+    const again = next.found.map((c) => {
+      const old = before.find((x) => x.chunkId === c.chunkId && x.hunkId === c.hunkId);
+      return old && !c.kind ? { ...c, id: old.id, status: old.status, ticketId: old.ticketId, ticketResolved: old.ticketResolved } : c;
+    });
+    const kept = before.filter((c) => docOf.has(c.chunkId) && docOf.get(c.chunkId) !== replaces && next.hunks.some((h) => h.id === c.hunkId) && !again.some((x) => x.chunkId === c.chunkId));
+    const { conflicts, unshown } = shownOf([...diff.conflicts.filter((c) => c.kind === "draft" || c.kind === "truncated"), ...kept, ...again]);
     Object.assign(diff, {
       replacesDoc: replaces, baseDocs: next.baseDocs, base: next.base, hunks: next.hunks, removedChunkIds: next.removedChunkIds, conflicts,
       summary: summaryOf(next.hunks, next.removedChunkIds, next.unchanged, next.roleChanges, conflicts, unshown),

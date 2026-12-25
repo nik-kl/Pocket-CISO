@@ -175,9 +175,9 @@ async function sequence(seed, stats) {
       if (roles.length) return { why: `${diff.docName} has a reading role nobody chose: ${roles[0].section} ${roles[0].minRole} instead of ${was.minRole ?? was.inbox}`, log };
       // no sentence of the replaced document ends up on a lower role unless the CISO was told
       const lowest = {};
-      for (const c of base) if (!hidden.includes(c)) for (const x of c.content.split(/(?<=\.) /)) lowest[x] = [lowest[x] ?? "L3", c.minRole].sort()[0];
+      for (const c of base) for (const x of c.content.split(/(?<=\.) /)) lowest[x] = [lowest[x] ?? "L3", c.minRole].sort()[0];
       const open = now[diff.docName].find((c) => c.content.split(/(?<=\.) /).some((x) => lowest[x] > c.minRole));
-      if (open && !(diff.conflicts.some((c) => c.kind === "downgrade") && diff.hunks.some((h) => h.newContent === open.content && h.oldMinRole > h.minRole))) return { why: `${diff.docName} opens a sentence to a lower role, nobody was told: ${open.section} ${open.minRole}`, log };
+      if (open && !(diff.conflicts.some((c) => c.kind === "downgrade") && (hidden.length || diff.hunks.some((h) => h.newContent === open.content && h.oldMinRole > h.minRole)))) return { why: `${diff.docName} opens a sentence to a lower role, nobody was told: ${open.section} ${open.minRole}`, log };
       if (!was.chunks) { // a clause: the rest of the document as its author saw it
         const gone = new Set(diff.hunks.map((h) => h.oldChunkId));
         const want = [...base.filter((c) => !gone.has(c.id)).map((c) => key(c.section, c.content)), ...diff.hunks.map((h) => key(h.section, h.newContent))].sort();
@@ -302,6 +302,29 @@ async function rolesMoveWithTheText() {
   }
 }
 
+// What only L3 may know is said to L3 only: protected text in a draft of L2, and the document a ticket is about.
+async function saidToL3Only() {
+  db = emptyDb();
+  const secret = "Der Tresorcode gilt für die Geschäftsführung.";
+  await live("Haus.md", "L1", text([["Parken", "Fahrräder stehen im überdachten Hof."], ["Tresor", secret]]));
+  db.live_chunks[1].minRole = "L3";
+  await live("Vorstand.md", "L3", text([["Tresor", "Der Tresor wird nach 5 Minuten automatisch verschlossen."]]));
+  const { diff } = await stageDocument("L2", { docName: "Haus.md", title: "", text: text([["Parken", "Fahrräder stehen im überdachten Hof."], ["Empfang", `Besucher warten am Empfang. ${secret}`], ["Tür", "Der Tresor wird nach 19 Minuten automatisch verschlossen."]]), minRole: "L2" });
+  assert.deepEqual(diff.conflicts, []);
+  const release = () => approveDiff("L3", diff.id, true, "geprüft und gewollt");
+  assert.equal((await release()).code, "CONFLICTS_ADDED");
+  const { conflicts } = db.staged_diffs[0], kinds = conflicts.map((c) => c.kind ?? c.docName).sort();
+  assert.deepEqual(kinds, ["Vorstand.md", "downgrade"]);
+  assert.deepEqual((await getSnapshot("L2")).diffs[0].conflicts, []);
+  const before = db.audit_logs.length;
+  assert.equal((await lib("tickets").createSyncTicket("L3", diff.id, conflicts.find((c) => !c.kind).id)).ok, true);
+  assert.ok(!JSON.stringify(db.audit_logs.slice(before)).includes("Vorstand"));
+  await decideReplacement("L3", diff.id, "Haus.md", []);
+  assert.deepEqual(db.staged_diffs[0].conflicts.filter((c) => !c.kind).map((c) => [c.status, !!c.ticketId]), [["ticket", true]]); // same section: the ticket stays
+  assert.equal((await release()).ok, true);
+  assert.match(db.audit_logs.at(-1).detail, new RegExp(`^${diff.id} freigegeben; `));
+}
+
 // Both engines write and check `base` in the same database: this value is also a test of the Python engine.
 function sharedHash() {
   const n = "Prüf „Ä“.md";
@@ -331,7 +354,7 @@ async function asInPython() {
   assert.deepEqual([mail.replacesDoc, mail.conflicts], ["Mail.md", []]);
   const release = () => approveDiff("L3", mail.id, true, "geprüft und gewollt");
   assert.equal((await release()).code, "CONFLICTS_ADDED");
-  assert.deepEqual(db.staged_diffs.find((d) => d.id === mail.id).conflicts.map((c) => [c.chunkId, c.minRole]), [["chk-l3", "L3"]]);
+  assert.deepEqual(db.staged_diffs.find((d) => d.id === mail.id).conflicts.map((c) => [c.chunkId, c.minRole]), [["", "L3"], ["chk-l3", "L3"]]); // the clause, and that its text is protected here
   assert.deepEqual((await send("L2", "Mail.md", one + archive(5))).diff.conflicts, []); // handed in again: still nothing about it
   assert.equal((await release()).ok, true); // said once
 
@@ -355,6 +378,7 @@ async function asInPython() {
   await hiddenFromL2();
   await asInPython();
   await rolesMoveWithTheText();
+  await saidToL3Only();
 
   const stats = {}, kinds = {};
   let first = null, bad = 0;

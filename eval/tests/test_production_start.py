@@ -570,8 +570,9 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual((len(set(ids)), ids[2] == ids[3]), (3, True))
 
     def test_random_sequences_leave_exactly_the_submitted_version(self) -> None:
-        out = subprocess.run(["node", str(ev.ROOT / "eval/tests/staging_sequences.cjs"), "400"], capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        for args in (["400"], ["40", "1", sys.executable]):  # Node alone, then each step in one of the two engines on one database
+            out = subprocess.run(["node", str(ev.ROOT / "eval/tests/staging_sequences.cjs"), *args], capture_output=True, text=True, timeout=180)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
     def test_a_dropped_section_is_a_change(self) -> None:  # Node engine
         """Nothing else changed: the diff has no hunk, still shows what ends, and ends it with the approval."""
