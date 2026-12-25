@@ -30,6 +30,19 @@ def safe_doc_name(name: str) -> str:
 MAX_UNZIPPED_BYTES = 64 * 1024 * 1024
 MAX_DOCX_TAGS = 3_000_000  # over all XML parts, counted before a tree is built (about 300 MB of memory)
 MAX_DOCX_PARAGRAPHS = 50_000  # far above a 1000-page document
+MAX_TEXT_CHARS = 64_000_000
+
+
+class TextBudget:
+    """Text one document may produce. Titles, table headers and merged cells are repeated, so a small file can yield a lot."""
+
+    def __init__(self) -> None:
+        self.left = MAX_TEXT_CHARS
+
+    def take(self, chars: int) -> None:
+        self.left -= chars
+        if self.left < 0:
+            raise ApiError(413, "TOO_LARGE", "Das Dokument ergibt zu viel Text. Bitte teilen.")
 
 
 def _check_zip_budget(data: bytes) -> None:
@@ -137,11 +150,14 @@ def _ascii_tables(lines: list[str]) -> list[str]:
 
 
 def _merge_cells(rows: list[list[str]]) -> list[str]:
-    merged = [""] * max(len(r) for r in rows)
+    merged: list[list[str]] = [[] for _ in range(max(len(r) for r in rows))]
     for r in rows:
         for k, c in enumerate(r):
-            merged[k] = _join_cell(merged[k], c) if c else merged[k]
-    return merged
+            if c and merged[k]:  # _join_cell looks at the end of the text so far only
+                c = _join_cell(merged[k][-1][-2:], c)[len(merged[k][-1][-2:]):]
+            if c:
+                merged[k].append(c)
+    return ["".join(m) for m in merged]
 
 
 def _text_tables(text: str) -> str:
@@ -178,12 +194,13 @@ def _text_tables(text: str) -> str:
         if gaps:
             body = [_merge_cells(g) for g in groups]
         else:
-            body = []
+            joined: list[list[list[str]]] = []
             for r in (r for g in groups for r in g):
-                if body and not r[0] and any(r):
-                    body[-1] = _merge_cells([body[-1], r])
+                if joined and not r[0] and any(r):
+                    joined[-1].append(r)
                 else:
-                    body.append(r)
+                    joined.append([r])
+            body = [_merge_cells(g) for g in joined]
         out += [lines[i], lines[i + 1]] + ["| " + " | ".join(r) + " |" for r in body]
         i = j
     return "\n".join(out)
@@ -533,28 +550,48 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-def _docx_style_names(doc: Any) -> tuple[dict[str, str], str]:
-    """Paragraph styles, id → name, and the name of the default one; read once: python-docx searches the whole style sheet per lookup."""
-    from docx.enum.style import WD_STYLE_TYPE
-    from docx.styles import BabelFish
+class _DocxStyles:
+    """Name of a paragraph style by its id, looked up in one map: python-docx searches the whole style sheet per lookup."""
 
-    names: dict[str, str] = {}
-    default = ""
-    for s in doc.styles.element.style_lst:
-        name = BabelFish.internal2ui(s.name_val or "")
-        if s.type == WD_STYLE_TYPE.PARAGRAPH:
-            names.setdefault(s.styleId, name)
-            if s.default:
-                default = name
-    return names, default
+    def __init__(self, doc: Any) -> None:
+        self.sheet = doc.styles.element
+        self.by_id: dict[str, Any] = {}
+        self.names: dict[str | None, str] = {}
+        for s in self.sheet.style_lst:
+            if s.styleId:
+                self.by_id.setdefault(s.styleId, s)
+
+    def name(self, style_id: str | None) -> str:
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.styles import BabelFish
+
+        if style_id not in self.names:
+            s = self.by_id.get(style_id)
+            if s is None or s.type != WD_STYLE_TYPE.PARAGRAPH:  # as in python-docx
+                if None not in self.names:
+                    s = self.sheet.default_for(WD_STYLE_TYPE.PARAGRAPH)
+                    self.names[None] = BabelFish.internal2ui(s.name_val or "") if s is not None else ""
+                self.names[style_id] = self.names[None]
+            else:
+                self.names[style_id] = BabelFish.internal2ui(s.name_val or "")
+        return self.names[style_id]
 
 
-def _docx_paragraph_line(p: Any, styles: tuple[dict[str, str], str]) -> str:
-    txt = p.text.strip()
+def _docx_text(p: Any) -> str:
+    """Text of a paragraph element, the same as python-docx gives, in one pass over its runs."""
+    from docx.oxml.ns import qn
+
+    run, link = qn("w:r"), qn("w:hyperlink")
+    parts = {qn(f"w:{t}") for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
+    runs = (r for x in p for r in ((x,) if x.tag == run else x if x.tag == link else ()) if r.tag == run)
+    return "".join(str(e) for r in runs for e in r if e.tag in parts)
+
+
+def _docx_paragraph_line(p: Any, styles: _DocxStyles) -> str:
+    txt = _docx_text(p).strip()
     if not txt:
         return ""
-    names, default = styles
-    style = names.get(p._p.style, default)
+    style = styles.name(p.style)
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
@@ -564,23 +601,18 @@ def _docx_paragraph_line(p: Any, styles: tuple[dict[str, str], str]) -> str:
     return txt
 
 
-def _docx_table_lines(table: Any) -> list[str]:
+def _docx_table_lines(table: Any, budget: TextBudget) -> list[str]:
     """DOCX table → Markdown table (first row = header) so the chunker can turn rows into self-contained statements."""
-    from docx.table import _Cell
-
     rows: list[list[str]] = []
-    size = 0
     above: dict[int, str] = {}  # grid column → text of the cell that a vertical merge continues
     for tr in table._tbl.tr_lst:  # not row.cells: merged cells are resolved in one pass
         cells: list[str] = []
         col = tr.grid_before
         for tc in tr.tc_lst:
             if tc.vMerge != "continue" or col not in above:
-                above[col] = re.sub(r"\s+", " ", _Cell(tc, table).text).replace("|", "\\|").strip()
+                above[col] = re.sub(r"\s+", " ", "\n".join(map(_docx_text, tc.p_lst))).replace("|", "\\|").strip()
             cells.append(above[col])
-            size += len(above[col])
-            if size > MAX_UNZIPPED_BYTES:  # a merged cell repeats its text in every row
-                raise ApiError(413, "DOCX_TOO_LARGE", "DOCX-Tabelle ist zu groß. Bitte das Dokument teilen.")
+            budget.take(len(above[col]))  # a merged cell repeats its text in every row
             col += tc.grid_span
         rows.append(cells)
     if not rows:
@@ -596,17 +628,16 @@ def _docx_to_text(data: bytes) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
     from docx.table import Table
-    from docx.text.paragraph import Paragraph
 
     doc = Document(io.BytesIO(data))
     body = doc.element.body
     if sum(1 for _ in body.iter("{*}p")) > MAX_DOCX_PARAGRAPHS:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Absätze. Bitte das Dokument teilen.")
     lines: list[str] = []
-    styles = _docx_style_names(doc)
+    styles, budget = _DocxStyles(doc), TextBudget()
     for child in body.iterchildren():
         if child.tag.endswith("}p"):
-            lines.append(_docx_paragraph_line(Paragraph(child, doc), styles))
+            lines.append(_docx_paragraph_line(child, styles))
         elif child.tag.endswith("}tbl"):
-            lines.extend(_docx_table_lines(Table(child, doc)))
+            lines.extend(_docx_table_lines(Table(child, doc), budget))
     return "\n".join(lines)

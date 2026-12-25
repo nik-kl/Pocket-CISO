@@ -5,8 +5,8 @@ import re
 import unicodedata
 from typing import Any
 
-from ..config import ApiError, MAX_CHUNK_CHARS
-from .parse import MAX_UNZIPPED_BYTES, PAGE_FOOTER
+from ..config import MAX_CHUNK_CHARS
+from .parse import PAGE_FOOTER, TextBudget
 from ..search.normalize import INVISIBLE, split_sentences
 
 
@@ -40,10 +40,15 @@ def _pack(paragraphs: list[str]) -> list[str]:
             continue
         cur = ""
         for s in split_sentences(p) or [p]:
-            while len(s) > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
-                cut = max(s.rfind(" ", 0, MAX_CHUNK_CHARS), 0) or MAX_CHUNK_CHARS  # no space (−1): cut at the limit
-                pieces.append(s[:cut].strip())
-                s = s[cut:].strip()
+            at = 0
+            while len(s) - at > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
+                cut = s.rfind(" ", at, at + MAX_CHUNK_CHARS)
+                cut = cut if cut > at else at + MAX_CHUNK_CHARS  # no space (−1): cut at the limit
+                pieces.append(s[at:cut].strip())
+                at = cut
+                while s[at : at + 1].isspace():
+                    at += 1
+            s = s[at:]
             if cur and len(cur) + 1 + len(s) > MAX_CHUNK_CHARS:
                 pieces.append(cur)
                 cur = s
@@ -70,10 +75,10 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
 
     def flush() -> None:
         if buf:
-            joined = buf[0]
+            parts = buf[:1]
             for nxt in buf[1:]:  # "Endgeräte-" + "Richtlinie" (line-break hyphen) → "Endgeräte-Richtlinie"
-                joined = joined + nxt if re.search(r"\w-$", joined[-2:]) and nxt[:1].isalpha() else f"{joined} {nxt}"
-            paras.append(joined)
+                parts.append(nxt if re.search(r"\w-$", parts[-1][-2:]) and nxt[:1].isalpha() else f" {nxt}")
+            paras.append("".join(parts))
             buf.clear()
 
     for ln in lines:
@@ -107,26 +112,23 @@ def _cell_pair(header: list[str], i: int, cell: str) -> str:
     return cell
 
 
-def _table_statements(rows: list[str], label: str) -> list[str]:
+def _table_statements(rows: list[str], label: str, budget: TextBudget) -> list[str]:
     """Markdown table → one self-contained statement per data row: 'Tabelle [§2 Titel]: Spalte: Wert | Spalte: Wert.'"""
     has_header = len(rows) >= 2 and _is_separator(rows[1])
     header = _split_cells(rows[0]) if has_header else []
     body = rows[2:] if has_header else rows
     out: list[str] = []
-    size = 0
     for row in body:
         if _is_separator(row):
             continue
         pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(_split_cells(row)) if cell]
         if pairs:
+            budget.take(len(label) + sum(map(len, pairs)))
             out.append(f"Tabelle [{label}]: {' | '.join(pairs).rstrip('.;')}.")
-            size += len(out[-1])
-            if size > MAX_UNZIPPED_BYTES:  # label and header are repeated for every row
-                raise ApiError(413, "TOO_LARGE", "Tabelle ist zu groß. Bitte das Dokument teilen.")
     return out
 
 
-def _section_paragraphs(lines: list[str], label: str) -> list[str]:
+def _section_paragraphs(lines: list[str], label: str, budget: TextBudget) -> list[str]:
     """Body lines of one section → paragraphs; table blocks become row statements, in document order."""
     paras: list[str] = []
     text: list[str] = []
@@ -137,7 +139,7 @@ def _section_paragraphs(lines: list[str], label: str) -> list[str]:
         text.clear()
 
     def flush_table() -> None:
-        paras.extend(_table_statements(table, label))
+        paras.extend(_table_statements(table, label, budget))
         table.clear()
 
     for ln in lines:
@@ -156,6 +158,8 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
     # PDF ligatures (ﬁ → fi); no invisible format characters in stored text
     text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
+    budget = TextBudget()
+    budget.take(len(text))  # NFKC can turn one character into many
     lines_in = [ln for ln in text.split("\n") if not PAGE_FOOTER.search(ln)]
     # "1. Host & VLAN Isolation" inside a §-structured document is a list/table item, not a heading
     explicit = any(HEAD_MD.match(ln) or HEAD_PARA.match(ln) for ln in lines_in)
@@ -198,8 +202,9 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
 
     chunks: list[dict[str, str]] = []
     for sec in sections:
-        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}")) if len(p) >= 15]
+        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}", budget)) if len(p) >= 15]
         for k, content in enumerate(parts, start=1):
             suffix = f" (Teil {k})" if k > 1 else ""
+            budget.take(len(sec["title"]) + len(content))
             chunks.append({"section": f"§{sec['number']} {sec['title']}{suffix}", "number": sec["number"], "content": content})
     return title, chunks

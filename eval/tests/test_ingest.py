@@ -77,14 +77,25 @@ class DocxLimits(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual([x for x in lines if x][:4], ["| breit |", "|---|", "| oben | b |", "| oben | c |"])
 
-    def test_repeated_table_text_is_limited(self) -> None:
+    def test_repeated_text_is_limited(self) -> None:
         cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
         long, row = "wort " * 20_000, "<w:tr>" + cell("<w:vMerge/>", "") + cell("", "c") + "</w:tr>"
-        merged = "<w:tbl><w:tr>" + cell('<w:vMerge w:val="restart"/>', long) + cell("", "b") + "</w:tr>" + row * 4000 + "</w:tbl>"
-        for name, data in (("a.docx", self.docx(merged)), ("a.md", f"| {long} | b |\n|---|---|\n{'| x | y |' + chr(10)}".encode() + b"| x | y |\n" * 4000)):
+        merged = "<w:tbl><w:tr>" + cell('<w:vMerge w:val="restart"/>', long) + cell("", "b") + "</w:tr>" + row * 200 + "</w:tbl>"
+        with self.assertRaises(rag.ApiError) as ctx:  # small tables, many of them
+            parse_document("a.docx", self.docx(merged * 5))
+        self.assertEqual(ctx.exception.status, 413)
+        for name, text in (("Kopfzeile", f"| {long} | b |\n|---|---|\n" + "| x | y |\n" * 1000), ("Titel", f"# T\n## {long}\n" + "Ein ganzer Satz. " * 50_000)):
             with self.subTest(name), self.assertRaises(rag.ApiError) as ctx:
-                rag.chunk_document(parse_document(name, data))
+                rag.chunk_document(parse_document("a.md", text.encode()))
             self.assertEqual(ctx.exception.status, 413)
+
+    def test_joined_lines_take_linear_time(self) -> None:
+        breaks = "<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * 100_000 + "</w:r></w:p>"
+        for name, data in (("a.docx", self.docx(breaks)), ("a.md", b"Wort\n" * 600_000), ("a.md", b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * 100_000)):
+            with self.subTest(name):
+                started = time.monotonic()
+                rag.chunk_document(parse_document(name, data))
+                self.assertLess(time.monotonic() - started, 5)
 
     def test_many_styles_and_short_lines(self) -> None:
         from docx import Document
