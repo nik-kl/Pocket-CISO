@@ -7,7 +7,7 @@ from typing import Any
 
 from .verify import entities, numeric_terms
 from ..search.lexical import KeyTerm, QueryTerms, RoleView, coverage
-from ..search.normalize import FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold
+from ..search.normalize import ABBREV, FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold
 
 
 NO_ANSWER = "Keine belegbare Antwort im freigegebenen Bestand."
@@ -86,7 +86,13 @@ class Part:
 
 def question_parts(question: str) -> tuple[list[str], list[str], bool]:
     """→ (question parts, context sentences, injection_removed). Instructions to the assistant are dropped before analysis."""
-    sentences = [x for x in SENT_SPLIT.split(question.strip()) if x.strip()]
+    sentences: list[str] = []
+    for x in SENT_SPLIT.split(question.strip()):
+        last = re.search(r"(\w+)\.$", sentences[-1]) if sentences else None
+        if last and last[1].lower() in ABBREV and not QUESTION_START.match(fold(x)):  # "z. B.", "Nr. 4": the sentence goes on
+            sentences[-1] += " " + x
+        elif x.strip():
+            sentences.append(x)
     any_q = any(x.rstrip().endswith("?") for x in sentences)
     cuts: list[str] = []
     for sent in sentences:

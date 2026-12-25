@@ -77,13 +77,14 @@ VALUE_DIMS = (
 _NUM_WORDS = r"(?:eine?[mnrs]?|zwei|drei|vier|funf|sechs|sieben|acht|neun|zehn|elf|zwolf|halbe\w*|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|an?|half an?)"
 _TIME_UNITS = r"(?:sekunde|minute|stunde|werktag|arbeitstag|tag|woche|monat|quartal|jahr|second|minute|hour|business day|working day|day|week|month|quarter|year)"
 DURATION_IN_WORDS = re.compile(r"\b" + _NUM_WORDS + r"\s+" + _TIME_UNITS)
-FREQ_IN_WORDS = re.compile(r"\b(?:(?:alle|every|each|je|pro|per)\s+(?:\d+|" + _NUM_WORDS + r"\s+)?\s*" + _TIME_UNITS + r"|\d+\s*-?\s*mal\b|"
+FREQ_IN_WORDS = re.compile(r"\b(?:(?:alle|jede[mnrs]?|every|each|je|pro|per)\s+(?:\d+|" + _NUM_WORDS + r"\s+)?\s*" + _TIME_UNITS + r"|\d+\s*-?\s*mal\b|"
                            r"(?:ein|zwei|drei|vier)mal|once|twice|\d+\s+times)")
 DEADLINE_WORDS = re.compile(r"\b(?:unverzuglich\w*|sofort\w*|umgehend\w*|spatestens|immediately|promptly|without (?:undue )?delay|"
                             r"no later than|at the latest)\b")
 DATE_OR_TIME = re.compile(r"\b\d{1,2}\.\s?\d{1,2}\.(?:\d{2,4})?|\b\d{1,2}(?::\d{2})?\s*uhr\b|\b\d{1,2}:\d{2}\b")
 COUNT_WORDS = re.compile(r"\b(?:zwei|drei|vier|funf|sechs|sieben|acht|neun|zehn|elf|zwolf|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b")
 INTERVAL_WORDS = re.compile(r"intervall|interval|zyklus|cycle|turnus|rhythmus|frequen|haufigkeit")
+_CALENDAR = re.compile(r"\b(?:kalender|calendar\s+)(?=" + _TIME_UNITS + ")", re.I)  # "30 Kalendertage" are 30 days
 _SECTION = re.compile(r"§\s*[\d.]+")
 
 
@@ -95,7 +96,7 @@ def value_dim(question: str) -> str:
 
 def has_value(dim: str, text: str) -> bool:
     """Does `text` carry a value of dimension `dim` (see value_dim)?"""
-    plain = _SECTION.sub(" ", TABLE_LABEL.sub("", text))
+    plain = _CALENDAR.sub("", _SECTION.sub(" ", TABLE_LABEL.sub("", text)))
     f = fold(plain)
     vals = values_in(plain)
     time = any(d in ("time", "wd") for d, _, _ in vals) or bool(DURATION_IN_WORDS.search(f))  # working days count as time
