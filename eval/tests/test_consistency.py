@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 import unittest
 from unittest import mock
 
@@ -500,14 +501,55 @@ class ProtectedText(unittest.TestCase):
         self.assertEqual({c["section"]: c["minRole"] for c in rag.read_db()["live_chunks"]}, {"§1 Besuch": "L3", "§2 Tresor": "L3", "§3 Parken": "L1"})
 
     def test_the_role_of_a_text(self) -> None:
+        def role(text: str, *sections: tuple[str, ...], section: str = "§9 Neu", match: int | None = None) -> str | None:
+            old = [{"docName": "a", "minRole": r, "content": c, "section": (*rest, "§1 T")[0]} for r, c, *rest in sections]
+            return staging.source_role(section, text, None if match is None else old[match], [], old, staging.protected_text(old, {"a"}), 0.9)
         long = " ".join(f"Regel {i} gilt für Raum {i} im Haus." for i in range(40))
-        role = lambda text, *sections: staging.source_role(text, None, None, [{"id": str(i), "minRole": r, "content": c} for i, (r, c) in enumerate(sections)], {}, 0.9)  # noqa: E731
-        self.assertEqual(role(f"{long} Der Notcode lautet elf.", ("L1", long), ("L3", "Der Tresor ist zu. Der Notcode lautet elf.")), "L3")  # one sentence in a long section
-        self.assertEqual(role("Hinweis. Neu ist B.", ("L3", "Hinweis. Der Tresor ist zu.")), None)  # a single word is no sentence
-        self.assertEqual(role("A gilt.", ("L1", "A gilt."), ("L3", "A gilt. ")), "L3")
+        safe = "Der Notcode lautet 4711."
+        self.assertEqual(role("A gilt.", ("L1", "A gilt."), ("L3", "A gilt. "), match=0), "L1")  # an unchanged file changes no role
+        self.assertEqual(role("A gilt.", ("L1", "A gilt."), ("L3", "A gilt. "), match=1), "L3")
         self.assertEqual(role("A gilt immer. Neu ist B.", ("L1", "A gilt immer. C gilt."), ("L3", "A gilt immer. D gilt.")), "L1")  # everybody reads that sentence already
-        self.assertEqual(role("Neu ist B.", ("L3", "A gilt.")), None)
-        self.assertEqual(role("Tabelle [§3 Codes]: Raum: Keller | Code: 1411.", ("L3", "Einleitung. Tabelle [§2 Codes]: Raum: Keller | Code: 1411.")), "L3")
+        self.assertEqual(role("Hinweis. Neu ist B.", ("L3", "Hinweis. Der Tresor ist zu.")), None)  # a single word is no sentence
+        for text, old in ((f"{long} {safe}", safe), (f"{safe[:-1]}; {long}", safe), (f"{long} Der Notcode lautet 4812.", safe), (f"{long} Tresorcode 4711.", "Tresorcode 4711."), (f"{long} Schlüssel holt der Wart.", "Besuch meldet der Wart; Schlüssel holt der Wart; Post."),
+                          ("Tabelle [§3 Codes]: Raum: Keller | Etage: 2 | Code: 1411.", "Tabelle [§2 Codes]: Raum: Keller | Code: 1411.")):
+            with self.subTest(old, text=text[-40:]):
+                self.assertEqual(role(text, ("L1", long), ("L3", f"Der Tresor ist zu. {old}")), "L3")
+        self.assertEqual(role("Der Code hat 16 Zeichen. Neu ist B.", ("L1", "Der Code hat 12 Zeichen."), ("L3", "Der Code hat 16 Zeichen.")), "L3")  # the number is the secret
+        self.assertEqual(role(long, ("L3", "X gilt.", "§1 Vorstandsboni 40 Prozent"), ("L1", long), section="§2 Vorstandsboni 40 Prozent", match=1), "L3")  # a heading counts
+
+    def test_text_of_another_protected_document(self) -> None:
+        for name in ("Boni_v2.md", "Mail.md"):  # beside a similar document, and beside an unrelated one
+            with self.subTest(name):
+                fresh_db([("Boni_Vorstand.md", "§1 Vorstand", "L3", "Vorstandsboni betragen 40 Prozent vom Gehalt."), ("Boni.md", "§1 Boni", "L1", "Boni zahlt die Buchhaltung aus.")])
+                diff = rag.stage_document(token("L3"), doc_name=name, text="## §1 Boni\nBoni zahlt die Buchhaltung aus.\n## §2 Vorstand\nVorstandsboni betragen 40 Prozent vom Gehalt.\n", min_role="L1")["diff"]
+                decide(diff["id"], "Boni.md" if name == "Boni_v2.md" else None)
+                for code in ("CONFLICTS_ADDED", "CONFLICT_UNRESOLVED"):
+                    with self.assertRaises(rag.ApiError) as ctx:
+                        rag.approve_diff(token("L3"), diff["id"])
+                    self.assertEqual(ctx.exception.code, code)
+                rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="geprüft und gewollt")
+
+    def test_an_unchanged_or_reworded_inbox_file_raises_no_role(self) -> None:
+        old = [("Haus.md", "§1 A", "L1", "Der Zugang ist frei für alle."), ("Haus.md", "§2 B", "L1", "Kennwörter für Beschäftigte haben 12 Zeichen."),
+               ("Haus.md", "§3 C", "L3", "Kennwörter für Vorstände haben 12 Zeichen."), ("Haus.md", "§4 D", "L3", "Der Zugang ist frei für alle.")]
+        for number, want in (("12", None), ("14", "L1")):
+            fresh_db(old)
+            rag.VECTORS.__init__()
+            inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+            path = inbox.INBOX_DIR / "Haus.md"
+            path.write_text("\n".join(f"## {s}\n{c.replace('Beschäftigte haben 12', f'Beschäftigte haben {number}')}" for _, s, _, c in old), encoding="utf-8")
+            rag.sync_watched_inbox(token("L2"))
+            path.unlink()
+            self.assertEqual([h["minRole"] for d in rag.read_db()["staged_diffs"] for h in d["hunks"]], [want] if want else [])
+
+    def test_a_long_document_is_compared_fast(self) -> None:
+        word = lambda i, k: "abcdefghij"[i % 10] + "klmnopqrst"[i // 10 % 10] + "uvwxyz"[k % 6] + "e"  # noqa: E731
+        old = [{"id": f"c{i}", "docName": "a", "section": f"§{i} T", "minRole": "L1", "content": " ".join(f"Raum {word(i, k)} {word(k, i)} bleibt {i} Tage zu." for k in range(8))} for i in range(600)]
+        t = time.perf_counter()
+        known = staging.protected_text(old, {"a"})
+        for c in old:
+            staging.source_role(c["section"], c["content"] + " Neu.", c, [], old, known, 0.9)
+        self.assertLess(time.perf_counter() - t, 5)  # was over a minute
 
 
 class Replacement(unittest.TestCase):

@@ -309,25 +309,65 @@ def stage_author_label(actor: dict[str, str], claimed: str | None, trusted: bool
     return (claimed if trusted else f"{base} · angegeben: {claimed}")[:120]
 
 
-def _sentences(text: str) -> set[str]:
-    """Whole sentences, no left-over heading or single word; without the label of a table row: it holds the number of the section."""
-    found = {re.sub(r"^Tabelle \[[^\]]*\]: ", "", " ".join(s.split())) for s in split_sentences(text)}
-    return {s for s in found if len(re.findall(r"\w+", s)) >= 3}
+def _tokens(text: str) -> tuple[str, ...]:
+    """The words alone: a full stop that became a semicolon does not hide a sentence. Without the label of a table row and the number of a section."""
+    return tuple(re.findall(r"\w+", re.sub(r"Tabelle \[[^\]]*\]: |^§\S+ | \(Teil \d+\)$", " ", text).lower()))
 
 
-def source_role(text: str, vec: Any, match: dict[str, Any] | None, sections: list[dict[str, Any]], vecs: dict[str, Any], align: float) -> str | None:
-    """The role that protects a text in the document it comes from, wherever it stands there now: that of the same text, else the highest
-    of the section it replaces, of every similar one and of the sentences it takes over (a section split in two, or two put together)."""
-    same = [c["minRole"] for c in sections if c["content"].strip() == text.strip()]
-    if not same:
-        mine = _sentences(text)
-        taken: dict[str, str] = {}  # a sentence is readable from the lowest role it stands at
-        for c in sections:
-            for s in mine & _sentences(c["content"]):
-                taken[s] = min(taken.get(s, "L3"), c["minRole"])
-        same = [*taken.values(), *([match["minRole"]] if match else []),
-                *(c["minRole"] for c in sections if vec is not None and c["id"] in vecs and float(np.dot(vec, vecs[c["id"]])) >= align)]
-    return max(same, default=None)
+def _any_number(words: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(re.sub(r"\d+", "#", w) for w in words)
+
+
+def protected_text(live: list[dict[str, Any]], near: set[str | None]) -> tuple[dict[Any, Any], dict[Any, Any]]:
+    """Word sequences of the live sections → the lowest role that reads them today: whole sentences, and of the documents `near` also
+    headings, table cells and the same words with another number. By their first two words, so that a long document stays fast."""
+    exact: dict[Any, Any] = {}
+    loose: dict[Any, Any] = {}
+    for c in live:
+        units = {_tokens(x) for s in split_sentences(c["content"]) for x in (s, *re.split(r"[;\n•]", s))}  # items of a list wander alone
+        if c["docName"] in near:
+            units |= {_tokens(c["section"]), *(_tokens(x) for s in split_sentences(c["content"]) if s.startswith("Tabelle [") for x in s.split(" | "))}
+        for u in units:
+            if len(u) < 2 or len(u) == 2 and not any(re.search(r"\d", w) for w in u):  # no sentence: "Allgemeine Hinweise"
+                continue
+            for table, words in ((exact, u), *([(loose, _any_number(u))] if c["docName"] in near else [])):
+                there = table.setdefault(words[:2], {})
+                there[words] = min(there.get(words, "L3"), c["minRole"])
+    return exact, loose
+
+
+def taken_roles(text: str, known: tuple[dict[Any, Any], dict[Any, Any]]) -> list[str]:
+    """The roles of the live word sequences that stand in this text."""
+    exact, loose = known
+    words = _tokens(text)
+    blurred = _any_number(words)
+    out = []
+    for i in range(len(words) - 1):
+        out += [role for u, role in exact.get(words[i : i + 2], {}).items() if words[i : i + len(u)] == u]
+        out += [role for u, role in loose.get(blurred[i : i + 2], {}).items()
+                if blurred[i : i + len(u)] == u and words[i : i + len(u)] not in exact.get(words[i : i + 2], {})]
+    return out
+
+
+def source_role(section: str, text: str, match: dict[str, Any] | None, sims: Any, series: list[dict[str, Any]], known: tuple[dict[Any, Any], dict[Any, Any]], align: float) -> str | None:
+    """The role that protects a text in the document it comes from, wherever it stands there now. The same text: that of its section. A
+    changed one: the highest of the section it replaces, the most similar one and everything it takes over word for word."""
+    same = [c["minRole"] for c in series if c["content"].strip() == text.strip()]
+    if same:
+        roles = [match["minRole"] if match and match["content"].strip() == text.strip() else min(same)]
+    else:
+        best = int(np.argmax(sims)) if len(sims) else -1
+        roles = [*([match["minRole"]] if match else []), *([series[best]["minRole"]] if best >= 0 and sims[best] >= align else []), *taken_roles(text, known)]
+    return max(roles + taken_roles(section, known), default=None)
+
+
+def _similarities(mine: list[Any], theirs: list[Any]) -> np.ndarray:
+    """One row for each of `mine`; -1 where a vector is missing."""
+    out = np.full((len(mine), len(theirs)), -1.0, dtype=np.float32)
+    a, b = [i for i, v in enumerate(mine) if v is not None], [i for i, v in enumerate(theirs) if v is not None]
+    if a and b:
+        out[np.ix_(a, b)] = np.stack([mine[i] for i in a]) @ np.stack([theirs[i] for i in b]).T
+    return out
 
 
 def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
@@ -359,20 +399,18 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
 
     # Red/Green diff: align each new chunk to at most one old chunk of the same document series.
     t = time.perf_counter()
-    pairs: list[tuple[float, int, int]] = []
+    sims = _similarities([vecs.get(f"stg:{ch['id']}") for ch in chunks], [vecs.get(old["id"]) for old in series])
+    known = protected_text(series, set(base_docs))
+    pairs: list[tuple[bool, bool, float, int, int]] = []
     for i, ch in enumerate(chunks):
         for j, old in enumerate(series):
             same_text, same_number = old["content"].strip() == ch["content"].strip(), bool(number(ch["section"])) and number(ch["section"]) == number(old["section"])
-            if same_text or same_number:  # the text first: a new § 1 moves every number after it
-                pairs.append((2.0 * same_text + same_number + 1, i, j))
-            elif old["id"] in vecs:
-                sim = float(np.dot(vecs[f"stg:{ch['id']}"], vecs[old["id"]]))
-                if sim >= prm["align"]:
-                    pairs.append((sim, i, j))
+            if same_text or same_number or sims[i, j] >= prm["align"]:  # the text first: a new § 1 moves every number after it
+                pairs.append((same_text, same_number, float(sims[i, j]), i, j))
     pairs.sort(reverse=True)
     match: dict[int, int] = {}
     used_old: set[int] = set()
-    for _, i, j in pairs:
+    for *_, i, j in pairs:
         if i not in match and j not in used_old:
             match[i] = j
             used_old.add(j)
@@ -383,7 +421,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     for i, ch in enumerate(chunks):
         old = series[match[i]] if i in match else None
         # role that protects this text today; a clause new to an existing document: the document's lowest
-        source = source_role(ch["content"], vecs.get(f"stg:{ch['id']}"), old, series, vecs, prm["align"])
+        source = source_role(ch["section"], ch["content"], old, sims[i], series, known, prm["align"])
         old_role = source or (series_roles[0] if series_roles else None)
         role = min_role  # the inbox names no role: a new version keeps the role of what it replaces
         if by_inbox and series_roles:
@@ -689,8 +727,12 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
                     "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
                 }
-    # the submitter could not see that this text is protected here: L3 is told once
-    rose = [(h, r) for h in diff["hunks"] if (r := source_role(h["newContent"], vecs.get(f"stg:{h['id']}"), None, [c for c in live if c["docName"] in own], vecs, params_for(VECTORS.engine or "")["align"])) and r > h["minRole"]]
+    # Text that only a stricter role reads today, in this document or another: neither the comparison nor the submitter need have seen it
+    mine, ours = [c for c in live if c["docName"] in own], {c["id"]: c for c in live}
+    known_text = protected_text(live, own | set(diff["similarDocs"]))
+    sims = _similarities([vecs.get(f"stg:{h['id']}") for h in diff["hunks"]], [vecs.get(c["id"]) for c in mine])
+    align = params_for(VECTORS.engine or "")["align"]
+    rose = [(h, r) for h, s in zip(diff["hunks"], sims) if (r := source_role(h["section"], h["newContent"], ours.get(h.get("oldChunkId")), s, mine, known_text, align)) and r > h["minRole"]]
     was = max((r for _, r in rose), default="L1")
     if was > max((c.get("minRole", "L1") for c in diff["conflicts"] if c.get("kind") == "downgrade"), default="L1"):
         out["role"] = _downgrade(diff["docName"], len(rose), was, min(h["minRole"] for h, _ in rose))
