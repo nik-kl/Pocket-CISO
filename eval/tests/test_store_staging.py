@@ -254,6 +254,20 @@ class FirstImport(unittest.TestCase):
         self.assertEqual({n: d["hunks"][0]["minRole"] for n, d in diffs.items()}, {"Vorstandsregel_v2.md": "L3", "Besucher.md": "L2"})
         self.assertEqual(diffs["Vorstandsregel_v2.md"]["replacesDoc"], "Vorstandsregel_v1.md")
 
+    def test_inbox_keeps_the_role_of_a_document_with_a_general_name(self) -> None:
+        old = "## §1 Besuch\nBesucher tragen einen Ausweis.\n"
+        INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        for live, name, replaces in (("Handbuch.md", "Handbuch.md", "Handbuch.md"), ("Handbuch.md", "handbuch.md", "Handbuch.md"), ("Policy_v1.md", "Policy_v2.md", None)):
+            with self.subTest(name):
+                fresh_db([])
+                rag.approve_diff(token("L3"), self.stage(live, old + "## §2 Tresor\nDer Tresor wird täglich geprüft.\n", "L3"))
+                f = INBOX_DIR / name
+                f.write_text(old + "## §2 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+                rag.sync_watched_inbox(token("L2"))
+                f.unlink()
+                diff = rag.read_db()["staged_diffs"][0]
+                self.assertEqual(({h["minRole"] for h in diff["hunks"]}, diff["replacesDoc"]), ({"L3"}, replaces))
+
     def test_reading_role_of_a_new_document_is_set_at_approval(self) -> None:
         text = "## §1 Empfang\nBesucher melden sich am Empfang an.\n"
         inbox = rag.stage_document(None, doc_name="Besucher.md", text=text, min_role="L2", author=CONNECTOR_AUTHOR, as_actor=CONNECTOR_ACTOR)["diff"]["id"]

@@ -22,15 +22,22 @@ from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vecto
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
 
 
-def series_tokens(name: str) -> set[str]:
+def name_words(name: str) -> set[str]:
+    """Words of a file name without version, year and status; also those of names that say only "Handbuch" or "Policy"."""
     stem_ = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).lower()
     toks = [t for t in re.split(r"[^a-z0-9äöüß]+", stem_) if t]
-    return {t for t in toks if not re.fullmatch(r"v?\d+(?:\.\d+)*", t) and t not in {"final", "draft", "entwurf"} and t not in GENERIC}
+    return {t for t in toks if not re.fullmatch(r"v?\d+(?:\.\d+)*", t) and t not in {"final", "draft", "entwurf"}}
+
+
+def series_tokens(name: str) -> set[str]:
+    return name_words(name) - GENERIC
 
 
 def same_series(a: str, b: str) -> bool:
     """Versions of one document by name. When each name has a word the other lacks (another house, site, department), they are
     two documents: a wrong match would replace every section of the first one."""
+    if a.lower() == b.lower():
+        return True
     sa, sb = series_tokens(a), series_tokens(b)
     return bool(sa and sb) and (sa <= sb or sb <= sa) and len(sa & sb) / len(sa | sb) >= 0.5
 

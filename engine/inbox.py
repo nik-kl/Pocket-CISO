@@ -12,7 +12,7 @@ from .config import (
 from .ingest.isolated import parse_upload
 from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
-from .staging import same_series, stage_document
+from .staging import name_words, same_series, stage_document
 from .store import append_audit, authorize, locked_db, read_db
 
 
@@ -47,7 +47,7 @@ def _inbox_role(db: dict[str, Any], doc_name: str) -> str:
     """L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role."""
     l3 = {c["docName"] for c in db["live_chunks"] if c["minRole"] == "L3"}
     l3 |= {d["docName"] for d in db["staged_diffs"] if d["status"] == "pending" and any(h["minRole"] == "L3" for h in d["hunks"])}
-    return "L3" if any(same_series(n, doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
+    return "L3" if any(same_series(n, doc_name) or name_words(n) == name_words(doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
 
 
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:

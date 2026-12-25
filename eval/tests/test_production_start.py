@@ -113,6 +113,19 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], ["Leer.md"])
             self.assertIn("Leer.md", db["meta"]["failedFiles"])
 
+    def test_inbox_keeps_the_role_of_a_document_with_a_general_name(self) -> None:  # Node engine, mirrors engine/inbox.py
+        for live, name in (("Handbuch.md", "Handbuch.md"), ("Policy_v1.md", "Policy_v2.md")):
+            with self.subTest(name), self.gateway(ev.PASSWORDS) as (post, data):
+                l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": live, "newText": "Der Tresor wird täglich geprüft.", "minRole": "L3"}, l3)[1]["diff"]
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, l3)[0], 200)
+                inbox = data.parent / "inbox"
+                inbox.mkdir(exist_ok=True)
+                (inbox / name).write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
+                post({"action": "sync_inbox"}, l3)
+                db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+                self.assertEqual([h["minRole"] for d in db["staged_diffs"] if d["docName"] == name for h in d["hunks"]], ["L3"])
+
     def test_diffs_and_conflicts_follow_the_reading_role(self) -> None:
         """A diff is shown to roles that may read both the new and the replaced text; a conflict, to roles that may read its quote."""
         with self.gateway(ev.PASSWORDS) as (post, data):
