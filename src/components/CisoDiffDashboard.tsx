@@ -32,9 +32,9 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
   const [selectedId, setSelectedId] = useState("");
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [overrideReasons, setOverrideReasons] = useState<Record<string, string>>({});
-  const [approveOpen, setApproveOpen] = useState(false);
-  const [approveRole, setApproveRole] = useState<Role | null>(null); // null = as staged
-  const [roleReason, setRoleReason] = useState("");
+  const [roles, setRoles] = useState<Record<string, Role>>({}); // reading role chosen per draft; none = as staged
+  const [roleReasons, setRoleReasons] = useState<Record<string, string>>({});
+  const [reasonAsked, setReasonAsked] = useState<Record<string, boolean>>({}); // the server knows more reasons, e.g. a withdrawn version
   const [rejectOpen, setRejectOpen] = useState(false);
   const [stageOpen, setStageOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -72,7 +72,6 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
   const openConflicts = selected?.conflicts.filter((c) => c.status === "open" || !c.ticketResolved) ?? [];
   const override = !!(selected && overrides[selected.id]);
   const overrideReason = (selected && overrideReasons[selected.id]) || "";
-  const mergeBlocked = openConflicts.length > 0 && (!override || overrideReason.trim().length < 10);
 
   const syncTicket = async (c: Conflict) => {
     if (!selected) return;
@@ -87,18 +86,36 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
   // Only a new document gets its reading role here (the inbox stages all of them as L2); an existing one is resubmitted with the new role.
   const isNewDoc = !!selected && !selected.replacesDoc && selected.hunks.every((h) => !h.oldChunkId && !h.oldMinRole);
   const stagedRole = (selected?.hunks ?? []).reduce<Role>((r, h) => (ROLE_RANK[h.minRole] > ROLE_RANK[r] ? h.minRole : r), "L1");
-  const readRole = approveRole ?? stagedRole;
-  const approveReason = openConflicts.length ? overrideReason : roleReason;
+  const readRole = (selected && roles[selected.id]) || stagedRole;
+  const roleReason = (selected && roleReasons[selected.id]) || "";
+
+  // Names cannot tell a new version from another document: L3 decides. An update under the same name needs no question.
+  const sameName = selected?.replacesDoc?.toLowerCase() === selected?.docName.toLowerCase();
+  const similar = (canApprove && selected?.status === "pending" && !sameName && selected.similarDocs) || [];
+  const undecided = similar.some((n) => n !== selected?.replacesDoc && !selected?.ownBeside?.includes(n));
+  const similarRole = (snap?.chunks ?? []).filter((c) => similar.includes(c.docName)).reduce<Role>((r, c) => (ROLE_RANK[c.minRole] > ROLE_RANK[r] ? c.minRole : r), "L1");
+  const needsReason = isNewDoc && !undecided && openConflicts.length === 0 && ROLE_RANK[readRole] < ROLE_RANK[similarRole];
+  const mayGiveReason = needsReason || (isNewDoc && openConflicts.length === 0 && (ROLE_RANK[readRole] < ROLE_RANK[stagedRole] || !!(selected && reasonAsked[selected.id])));
+  const mergeBlocked = undecided || (openConflicts.length > 0 && (!override || overrideReason.trim().length < 10)) || (needsReason && roleReason.trim().length < 10);
+
+  const decide = async (replaces: string | null) => {
+    if (!selected) return;
+    setBusy("decide");
+    const r = await callApi<{ diff: StagedDiff }>("decide_replacement", { diffId: selected.id, replaces, beside: similar }, session.token);
+    if (!r.ok) notify(r.error, "bad");
+    await refresh();
+    setBusy(null);
+  };
 
   const approve = async () => {
     if (!selected) return;
     setBusy("approve");
-    const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason: approveReason, ...(isNewDoc ? { minRole: readRole } : {}) }, session.token);
-    setBusy(null);
-    setApproveOpen(false);
+    const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason: openConflicts.length ? overrideReason : roleReason, ...(isNewDoc ? { minRole: readRole } : {}) }, session.token);
+    if (!r.ok && r.code === "ROLE_REASON_REQUIRED") setReasonAsked((x) => ({ ...x, [selected.id]: true }));
     if (r.ok) notify(`${r.docName} ist in Kraft: ${r.merged} Abschnitt(e) neu, ${r.superseded} alte beendet.`, "ok");
     else notify(r.error, "bad");
-    await refresh();
+    await refresh(); // the next draft comes up; the button stays off until then, so a double click never approves it
+    setBusy(null);
   };
 
   const syncInbox = async () => {
@@ -177,12 +194,48 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                 <p className="px-5 pt-4 text-sm leading-6 text-muted">{selected.summary}</p>
                 <dl className="grid gap-x-8 gap-y-3 px-5 py-4 text-xs sm:grid-cols-2">
                   <Meta label="Datei" value={selected.docName} mono />
-                  <Meta label="Ersetzt" value={selected.replacesDoc ?? "nichts, neues Dokument"} mono />
+                  {canApprove && selected.status === "pending" && !sameName ? (
+                    <div className="flex items-center gap-3">
+                      <dt className="w-32 shrink-0 text-faint"><label htmlFor="replaces-doc">Ersetzt</label></dt>
+                      <dd className="min-w-0 flex-1">
+                        {/* also for a document whose old version has quite another name */}
+                        <select id="replaces-doc" value={undecided ? "?" : selected.replacesDoc ?? ""} disabled={busy !== null} onChange={(e) => void decide(e.target.value || null)}
+                          className="w-full rounded-md border border-line bg-canvas px-2 py-1 font-mono text-xs text-fg outline-none focus:border-brand">
+                          {undecided && <option value="?" disabled>noch nicht entschieden</option>}
+                          <option value="">nichts, eigenes Dokument</option>
+                          {[...new Set((snap?.chunks ?? []).map((c) => c.docName))].sort().map((n) => <option key={n}>{n}</option>)}
+                        </select>
+                      </dd>
+                    </div>
+                  ) : <Meta label="Ersetzt" value={selected.replacesDoc ?? "nichts, neues Dokument"} mono />}
                   <Meta label="Eingereicht von" value={selected.author} />
                   <Meta label="Eingereicht am" value={formatTime(selected.uploadedAt)} />
                   <Meta label="SHA-256" value={shortHash(selected.sha256)} mono />
                 </dl>
               </div>
+
+              {similar.length > 0 && (
+                <div className={`space-y-3 rounded-xl border p-4 ${undecided ? "border-warn/40 bg-warn/5" : "border-line bg-surface"}`} data-testid="replacement">
+                  <div>
+                    <h3 className="text-sm font-semibold text-fg" id="replacement-title">Neue Fassung oder eigenes Dokument?</h3>
+                    <p className="text-xs leading-5 text-muted">
+                      {similar.length === 1 ? "Ein ähnliches Dokument ist" : `${similar.length} ähnliche Dokumente sind`} in Kraft. Was ersetzt wird, gilt nach der Freigabe nicht mehr; die alte Fassung bleibt für den CISO lesbar.
+                    </p>
+                  </div>
+                  <div role="radiogroup" aria-labelledby="replacement-title" className="flex max-h-44 flex-wrap gap-2 overflow-y-auto">
+                    {[null, ...similar].map((name) => {
+                      const on = !!selected.replacement && !undecided && selected.replacesDoc === name;
+                      return (
+                        <button key={name ?? ""} type="button" role="radio" aria-checked={on} disabled={busy !== null} onClick={() => void decide(name)}
+                          className={`flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors disabled:opacity-60 ${on ? "border-brand bg-brand/10 text-fg" : "border-line-strong bg-canvas text-muted hover:text-fg"}`}>
+                          {on && <Check size={12} className="shrink-0" />}
+                          {name === null ? "Eigenes Dokument" : <span className="break-all">Ersetzt <span className="font-mono">{name}</span></span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {selected.conflicts.map((c) => (
                 <ConflictCallout
@@ -249,9 +302,29 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                     className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-fg outline-none focus:border-brand"
                   />
                 )}
+                {canApprove && isNewDoc && !undecided && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-xs text-muted">Wer darf dieses Dokument lesen?</span>
+                    <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
+                      {(["L1", "L2", "L3"] as Role[]).map((r) => (
+                        <button key={r} type="button" role="radio" aria-checked={readRole === r} onClick={() => setRoles((x) => ({ ...x, [selected.id]: r }))}
+                          className={`rounded-md px-3 py-1 text-xs transition-colors ${readRole === r ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
+                          {READERS[r]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {canApprove && mayGiveReason && (
+                  <textarea aria-label="Begründung für die niedrigere Leserolle" value={roleReason} onChange={(e) => setRoleReasons((x) => ({ ...x, [selected.id]: e.target.value }))} rows={2} maxLength={500} className={inputCls}
+                    placeholder={needsReason ? `Ein ähnliches oder zurückgezogenes Dokument war stärker geschützt: Begründung für ${readRole} (mind. 10 Zeichen, steht im Audit-Log)`
+                      : `Eingereicht als ${stagedRole}: Begründung für ${readRole} (steht im Audit-Log; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs">
-                    {!canApprove ? (
+                    {canApprove && undecided ? (
+                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
+                    ) : !canApprove ? (
                       <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
                     ) : openConflicts.length ? (
                       <span className="inline-flex items-center gap-1.5 text-warn-fg">
@@ -267,8 +340,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                     <Button variant="outline" disabled={!canApprove} onClick={() => setRejectOpen(true)}>
                       <X size={14} /> Ablehnen
                     </Button>
-                    <Button variant="success" disabled={!canApprove || mergeBlocked} onClick={() => { setApproveRole(null); setRoleReason(""); setApproveOpen(true); }}>
-                      <GitMerge size={14} /> Freigeben
+                    <Button variant="success" disabled={!canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
+                      {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />} {selected.replacesDoc && !sameName ? `Freigeben, ersetzt ${selected.replacesDoc}` : "Freigeben"}
                     </Button>
                   </div>
                 </div>
@@ -285,48 +358,6 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
       ) : (
         <div className="flex flex-1 items-center justify-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente links einreichen oder in den Eingangsordner legen.</div>
       )}
-
-      <Modal
-        open={approveOpen}
-        title="Dokument freigeben"
-        onClose={() => setApproveOpen(false)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setApproveOpen(false)}>Abbrechen</Button>
-            <Button variant="success" onClick={approve} disabled={busy === "approve"}>
-              {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />} {openConflicts.length ? "Trotz Konflikt freigeben" : "Freigeben"}
-            </Button>
-          </>
-        }
-      >
-        <p>
-          <span className="font-mono text-fg">{selected?.docName}</span> gilt ab sofort.{selected?.replacesDoc && <> Es ersetzt <span className="font-mono text-fg">{selected.replacesDoc}</span>, die alte Fassung bleibt für den CISO lesbar.</>} Antworten
-          beruhen danach auf dem neuen Text.
-        </p>
-        {isNewDoc && (
-          <div>
-            <div className="mb-1 text-xs font-medium text-faint">Wer darf dieses Dokument lesen?</div>
-            <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
-              {(["L1", "L2", "L3"] as Role[]).map((r) => (
-                <button key={r} type="button" role="radio" aria-checked={readRole === r} onClick={() => setApproveRole(r)}
-                  className={`rounded-md px-3 py-1 text-xs transition-colors ${readRole === r ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
-                  {READERS[r]}
-                </button>
-              ))}
-            </div>
-            {ROLE_RANK[readRole] < ROLE_RANK[stagedRole] && openConflicts.length === 0 && (
-              <textarea aria-label="Begründung für die niedrigere Leserolle" value={roleReason} onChange={(e) => setRoleReason(e.target.value)} rows={2} maxLength={500} className={inputCls}
-                placeholder={`Eingereicht als ${stagedRole}: Begründung für ${readRole} (steht im Audit-Log; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
-            )}
-          </div>
-        )}
-        {openConflicts.length > 0 && (
-          <p className="flex gap-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-warn-fg">
-            <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-            Der Widerspruch zu {[...new Set(openConflicts.map((c) => c.docName))].join(", ")} bleibt bestehen.
-          </p>
-        )}
-      </Modal>
 
       <Modal
         open={rejectOpen}
@@ -494,7 +525,7 @@ function StageModal({
                 )}
               </button>
               <input ref={picker} type="file" accept={ACCEPT} className="hidden" aria-hidden tabIndex={-1} onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
-              <Field label="Ersetzt Dokument (optional)" htmlFor="st-replaces" hint="Leer lassen: Eine neue Fassung wird am Dateinamen erkannt.">
+              <Field label="Ersetzt Dokument (optional)" htmlFor="st-replaces" hint="Leer lassen: Derselbe Dateiname ersetzt die alte Fassung. Bei ähnlichen Namen entscheidet der CISO.">
                 <input id="st-replaces" list="live-docs" value={replaces} onChange={(e) => setReplaces(e.target.value)} className={`${inputCls} font-mono`} placeholder="Passwort_Policy_v2.docx" />
               </Field>
             </>

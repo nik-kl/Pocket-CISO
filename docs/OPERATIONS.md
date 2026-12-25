@@ -261,9 +261,12 @@ freigegeben. Fassungen von vor dieser Version sind nicht vorhanden. Es wird nich
 Alte Fassungen liest nur L3, auch wenn der Text früher für L1 galt. Zurückziehen kann nur L3, mit Begründung (mindestens 10 Zeichen).
 Das Dokument ist danach sofort in keiner Antwort mehr. Wieder in Kraft setzen: neu einreichen und freigeben. Liegt die Datei
 unverändert im Eingangsordner, wird sie nicht erneut eingereicht; eine geänderte Datei schon, dann als neues Dokument.
+
+Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ersetzt …“ oder „Eigenes Dokument“.
+
 Ein Dokument mit gleichem oder ähnlichem Namen behält die letzte Leserolle als Untergrenze: Darunter gibt L3 es nur mit Begründung frei.
 
-Die Oberfläche hat dafür noch keine Knöpfe. Bis dahin über die Schnittstelle, mit dem Token aus `authenticate`:
+In der Oberfläche unter „Bestand & Audit“. Über die Schnittstelle, mit dem Token aus `authenticate`:
 
 ```bash
 api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$1"; }

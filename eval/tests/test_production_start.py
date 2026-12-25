@@ -353,7 +353,9 @@ class ProductionStart(unittest.TestCase):
             ids = [post({"action": "stage_policy", "title": "Test", "targetDoc": "Besucher.md", "newText": t, "minRole": "L1"}, l3)[1]["diff"]["id"]
                    for t in ("Besucher melden sich am Empfang an.", "Besucher werden am Tor abgeholt.")]
             out = [post({"action": "approve", "diffId": i}, l3) for i in ids]
-            self.assertEqual([(s, b.get("code")) for s, b in out], [(200, None), (409, "STALE_DIFF")])
+            self.assertEqual([(s, b.get("code")) for s, b in out], [(200, None), (409, "NAME_TAKEN")])
+            self.assertEqual(post({"action": "decide_replacement", "diffId": ids[1], "replaces": "Besucher.md"}, l3)[0], 200)
+            self.assertEqual(post({"action": "approve", "diffId": ids[1]}, l3)[0], 200)
 
     def test_tickets_export_and_inbox_follow_the_reading_role(self) -> None:
         """New inbox documents wait for the CISO; export and tickets list what the role may read."""
@@ -411,7 +413,8 @@ class ProductionStart(unittest.TestCase):
             (inbox / "Vorstandsregel_v2.md").write_text("## §1 Tresor\nDer Tresor wird wöchentlich geprüft.\n", encoding="utf-8")
             post({"action": "sync_inbox"}, l3)
             db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
-            self.assertEqual([(d["replacesDoc"], d["hunks"][0]["minRole"]) for d in db["staged_diffs"]], [("Vorstandsregel_v1.md", "L3")])
+            self.assertEqual([(d["replacesDoc"], d["hunks"][0]["minRole"]) for d in db["staged_diffs"]], [(None, "L3")])  # the role follows the name at once, the replacement is for L3 to decide
+            self.assertEqual(post({"action": "approve", "diffId": db["staged_diffs"][0]["id"], "override": True, "overrideReason": "Gilt bis zur Überarbeitung"}, l3)[1]["code"], "REPLACEMENT_UNDECIDED")
 
     def test_lost_or_damaged_database_is_not_replaced_by_an_empty_one(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, data):
@@ -487,6 +490,7 @@ class ProductionStart(unittest.TestCase):
                 return post({"action": "approve", "diffId": diff, "override": True, "overrideReason": "für den Test freigegeben"}, tok)
             self.assertEqual(approve(stage("Tresor_v1.md", v1))[0], 200)
             diff = stage("Tresor_v2.md", v1 + "\n\n## §2 Schlüssel\nSchlüssel liegen beim Empfang.")
+            self.assertEqual(post({"action": "decide_replacement", "diffId": diff, "replaces": "Tresor_v1.md"}, tok)[0], 200)
             self.assertEqual(post({"action": "withdraw", "docName": "Tresor_v1.md", "reason": "Ersatzlos gestrichen"}, tok)[0], 200)
             self.assertEqual(approve(diff)[1]["code"], "STALE_DIFF")
 
@@ -565,7 +569,7 @@ class ProductionStart(unittest.TestCase):
             ids = [stage("Erlaubt", "L1"), stage("Verboten", "L1"), stage("Verboten", "L3"), stage("Verboten", "L3")]
             self.assertEqual((len(set(ids)), ids[2] == ids[3]), (3, True))
 
-    def test_random_sequences_leave_exactly_the_submitted_version(self) -> None:  # Node engine
+    def test_random_sequences_leave_exactly_the_submitted_version(self) -> None:
         out = subprocess.run(["node", str(ev.ROOT / "eval/tests/staging_sequences.cjs"), "400"], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
@@ -592,6 +596,7 @@ class ProductionStart(unittest.TestCase):
 
             for name, role in (("Hausordnung.md", "L1"), ("Geheimschutz.md", "L3")):
                 first = submit(name, 1, 2, 3)["staged"][0]["diffId"]
+                post({"action": "decide_replacement", "diffId": first, "beside": ["Hausordnung.md"]}, tok["L3"])  # the same text, another document
                 self.assertEqual(post({"action": "approve", "diffId": first, "minRole": role, "override": True, "overrideReason": "für den Test freigegeben"}, tok["L3"])[0], 200)
                 [staged] = submit(name, 1, 2)["staged"]
                 self.assertEqual(live(name), ["§1 Tresor", "§2 Besuch", "§3 Drohnen"])  # until the approval
@@ -643,6 +648,7 @@ class ProductionStart(unittest.TestCase):
             self.assertTrue(approve(sync()["staged"][0]["diffId"])["ok"])
             (inbox / "Tresor_v2.md").write_text(rule + "## §2 Schlüssel\nSchlüssel liegen beim Empfang.\n", encoding="utf-8")
             old = sync()["staged"][0]["diffId"]
+            self.assertEqual(post({"action": "decide_replacement", "diffId": old, "replaces": "Tresor_v1.md"}, l3)[0], 200)
             self.assertEqual(sync()["staged"], [])  # still current: it stays
             self.assertEqual(post({"action": "withdraw", "docName": "Tresor_v1.md", "reason": "Ersatzlos gestrichen"}, l3)[0], 200)
             self.assertEqual(approve(old)["code"], "STALE_DIFF")

@@ -93,6 +93,13 @@ export interface DiffHunk {
   instr?: string[]; // see LiveChunk.instr (set by the Python engine at staging)
 }
 
+/** The whole text as submitted: a draft is compared again when L3 decides what it replaces. The ids are those of the hunks. */
+export interface Submitted {
+  minRole: Role;
+  partial: boolean; // pasted rule text: ends no other section
+  sections: { id: string; section: string; content: string; instr?: string[] }[];
+}
+
 export interface StagedDiff {
   id: string;
   title: string;
@@ -115,7 +122,7 @@ export interface StagedDiff {
   similarDocs?: string[]; // L3 only: live documents this draft may be a version of; L3 decides, or it is not released
   replacement?: "own" | "replaces"; // L3 only; missing: open
   ownBeside?: string[]; // L3 only: similar documents L3 leaves valid beside this one
-  submitted?: { minRole: Role; partial: boolean; sections: { id: string; section: string; content: string; instr?: string[] }[] }; // in the store only, for a new comparison
+  submitted?: Submitted; // in the store only, for a new comparison
   conflicts: Conflict[];
   removedLines?: number; // see StageStats
 }

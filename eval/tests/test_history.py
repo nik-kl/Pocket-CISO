@@ -22,15 +22,15 @@ class History(unittest.TestCase):
             rag.append_audit(db, "system@pocket-ciso", "SYSTEM", "LIVE_BASELINE", "x", "INFO", f"Bestand {rag.store.live_hash([])}")
         self.release("Passwort_v1.md", V1)
 
-    def stage(self, name: str, text: str) -> str:
-        return rag.stage_document(token("L3"), doc_name=name, text=text, min_role="L1")["diff"]["id"]
+    def stage(self, name: str, text: str, replaces: str | None = None) -> str:
+        return rag.stage_document(token("L3"), doc_name=name, text=text, min_role="L1", replaces=replaces)["diff"]["id"]
 
-    def release(self, name: str, text: str) -> None:
-        rag.approve_diff(token("L3"), self.stage(name, text), True, "für den Test freigegeben")
+    def release(self, name: str, text: str, replaces: str | None = None) -> None:
+        rag.approve_diff(token("L3"), self.stage(name, text, replaces), True, "für den Test freigegeben")
 
     def test_the_whole_replaced_version_is_kept(self) -> None:
         self.assertFalse(history.HISTORY_DIR.exists())  # a new document ends nothing
-        self.release("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))
+        self.release("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"), "Passwort_v1.md")
         db = rag.read_db()
         entry = db["audit_logs"][-1]
         old = json.loads((history.HISTORY_DIR / f"{history.RECORDED.search(entry['detail'])[1]}.json").read_text(encoding="utf-8"))
@@ -38,6 +38,9 @@ class History(unittest.TestCase):
         self.assertEqual(sorted(c["content"][:9] for c in old["chunks"]), ["Konten we", "Passwörte"])  # with the unchanged section
         self.assertIn("12 Zeichen", json.dumps(old, ensure_ascii=False))
         self.assertEqual((history.problem(db["audit_logs"]), rag.store.recorded_live_hash(db)), ("", rag.store.live_hash(db["live_chunks"])))
+        self.release("Passwort_v2.md", V1.split("\n\n")[0])  # a section ends: the log names it and still ends with the old version
+        self.assertRegex(rag.read_db()["audit_logs"][-1]["detail"], "; 1 entfallen: ")
+        self.assertTrue(history.RECORDED.search(rag.read_db()["audit_logs"][-1]["detail"]))
 
     def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
         with locked_db() as db:  # what the gateway writes (src/lib/db/history.ts)
@@ -55,7 +58,7 @@ class History(unittest.TestCase):
 
     def test_draft_of_a_withdrawn_document_is_stale(self) -> None:
         """The draft adds one section and names the unchanged ones nowhere: approved alone it would be a fragment."""
-        diff = self.stage("Passwort_v2.md", V1 + "\n## §3 Tresor\nDer Tresor wird jeden Abend verschlossen.\n")
+        diff = self.stage("Passwort_v2.md", V1 + "\n## §3 Tresor\nDer Tresor wird jeden Abend verschlossen.\n", "Passwort_v1.md")
         with locked_db() as db:  # the gateway withdraws v1 meanwhile
             db["live_chunks"] = []
         with self.assertRaises(rag.ApiError) as ctx:
@@ -69,17 +72,17 @@ class History(unittest.TestCase):
                 if db["live_chunks"]:
                     db["live_chunks"] = []
                     rag.append_audit(db, "ciso@company.at", "L3", "DOCUMENT_WITHDRAWN", "Passwort_v1.md", "SUCCESS", "2 Abschnitt(e) bis L3 außer Kraft; Begründung: gestrichen")
-        for text, code in ((V1.replace("12 Zeichen", "15 Zeichen"), "STALE_BASE"), ("## §9 Ganz anders\nDrohnen fliegen nur mit Genehmigung.\n", "STALE_DIFF")):
+        for text in (V1.replace("12 Zeichen", "15 Zeichen"), "## §9 Ganz anders\nDrohnen fliegen nur mit Genehmigung.\n"):
             fresh_db([])
             self.release("Passwort_v1.md", V1)
             with mock.patch("engine.staging.release_status", side_effect=lambda *a: None), \
                     mock.patch("engine.staging.engine_label", side_effect=lambda *a: withdraw() or "Test"):  # after the comparison, before the write
                 with self.assertRaises(rag.ApiError) as ctx:
-                    rag.approve_diff(token("L3"), self.stage("Passwort_v2.md", text), True, "für den Test freigegeben")
-            self.assertEqual((ctx.exception.code, rag.read_db()["live_chunks"]), (code, []))
+                    rag.approve_diff(token("L3"), self.stage("Passwort_v2.md", text, "Passwort_v1.md"), True, "für den Test freigegeben")
+            self.assertEqual((ctx.exception.code, rag.read_db()["live_chunks"]), ("STALE_BASE", []))
 
     def test_no_approval_without_the_archive(self) -> None:
-        diff = self.stage("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))
+        diff = self.stage("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"), "Passwort_v1.md")
         before = rag.read_db()
         with mock.patch("engine.history._atomic_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
             rag.approve_diff(token("L3"), diff)

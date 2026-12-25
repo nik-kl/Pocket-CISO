@@ -349,6 +349,12 @@ export async function POST(req: NextRequest) {
           reply(await db.approveDiff(token, s("diffId"), body.override === true, s("overrideReason"), s("minRole")))
         );
 
+      case "decide_replacement": {
+        const beside = Array.isArray(body.beside) ? body.beside.filter((x): x is string => typeof x === "string") : [];
+        const payload = { replaces: s("replaces"), beside };
+        return (await viaPython(`/decide-replacement/${encodeURIComponent(s("diffId"))}`, jsonInit(token, payload), APPROVE_TIMEOUT_MS, false)) ?? reply(await db.decideReplacement(token, s("diffId"), payload.replaces, beside));
+      }
+
       default: return reply({ ok: false, status: 400, code: "UNKNOWN_ACTION", error: "Unbekannte Aktion." });
     }
   } catch (e) {
