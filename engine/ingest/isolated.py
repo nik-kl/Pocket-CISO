@@ -3,8 +3,10 @@ refused, and the engine goes on answering meanwhile."""
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from ..config import ApiError
@@ -12,18 +14,25 @@ from ..config import ApiError
 CPU_SECONDS = 180
 MEMORY_MB = 2048
 WAIT_SECONDS = 600  # a busy machine: more time than computing time
+SLOTS = threading.BoundedSemaphore(2)  # files read at the same time, each with its own MEMORY_MB
+FILE_AT_FAULT = {3, -signal.SIGXCPU, -signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS}  # 3: memory limit in __main__.py
 
 
 def parse_upload(filename: str, data: bytes) -> str:
-    """parse_document() with limits. Raises the same ApiErrors, and 413 TOO_COMPLEX when a limit is reached."""
-    cmd = [sys.executable, "-m", "engine.ingest", filename, str(CPU_SECONDS), str(MEMORY_MB)]
+    """parse_document() with limits. Raises the same ApiErrors, 413 TOO_COMPLEX when a limit is reached, and 503 when reading was
+    interrupted from outside: the inbox tries such a file again."""
+    cmd = [sys.executable, "-m", "engine.ingest", f"x{Path(filename).suffix}", str(CPU_SECONDS), str(MEMORY_MB)]
+    root = Path(__file__).resolve().parents[2]
     try:
-        run = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, timeout=WAIT_SECONDS, cwd=Path(__file__).resolve().parents[2])
-        reply = json.loads(run.stdout) if run.returncode == 0 else None
+        with SLOTS:  # a session of its own: Ctrl-C in the terminal of the engine does not reach it
+            run = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, timeout=WAIT_SECONDS, cwd=root, start_new_session=True)
     except subprocess.TimeoutExpired:
-        reply = None
-    if reply is None:
+        raise ApiError(503, "READING_INTERRUPTED", "Das Dokument konnte gerade nicht gelesen werden. Bitte später erneut versuchen.")
+    if run.returncode in FILE_AT_FAULT:
         raise ApiError(413, "TOO_COMPLEX", "Das Dokument ist zu aufwendig zu lesen. Bitte teilen oder vereinfachen.")
+    if run.returncode != 0:
+        raise ApiError(503, "READING_INTERRUPTED", "Das Dokument konnte gerade nicht gelesen werden. Bitte später erneut versuchen.")
+    reply = json.loads(run.stdout)
     if "error" in reply:
         raise ApiError(*reply["error"])
     return reply["text"]

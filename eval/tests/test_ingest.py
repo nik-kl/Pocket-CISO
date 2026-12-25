@@ -110,6 +110,15 @@ class DocxLimits(unittest.TestCase):
                 rag.parse_upload("a.md", big)
             self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
 
+    def test_interrupted_reading_is_no_fault_of_the_file(self) -> None:
+        import signal
+        import subprocess
+        from unittest import mock
+        for code, status in ((-signal.SIGKILL, 503), (-signal.SIGTERM, 503), (1, 503), (3, 413), (-signal.SIGXCPU, 413), (-signal.SIGSEGV, 413)):
+            with self.subTest(code), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], code, b"")), self.assertRaises(rag.ApiError) as ctx:
+                rag.parse_upload("a.md", b"x")
+            self.assertEqual(ctx.exception.status, status)
+
     def test_expanding_characters_and_spaces(self) -> None:
         with self.assertRaises(rag.ApiError) as ctx:
             rag.chunk_document("\ufdfa" * 5_000_000)
