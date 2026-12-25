@@ -121,12 +121,17 @@ class DocxLimits(unittest.TestCase):
             self.assertEqual(ctx.exception.status, 413)
 
     def test_joined_lines_take_linear_time(self) -> None:
-        breaks = "<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * 100_000 + "</w:r></w:p>"
-        for name, data in (("a.docx", self.docx(breaks)), ("a.md", b"Wort\n" * 600_000), ("a.md", b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * 100_000)):
+        breaks = lambda n: self.docx("<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * n + "</w:r></w:p>")  # noqa: E731
+        for name, data, n in (("a.docx", breaks, 100_000), ("a.md", lambda n: b"Wort\n" * n, 600_000),
+                              ("a.md", lambda n: b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * n, 100_000)):
             with self.subTest(name):
-                started = time.monotonic()
-                rag.chunk_document(parse_document(name, data))
-                self.assertLess(time.monotonic() - started, 5)
+                took = []
+                for size in (n // 4, n):
+                    file = data(size)
+                    started = time.monotonic()
+                    rag.chunk_document(parse_document(name, file))
+                    took.append(time.monotonic() - started)
+                self.assertLess(took[1], max(5, 6 * took[0]))  # four times the lines, not sixteen times the time; a slow machine needs more than 5 s
 
     def test_upload_is_read_with_limits(self) -> None:
         from unittest import mock

@@ -187,7 +187,7 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
     line without a number inside the block is the first half of a wrapped title."""
     out = list(lines)
     on_page = list(itertools.accumulate(ln == "\f" for ln in lines))
-    later = _Later(lines, on_page)
+    later: _Later | None = None  # only a document with a possible table of contents needs it
     removed = i = 0
     while i < len(lines):
         if not re.search(r"\w", lines[i]):
@@ -211,6 +211,7 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
             i += 1
             continue
         end = block[-1][0]
+        later = later or _Later(lines, on_page)
         gone = [n for n, title in block if _squeeze(title) and later.text.find(_squeeze(title), later.after[end]) >= 0]
         above = next((n for n in range(i - 1, -1, -1) if lines[n].strip()), None)
         named = above is not None and bool(TOC_TITLE.match(lines[above].strip()))
