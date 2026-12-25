@@ -3,7 +3,7 @@ import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, ty
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
-import { archive } from "./history";
+import { archive, withdrawn } from "./history";
 import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
 import { Actor, COLLECTION, CONNECTOR_AUTHOR, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
@@ -325,9 +325,21 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       // the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
       if (ROLE_RANK[minRole as Role] < ROLE_RANK[stagedRole] && !(diff.author === CONNECTOR_AUTHOR && stagedRole === "L2") && overrideNote.length < 10)
         return fail(400, "ROLE_REASON_REQUIRED", `Eingereicht als ${stagedRole}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.`);
-      for (const h of diff.hunks) h.minRole = minRole as Role;
       roleNote = `; Leserolle ${stagedRole} → ${minRole}${overrideNote ? ` (Begründung: ${overrideNote})` : ""}`;
     }
+
+    // a withdrawn document (or one named like it) comes back under the role it had: below it, the CISO says why
+    const lowest = roleNote ? (minRole as Role) : diff.hunks.map((h) => h.minRole).reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x));
+    if (!db.live_chunks.some((c) => diff.removedChunkIds?.includes(c.id) || diff.hunks.some((h) => h.oldChunkId === c.id))) {
+      const floor = withdrawn(db).filter((w) => sameSeries(w.docName, diff.docName) || sameWords(w.docName, diff.docName)).reduce<Role>((r, w) => (ROLE_RANK[w.role] > ROLE_RANK[r] ? w.role : r), "L1");
+      if (ROLE_RANK[lowest] < ROLE_RANK[floor]) {
+        if (overrideNote.length < 10)
+          return fail(400, "ROLE_REASON_REQUIRED", `Ein zurückgezogenes Dokument dieses Namens war bis ${floor} geschützt: Leserolle ${floor} wählen oder die niedrigere begründen (mind. 10 Zeichen).`);
+        roleNote += `; Leserolle ${lowest} trotz zurückgezogener Fassung bis ${floor} (Begründung: ${overrideNote})`;
+      }
+    }
+
+    if (minRole && minRole !== stagedRole) for (const h of diff.hunks) h.minRole = minRole as Role; // only now: a refused approval must not change the diff
 
     const unchangedLive = recordedLiveHash(db) === liveHash(db); // else the mismatch stays visible: nothing new is recorded
     let superseded = 0;

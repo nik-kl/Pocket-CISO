@@ -9,6 +9,7 @@ from typing import Any
 from .config import (
     AUTO_SYNC, AUTO_SYNC_SECONDS, ApiError, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, INBOX_DIR, MAX_UPLOAD_BYTES,
 )
+from .history import withdrawn
 from .ingest.isolated import parse_upload
 from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
@@ -46,9 +47,10 @@ def _remember_failed(file: str, digest: str, error: str) -> str:
 
 
 def _inbox_role(db: dict[str, Any], doc_name: str) -> str:
-    """L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role."""
+    """L3 when the file name belongs to an L3 document (live, pending or withdrawn): its new version keeps that role."""
     l3 = {c["docName"] for c in db["live_chunks"] if c["minRole"] == "L3"}
     l3 |= {d["docName"] for d in db["staged_diffs"] if d["status"] == "pending" and any(h["minRole"] == "L3" for h in d["hunks"])}
+    l3 |= {name for name, role in withdrawn(db["audit_logs"]) if role == "L3"}
     return "L3" if any(same_series(n, doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
 
 

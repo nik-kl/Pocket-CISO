@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
-from .history import archive
+from .history import archive, withdrawn
 from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
 from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
@@ -811,9 +811,20 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             # the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
             if ROLE_RANK[min_role] < ROLE_RANK[staged_role] and not (diff["author"] == CONNECTOR_AUTHOR and staged_role == "L2") and len(override_note) < 10:
                 raise ApiError(400, "ROLE_REASON_REQUIRED", f"Eingereicht als {staged_role}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
+
+        # a withdrawn document (or one named like it) comes back under the role it had: below it, the CISO says why
+        lowest = min_role or min((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__, default="L3")
+        live_ids = {c["id"] for c in db["live_chunks"]}
+        if not live_ids & ({h.get("oldChunkId") for h in diff["hunks"]} | set(diff.get("removedChunkIds", []))):
+            floor = max((r for n, r in withdrawn(db["audit_logs"]) if same_series(n, diff["docName"])), key=ROLE_RANK.__getitem__, default="L1")
+            if ROLE_RANK[lowest] < ROLE_RANK[floor]:
+                if len(override_note) < 10:
+                    raise ApiError(400, "ROLE_REASON_REQUIRED", f"Ein zurückgezogenes Dokument dieses Namens war bis {floor} geschützt: Leserolle {floor} wählen oder die niedrigere begründen (mind. 10 Zeichen).")
+                role_note += f"; Leserolle {lowest} trotz zurückgezogener Fassung bis {floor} (Begründung: {override_note})"
+        if min_role and min_role != staged_role:  # only now: a refused approval must not change the diff
             for h in diff["hunks"]:
                 h["minRole"] = min_role
-            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
         unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0

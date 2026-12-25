@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { type Role, type SyncReport } from "../mock-store";
 import { appendAudit } from "./audit";
 import { authorize } from "./auth";
+import { withdrawn } from "./history";
 import { LOCAL_ENGINE } from "./search";
 import { safeDocName, sameSeries, sameWords, stageInTx } from "./staging";
 import { transact } from "./store";
@@ -38,10 +39,10 @@ function failedOnce(db: Db, file: string, digest: string, error: string): Ingest
   return { kind: "failed", file, error };
 }
 
-// L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role
+// L3 when the file name belongs to an L3 document (live, pending or withdrawn): its new version keeps that role
 // (mirrors _inbox_role in engine/inbox.py).
 function inboxRole(db: Db, docName: string): Role {
-  const l3 = [...db.live_chunks.filter((c) => c.minRole === "L3"), ...db.staged_diffs.filter((d) => d.status === "pending" && d.hunks.some((h) => h.minRole === "L3"))];
+  const l3 = [...db.live_chunks.filter((c) => c.minRole === "L3"), ...db.staged_diffs.filter((d) => d.status === "pending" && d.hunks.some((h) => h.minRole === "L3")), ...withdrawn(db).filter((w) => w.role === "L3")];
   return l3.some((x) => sameSeries(x.docName, docName) || sameWords(x.docName, docName)) ? "L3" : CONNECTOR.role;
 }
 

@@ -30,6 +30,12 @@ def archive(live: list[dict[str, Any]], names: set[str | None], actor: str, repl
     return f"; alte Fassung {', '.join(ids)}" if ids else ""
 
 
+def withdrawn(audit_logs: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(name, highest reading role) of every document ever withdrawn, from the audit log (written by src/lib/db/history.ts)."""
+    found = ((e["target"], re.match(r"\d+ Abschnitt\(e\) bis (L[123]) außer Kraft;", e["detail"])) for e in audit_logs if e["action"] == "DOCUMENT_WITHDRAWN")
+    return [(name, m[1]) for name, m in found if m]
+
+
 def problem(audit_logs: list[dict[str, Any]]) -> str:
     """First recorded version that is missing or changed, "" when all are as written."""
     for e in audit_logs:

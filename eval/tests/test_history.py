@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from helpers import fresh_db, rag, stub_llm, token
-from engine import history
+from engine import history, inbox
 from engine.store import locked_db
 
 V1 = "## §1 Länge\nPasswörter müssen mindestens 12 Zeichen lang sein.\n\n## §2 Sperre\nKonten werden nach 5 Fehlversuchen gesperrt.\n"
@@ -38,6 +38,20 @@ class History(unittest.TestCase):
         self.assertEqual(sorted(c["content"][:9] for c in old["chunks"]), ["Konten we", "Passwörte"])  # with the unchanged section
         self.assertIn("12 Zeichen", json.dumps(old, ensure_ascii=False))
         self.assertEqual((history.problem(db["audit_logs"]), rag.store.recorded_live_hash(db)), ("", rag.store.live_hash(db["live_chunks"])))
+
+    def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
+        with locked_db() as db:  # what the gateway writes (src/lib/db/history.ts)
+            rag.append_audit(db, "ciso@company.at", "L3", "DOCUMENT_WITHDRAWN", "Tresor Vorstand.md", "SUCCESS", "2 Abschnitt(e) bis L3 außer Kraft; Begründung: gestrichen")
+        text = "## §1 Code\nDer Tresorcode wird alle 30 Tage geändert.\n"
+        self.assertEqual(inbox._inbox_role(rag.read_db(), "Tresor_Vorstand_v2.md"), "L3")
+        self.assertEqual(inbox._inbox_role(rag.read_db(), "Kantine.md"), "L2")
+        for role in ("", "L2"):
+            diff = self.stage("Tresor Vorstand v3.md", text)
+            with self.assertRaises(rag.ApiError) as ctx:
+                rag.approve_diff(token("L3"), diff, min_role=role)
+            self.assertEqual(ctx.exception.code, "ROLE_REASON_REQUIRED")
+        rag.approve_diff(token("L3"), diff, override_reason="Der Inhalt ist jetzt für alle bestimmt")  # with a reason, on the record
+        self.assertIn("Leserolle L1 trotz zurückgezogener Fassung bis L3 (Begründung: Der Inhalt", rag.read_db()["audit_logs"][-1]["detail"])
 
     def test_no_approval_without_the_archive(self) -> None:
         diff = self.stage("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))

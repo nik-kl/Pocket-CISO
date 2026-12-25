@@ -467,6 +467,28 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual([v["intact"] for v in post({"action": "history"}, tok["L3"])[1]["versions"]], [True, False])
             self.assertIn("wurde verändert", check())
 
+    def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            stage = lambda doc, n, role, who: post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": f"## §1 Code\nDer Tresorcode wird alle {n} Tage geändert.", "minRole": role}, tok[who])[1]["diff"]["id"]  # noqa: E731
+            approve = lambda diff, **kw: post({"action": "approve", "diffId": diff, **kw}, tok["L3"])  # noqa: E731
+            self.assertEqual(approve(stage("Tresor Vorstand.md", 30, "L3", "L3"))[0], 200)
+            self.assertEqual(post({"action": "withdraw", "docName": "Tresor Vorstand.md", "reason": "Ersatzlos gestrichen"}, tok["L3"])[0], 200)
+            (data.parent / "inbox").mkdir(exist_ok=True)
+            (data.parent / "inbox" / "Tresor_Vorstand_v2.md").write_text("## §1 Code\nDer Tresorcode wird alle 40 Tage geändert.\n", encoding="utf-8")
+            [staged] = post({"action": "sync_inbox"}, tok["L2"])[1]["report"]["staged"]
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual([h["minRole"] for d in db["staged_diffs"] for h in d["hunks"]], ["L3"])
+            self.assertEqual(approve(staged["diffId"], minRole="L2")[1]["code"], "ROLE_REASON_REQUIRED")
+            db = json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+            self.assertEqual([h["minRole"] for d in db["staged_diffs"] for h in d["hunks"]], ["L3"])  # the refused approval changed nothing
+            upload = stage("Tresor Vorstand v3.md", 50, "L1", "L2")
+            self.assertEqual(approve(upload)[1]["code"], "ROLE_REASON_REQUIRED")
+            self.assertEqual(approve(upload, minRole="L2")[1]["code"], "ROLE_REASON_REQUIRED")
+            self.assertEqual(approve(upload, minRole="L3")[0], 200)
+            other = stage("Kantine.md", 60, "L1", "L2")  # control: another document is free
+            self.assertNotEqual(approve(other)[1].get("code"), "ROLE_REASON_REQUIRED")
+
     def test_question_notices_a_changed_database_file(self) -> None:
         """The gateway parses the file before a question only when it changed; a lost or damaged one is still reported."""
         class Engine(http.server.BaseHTTPRequestHandler):

@@ -4,7 +4,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { type AuditLog, type OldVersion } from "../mock-store";
+import { ROLE_RANK, type AuditLog, type OldVersion, type Role } from "../mock-store";
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { transact } from "./store";
@@ -30,6 +30,13 @@ export function archive(db: Db, names: Iterable<string>, actor: string, replaced
   }
   return ids.length ? `; alte Fassung ${ids.join(", ")}` : "";
 }
+
+/** Name and highest reading role of every document ever withdrawn, from the audit log (mirrored in engine/history.py). */
+export const withdrawn = (db: Db): { docName: string; role: Role }[] =>
+  db.audit_logs.flatMap((e) => {
+    const m = e.action === "DOCUMENT_WITHDRAWN" ? /^\d+ Abschnitt\(e\) bis (L[123]) außer Kraft;/.exec(e.detail) : null;
+    return m ? [{ docName: e.target, role: m[1] as Role }] : [];
+  });
 
 const recorded = (e: AuditLog): string[] =>
   e.action === "APPROVED_AND_MERGED" || e.action === "DOCUMENT_WITHDRAWN" ? RECORDED.exec(e.detail)?.[1].split(", ") ?? [] : [];
@@ -61,15 +68,16 @@ export function withdrawDocument(token: string | null, docName: string, reason: 
   return transact((db) => {
     const a = authorize(db, token, "L3", "withdraw", docName);
     if (isFail(a)) return a;
-    const count = db.live_chunks.filter((c) => c.docName === docName).length;
-    if (!count) return fail(404, "NOT_FOUND", "Dieses Dokument ist nicht in Kraft.");
+    const chunks = db.live_chunks.filter((c) => c.docName === docName);
+    const role = chunks.reduce<Role>((r, c) => (ROLE_RANK[c.minRole] > ROLE_RANK[r] ? c.minRole : r), "L1");
+    if (!chunks.length) return fail(404, "NOT_FOUND", "Dieses Dokument ist nicht in Kraft.");
     const note = reason.trim().slice(0, 500);
     if (note.length < 10) return fail(400, "BAD_REASON", "Eine Begründung (mind. 10 Zeichen) ist erforderlich.");
     const unchangedLive = recordedLiveHash(db) === liveHash(db); // else the mismatch stays visible, as at an approval
     const old = archive(db, [docName], a.email, null);
     db.live_chunks = db.live_chunks.filter((c) => c.docName !== docName);
     db.meta.liveVersion += 1;
-    appendAudit(db, { actor: a.email, role: a.role, action: "DOCUMENT_WITHDRAWN", target: docName, status: "SUCCESS", detail: `${count} Abschnitt(e) außer Kraft; Begründung: ${note}${old}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
-    return { ok: true as const, docName, withdrawn: count };
+    appendAudit(db, { actor: a.email, role: a.role, action: "DOCUMENT_WITHDRAWN", target: docName, status: "SUCCESS", detail: `${chunks.length} Abschnitt(e) bis ${role} außer Kraft; Begründung: ${note}${old}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
+    return { ok: true as const, docName, withdrawn: chunks.length };
   });
 }
