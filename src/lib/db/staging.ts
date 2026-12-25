@@ -234,7 +234,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const merged = new Map<string, Conflict>();
   for (const h of hunks)
     for (const c of detectConflicts(db, h.newContent, series.map((x) => x.id), new Set(baseDocs), docFamily(p.docName), ROLE_RANK[a.role]))
-      if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, c);
+      if (!merged.has(c.chunkId) || merged.get(c.chunkId)!.similarity < c.similarity) merged.set(c.chunkId, { ...c, hunkId: h.id });
   const conflicts = [...merged.values()].sort((x, y) => y.similarity - x.similarity).slice(0, 6);
   const unshown = merged.size - conflicts.length; // approveDiff adds them before anything is released
   if (chunks.length > MAX_STAGE_CHUNKS) // never cut silently: shown first, released only by an override with a reason
@@ -263,7 +263,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt (kommen bei der Freigabe dazu)` : ""}${stay.length ? ` · ähnlich benannt, bleibt in Kraft: ${stay.join(", ")}` : ""} · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Abschnitt(e), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt (kommen bei der Freigabe dazu)` : ""}${stay.length ? ` · ähnlich benannt, bleibt in Kraft: ${stay.join(", ")}` : ""} · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.length ? hunks.map((h) => h.newContent).join("\n") : p.text), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, baseDocs, base: baseHash(db, baseDocs), conflicts,
   };
@@ -271,7 +271,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);
-  appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Chunk(s), ${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt` : ""}, SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
+  appendAudit(db, { actor: a.email, role: a.role, action: "POLICY_STAGED", target: p.docName, status: "SUCCESS", detail: `${hunks.length} Abschnitt(e), ${removedChunkIds.length ? `${removedChunkIds.length} entfallen, ` : ""}${conflicts.length} Konflikt(e)${unshown ? `, ${unshown} weitere nicht gezeigt` : ""}, SHA-256 ${diff.sha256.slice(0, 12)}…, Engine ${LOCAL_ENGINE}` });
   return {
     ok: true as const, diff,
     stats: { chunks: picked.length, changed: hunks.length, unchanged, conflicts: conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) }, ...(chunks.length > MAX_STAGE_CHUNKS ? { truncatedFrom: chunks.length } : {}) },
@@ -343,7 +343,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     const found = new Map<string, Conflict>();
     for (const h of diff.hunks) // against every role: only L3 approves, and the snapshot hides conflicts with clauses above the reader's role
       for (const c of detectConflicts(db, h.newContent, [...known], own, "", ROLE_RANK.L3))
-        if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, c);
+        if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, { ...c, hunkId: h.id });
     if (found.size) { // stops even an override: nobody has seen these yet; the next attempt knows them
       const added = [...found.values()].sort((x, y) => y.similarity - x.similarity);
       diff.conflicts.push(...added);
@@ -418,7 +418,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}${oldVersion}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Abschnitt(e) live, ${superseded} ersetzt; ${resolution}${roleNote}${oldVersion}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }

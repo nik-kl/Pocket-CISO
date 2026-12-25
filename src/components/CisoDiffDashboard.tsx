@@ -188,7 +188,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                 <ConflictCallout
                   key={c.id}
                   conflict={c}
-                  stagedRule={selected.hunks.length === 1 ? selected.hunks[0].newContent : "Siehe Änderungen unten."} // a conflict does not name its section
+                  stagedRule={(selected.hunks.find((h) => h.id === c.hunkId) ?? (selected.hunks.length === 1 ? selected.hunks[0] : null))?.newContent ?? "Siehe Änderungen unten."}
                   stagedFile={selected.docName}
                   canAct={canApprove && selected.status === "pending"}
                   busy={busy === c.id}

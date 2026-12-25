@@ -635,6 +635,9 @@ class ProductionStart(unittest.TestCase):
                 self.assertIn(status, (200, 404))
             diff = post({"action": "stage_policy", "title": "Test", "targetDoc": "Zebra.md", "newText": f"## §1 Archiv\n{text.format(99)}", "minRole": "L3"}, l3)[1]["diff"]
             self.assertEqual(len(diff["conflicts"]), 6)
+            self.assertEqual({c["hunkId"] for c in diff["conflicts"]}, {diff["hunks"][0]["id"]})
+            two = post({"action": "stage_policy", "title": "Test", "targetDoc": "Yak.md", "newText": f"## §1 Kantine\nSpeisen werden nur in der Kantine verzehrt.\n\n## §2 Archiv\n{text.format(98)}", "minRole": "L3"}, l3)[1]["diff"]
+            self.assertEqual({c["hunkId"] for c in two["conflicts"]}, {two["hunks"][1]["id"]})  # the section that conflicts, not the first one
             self.assertIn("6 Konflikt(e), 2 weitere nicht gezeigt", diff["summary"])
             blocked = post({"action": "approve", "diffId": diff["id"], "override": True, "overrideReason": "für den Test freigegeben"}, l3)[1]
             self.assertEqual((blocked["code"], blocked["error"][:1]), ("CONFLICTS_ADDED", "2"))  # nothing is released unseen

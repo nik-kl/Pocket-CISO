@@ -65,7 +65,7 @@ function ingestInTx(db: Db, file: string, digest: string, text: string, trigger:
   db.meta.ingestedFiles[file] = digest;
   appendAudit(db, {
     actor: CONNECTOR.email, role: "SYSTEM", action: "AUTO_CONNECTOR_SYNC", target: docName, status: "SUCCESS",
-    detail: `${file} → ${out.diff.id} (SHA-256 ${digest.slice(0, 12)}…, ${out.diff.hunks.length} Chunk(s), ${out.diff.conflicts.length} Konflikt(e)) · Trigger: ${trigger}`,
+    detail: `${file} → ${out.diff.id} (SHA-256 ${digest.slice(0, 12)}…, ${out.diff.hunks.length} Abschnitt(e), ${out.diff.conflicts.length} Konflikt(e)) · Trigger: ${trigger}`,
   });
   const truncated = out.diff.conflicts.find((c) => c.kind === "truncated")?.quote;
   return { kind: "staged", file, diffId: out.diff.id, conflicts: out.diff.conflicts.length, ...(truncated ? { truncated } : {}) };

@@ -7,7 +7,7 @@ Screenshots: [`docs/ui-shots/`](ui-shots/) – nur erfundene Inhalte (leere Test
 **Stand 25.12.2026, erledigt:** 202 ist ein Hinweis, die Freigabeliste lädt alle 15 s nach (Abschnitt 1); `DB_MISSING`/`DB_CORRUPT` zeigen den Text der
 Antwort (5); Überlast (6); alte Fassungen (7); Entwürfe ohne geänderte Abschnitte (8). Beispielfragen, Demo-Passwörter und Zurücksetzen erscheinen nur
 im Demo-Modus (`snapshot.demo`). Entfernt, weil es nicht stimmte: OIDC-Gruppen, Jira-Versand, erfundene Zeilennummern und Fortschrittsschritte.
-**Offen:** `summary` und Audit-Details kommen von den Engines und nennen noch „Chunk(s)“; ein Konflikt sagt nicht, zu welchem neuen Abschnitt er gehört.
+`conflict.hunkId` nennt den neuen Abschnitt; fehlt es (ältere Entwürfe, Hinweise ohne Abschnitt), verweist die Oberfläche auf die Änderungen.
 
 Die Abschnitte darunter beschreiben den Befund vom 14.12.2026.
 
