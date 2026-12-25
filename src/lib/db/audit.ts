@@ -21,7 +21,7 @@ export function appendAudit(
 ): AuditLog {
   // The head anchor is re-signed only if it matched the head before (a fresh, empty log excepted); a cut or rewritten
   // log stays visible: one ANCHOR_BROKEN entry, the anchor is left as it is (mirrors append_audit in engine/store.py).
-  const intact = db.meta.auditAnchor === anchorOf(db.audit_logs.length, db.audit_logs.at(-1)?.hash ?? GENESIS) || (!db.audit_logs.length && !db.meta.auditAnchor);
+  const intact = db.meta.auditAnchor === anchorOf(db.audit_logs.length, db.audit_logs.at(-1)?.hash ?? GENESIS) || (!db.audit_logs.length && !db.meta.auditAnchor && db.meta.nextAudit === 1);
   if (!intact && !db.meta.anchorBroken) {
     db.meta.anchorBroken = nowIso();
     appendAudit(db, { actor: "system@pocket-ciso", role: "SYSTEM", action: "ANCHOR_BROKEN", target: "audit_logs", status: "FAILED", detail: `Anker passt nicht zum Kettenkopf (${db.audit_logs.length} Einträge): nicht neu signiert` });
@@ -52,6 +52,7 @@ export function verifyAudit(db: Db) {
   const chain = verifyChain(db.audit_logs);
   if (!chain.valid) return chain;
   const head = db.audit_logs.at(-1)?.hash ?? GENESIS;
-  if (db.meta.auditAnchor !== anchorOf(db.audit_logs.length, head)) return { valid: false, entries: chain.entries, brokenAt: "ANCHOR" as string | null };
+  const gapless = db.meta.nextAudit === db.audit_logs.length + 1; // numbers are consecutive from 1
+  if (!gapless || db.meta.auditAnchor !== anchorOf(db.audit_logs.length, head)) return { valid: false, entries: chain.entries, brokenAt: "ANCHOR" as string | null };
   return chain;
 }

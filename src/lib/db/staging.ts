@@ -3,7 +3,7 @@ import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, ty
 import { appendAudit } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
-import { LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
+import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
 import { Actor, COLLECTION, CONNECTOR_AUTHOR, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
 
@@ -214,10 +214,13 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     });
 
   const replacesDoc = match.size ? [...match.values()].map((j) => series[j].docName).sort((x, y) => [...match.values()].filter((v) => series[v].docName === y).length - [...match.values()].filter((v) => series[v].docName === x).length)[0] : null;
+  const aimed = hunks.filter((h) => INSTRUCTION.test(norm(`${h.section}\n${h.newContent}`))).length;
+  const aiNote = (aimed ? `ACHTUNG: ${aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · ` : "") +
+    `${hunks.length} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · `;
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${aiNote}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
@@ -267,7 +270,10 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     ].some(({ id, content }) => {
       const current = db.live_chunks.find((c) => c.id === id);
       return !current || (content !== null && current.content !== content);
-    });
+    }) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
+      !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") &&
+      db.live_chunks.some((c) => c.updatedAt > diff.uploadedAt && sameSeries(c.docName, diff.docName))
+    );
     if (stale) {
       appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" });
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");

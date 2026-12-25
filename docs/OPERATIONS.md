@@ -104,6 +104,8 @@ npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http
 ```
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
+Das Gateway lauscht nur auf `127.0.0.1`, damit niemand unverschlüsselt am Proxy vorbeikommt (läuft der Proxy auf einem
+anderen Rechner: `npx next start -H <interne Adresse>`).
 Vor das Gateway gehört ein Reverse Proxy mit TLS (`TRUST_PROXY=1`; der Proxy muss `X-Forwarded-For` überschreiben).
 
 ## 7. Health-Check

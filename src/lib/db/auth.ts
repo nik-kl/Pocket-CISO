@@ -4,7 +4,7 @@ import { ROLE_RANK, type AuditLog, type Role } from "../mock-store";
 import { appendAudit } from "./audit";
 import { authSecret, credential } from "./credentials";
 import { transact } from "./store";
-import { Actor, Db, Fail, R, TOKEN_TTL_MS, fail, g } from "./types";
+import { Actor, Db, Fail, R, TOKEN_TTL_MS, fail, g, sha256 } from "./types";
 
 /* ───────────────────────── Auth (HMAC session tokens) ───────────────────────── */
 
@@ -28,7 +28,8 @@ function verifyToken(secret: string, token: string | null): Role | null {
 }
 
 export function actorFor(db: Db, token: string | null): Actor {
-  const role = verifyToken(authSecret(), token) ?? "L1";
+  const valid = verifyToken(authSecret(), token);
+  const role = valid && !db.meta.revokedTokens?.[sha256(token!)] ? valid : "L1";
   return { email: db.users.find((u) => u.role === role)!.email, role };
 }
 
@@ -99,7 +100,11 @@ export function authenticate(token: string | null, role: string, password: strin
 export function logout(token: string | null): Promise<R<object>> {
   return transact((db) => {
     const a = actorFor(db, token);
-    if (a.role !== "L1") appendAudit(db, { actor: a.email, role: a.role, action: "AUTH_LOGOUT", target: "→ L1", status: "SUCCESS", detail: "Sitzung beendet" });
+    if (a.role !== "L1") {
+      const alive = Object.entries(db.meta.revokedTokens ?? {}).filter(([, exp]) => exp > Date.now());
+      db.meta.revokedTokens = { ...Object.fromEntries(alive), [sha256(token!)]: Number(token!.split(".")[1]) };
+      appendAudit(db, { actor: a.email, role: a.role, action: "AUTH_LOGOUT", target: "→ L1", status: "SUCCESS", detail: "Sitzung beendet" });
+    }
     return { ok: true as const };
   });
 }

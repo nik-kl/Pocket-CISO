@@ -53,6 +53,37 @@ class Chunker(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, 3)
 
 
+class DocxLimits(unittest.TestCase):
+    """Element limits and merged table cells."""
+
+    @staticmethod
+    def docx(body: str) -> bytes:
+        import io
+        import zipfile
+        from docx import Document
+        plain, out = io.BytesIO(), io.BytesIO()
+        Document().save(plain)
+        with zipfile.ZipFile(plain) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for n in src.namelist():
+                dst.writestr(n, src.read(n).replace(b"<w:body>", b"<w:body>" + body.encode()) if n == "word/document.xml" else src.read(n))
+        return out.getvalue()
+
+    def test_merged_cells_repeat_their_text(self) -> None:
+        cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+        rows = [cell('<w:gridSpan w:val="400000000"/>', "breit"), cell('<w:vMerge w:val="restart"/>', "oben") + cell("", "b")]
+        rows += [cell("<w:vMerge/>", "") + cell("", "c")] * 3000
+        started = time.monotonic()
+        lines = parse_document("a.docx", self.docx("<w:tbl>" + "".join(f"<w:tr>{r}</w:tr>" for r in rows) + "</w:tbl>")).split("\n")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([x for x in lines if x][:4], ["| breit |", "|---|", "| oben | b |", "| oben | c |"])
+
+    def test_too_many_elements_are_refused(self) -> None:
+        for body in ("<w:p/>" * 3_100_000, "<w:p/>" * 50_001):
+            with self.assertRaises(rag.ApiError) as ctx:
+                parse_document("a.docx", self.docx(body))
+            self.assertEqual(ctx.exception.code, "DOCX_TOO_LARGE")
+
+
 class PdfLayoutTables(unittest.TestCase):
     """PDFs generated here (not from the corpus): aligned tables become row statements; running text with multiple spaces
     never becomes a table, and no value may land in another column."""

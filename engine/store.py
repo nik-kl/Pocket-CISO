@@ -280,7 +280,7 @@ def append_audit(db: dict[str, Any], actor: str, role: str, action: str, target:
     excepted); a cut or rewritten log stays visible: one ANCHOR_BROKEN entry, the anchor is left as it is."""
     meta = db["meta"]
     logs = db["audit_logs"]
-    intact = meta.get("auditAnchor") == audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS) or not (logs or meta.get("auditAnchor"))
+    intact = meta.get("auditAnchor") == audit_anchor(len(logs), logs[-1]["hash"] if logs else GENESIS) or not (logs or meta.get("auditAnchor") or meta["nextAudit"] > 1)
     if not intact and not meta.get("anchorBroken"):
         meta["anchorBroken"] = now_iso()
         append_audit(db, "system@pocket-ciso", "SYSTEM", "ANCHOR_BROKEN", "audit_logs", "FAILED",
@@ -331,6 +331,8 @@ def verify_token(secret: str, token: str | None) -> str | None:
 
 def actor_for(db: dict[str, Any], token: str | None) -> dict[str, str]:
     role = verify_token(auth_secret(), token) or "L1"
+    if role != "L1" and sha256(token or "") in db["meta"].get("revokedTokens", {}):  # logged out (written by logout in src/lib/db/auth.ts)
+        role = "L1"
     user = next(u for u in db["users"] if u["role"] == role)
     return {"email": user["email"], "role": role}
 

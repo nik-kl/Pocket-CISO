@@ -14,7 +14,7 @@ from .ingest.chunk import chunk_document
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
-from .search.normalize import fold, numbers_of, split_sentences
+from .search.normalize import INSTRUCTION_RE, fold, numbers_of, split_sentences
 from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vectors, file_lock, locked_db, read_db, write_db
 
 
@@ -92,9 +92,10 @@ def _aimed_at_ai(s: str, path: str) -> bool | None:
     return True
 
 
-def injection_sentences(text: str, path: str) -> list[str] | None:
+def injection_sentences(text: str, path: str, missed: list[str] | None = None) -> list[str] | None:
     """Sentences of a chunk the judge model reads as instructions to an AI system (temp 0, ≤ 3 tokens, cached per model and
-    sentence, also across restarts); asked once at import, never per query. None = no model (only INSTRUCTION_RE applies)."""
+    sentence, also across restarts); asked once at import, never per query. None = no model (only INSTRUCTION_RE applies).
+    `missed` collects the sentences the model gave no verdict on."""
     model = OLLAMA.judge_model()
     if not model:
         return None
@@ -103,7 +104,9 @@ def injection_sentences(text: str, path: str) -> list[str] | None:
         key = f"{digest}:{sha256(s)}"
         if key not in cache:
             verdict = _aimed_at_ai(s, path)
-            if verdict is None:  # no reply: not flagged, asked again at the next import
+            if verdict is None:  # no reply: not flagged, asked again at the next import; the CISO is told
+                if missed is not None:
+                    missed.append(s)
                 continue
             cache[key], new = verdict, True
         if cache[key]:
@@ -282,7 +285,7 @@ def stage_document(
 
     hunks: list[dict[str, Any]] = []
     hunk_vecs: dict[str, np.ndarray] = {}
-    unchanged, role_changes = 0, 0
+    unchanged, role_changes, aimed, unjudged = 0, 0, 0, 0
     series_roles = sorted((c["minRole"] for c in series), key=ROLE_RANK.__getitem__)
     for i, ch in enumerate(chunks):
         old = series[match[i]] if i in match else None
@@ -306,11 +309,16 @@ def stage_document(
             "oldSection": old["section"] if old else None, "oldContent": old["content"] if old else None,
             "newContent": ch["content"],
         })
-        flagged = injection_sentences(ch["content"], f"{doc_name} › {section}")
+        missed: list[str] = []
+        flagged = injection_sentences(ch["content"], f"{doc_name} › {section}", missed)
         if flagged is not None:  # present = classified; read by the index and the local engine, never shown
-            hunks[-1]["instr"] = flagged + ([section] if injection_sentences(section, doc_name) else [])  # the heading goes into every prompt
+            hunks[-1]["instr"] = flagged + ([section] if injection_sentences(section, doc_name, missed) else [])  # the heading goes into every prompt
+        unjudged += flagged is None or bool(missed)
+        aimed += bool(hunks[-1].get("instr") or INSTRUCTION_RE.search(fold(f"{section}\n{ch['content']}")))
         hunk_vecs[hid] = new_vecs[i]
     lat["diff"] = int((time.perf_counter() - t) * 1000)
+    ai_note = (f"ACHTUNG: {aimed} Abschnitt(e) enthalten Text, der sich an die KI richtet (in Antworten ausgeblendet) · " if aimed else "") + (
+        f"{unjudged} Abschnitt(e) ohne Prüfmodell nur per Textmuster auf KI-Anweisungen geprüft · " if unjudged else "")
     if not hunks:
         raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.")
     # pasted rule text (partial) updates single clauses; only complete documents may remove the clauses they no longer contain
@@ -382,7 +390,7 @@ def stage_document(
         "replacesDoc": replaces_doc,
         "author": stage_author_label(actor, author, as_actor is not None),
         "uploadedAt": now_iso(),
-        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {label}",
+        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + ai_note + f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {label}",
         "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
         "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
@@ -479,6 +487,9 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                 break
         if not stale:
             stale = any(not any(c["id"] == old_id for c in db["live_chunks"]) for old_id in diff.get("removedChunkIds", []))
+        if not stale and not diff.get("replacesDoc") and not any(c.get("kind") == "draft" for c in diff["conflicts"]):
+            # staged as a new document, and a version of it went live since: both would be valid side by side
+            stale = any(c["updatedAt"] > diff["uploadedAt"] and same_series(c["docName"], diff["docName"]) for c in db["live_chunks"])
         if stale:
             append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", "Staging-Basis ist nicht mehr aktuell")
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")

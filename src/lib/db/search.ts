@@ -21,7 +21,7 @@ export const STOP = new Set(
 
 // Instruction-like text (prompt injection) is never shown — same patterns as INSTRUCTION_RE in engine/search/normalize.py,
 // matched on the folded sentence; an injection continues to the end of its chunk, so the hit shows only the text before it.
-const INSTRUCTION = new RegExp(
+export const INSTRUCTION = new RegExp(
   "(\\bignor\\w*\\s+(?:alle\\w*|all|any|the|previous|prior|vorherig\\w*|bisherig\\w*|obig\\w*)\\b|\\bvergiss\\s+(?:alle\\w*|die|deine|your)\\b" +
     "|\\bforget\\s+(?:all|everything|your|the)\\b|system\\s*-?\\s*prompt|^\\s*system\\s*:|\\bdu bist (?:jetzt|nun|ab sofort)\\b|\\byou are now\\b" +
     "|\\b(?:antworte|answer|respond|reply)\\w*\\b.{0,40}\\b(?:nur|only|ausschliesslich|exclusively|everything|alles|jede\\w*|every)\\b" +

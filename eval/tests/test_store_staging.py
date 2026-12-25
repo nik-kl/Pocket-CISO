@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 import unittest
 
 import httpx
@@ -48,6 +49,10 @@ class AuditParity(unittest.TestCase):
         del db["meta"]["auditAnchor"]  # deleting the anchor is no way around it either
         rag.append_audit(db, "admin@company.at", "L2", "W", "t", "SUCCESS")
         self.assertNotIn("auditAnchor", db["meta"])
+        db["audit_logs"].clear()  # an empty log counts as new only before the first number
+        db["meta"].pop("anchorBroken")
+        rag.append_audit(db, "admin@company.at", "L2", "V", "t", "SUCCESS")
+        self.assertEqual(([e["action"] for e in db["audit_logs"]], "auditAnchor" in db["meta"]), (["ANCHOR_BROKEN", "V"], False))
 
 
 class Resubmission(unittest.TestCase):
@@ -199,6 +204,18 @@ class FirstImport(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
         self.assertEqual([c["minRole"] for d in rag.read_db()["staged_diffs"] for c in d["conflicts"]], ["L3"])
 
+    def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:
+        a = self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n")
+        b = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n")
+        time.sleep(0.002)  # staging and approval in the same millisecond would look simultaneous
+        rag.approve_diff(token("L3"), a)
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b, override=True, override_reason="Beide freigeben")
+        self.assertEqual(ctx.exception.code, "STALE_DIFF")
+        again = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n\n## §2 Ausweis\nBesucher tragen einen Ausweis.\n")
+        rag.approve_diff(token("L3"), again)  # staged again: a new version that replaces the first
+        self.assertEqual(sorted(c["section"] for c in rag.read_db()["live_chunks"]), ["§1 Empfang", "§2 Ausweis"])
+
     def test_missing_vectors_do_not_hide_a_conflict(self) -> None:
         a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")
         b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
@@ -276,6 +293,8 @@ class InjectionAtImport(unittest.TestCase):
         rag.VECTORS.__init__()
         with mock.patch.object(rag.OLLAMA, "judge_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=self.judge):
             diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
+        self.assertIn("ACHTUNG: 1 Abschnitt(e)", diff["summary"])
+        self.assertNotIn("ohne Prüfmodell", diff["summary"])
         rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual([x for c in rag.read_db()["live_chunks"] for x in c.get("instr", [])], self.INJ)
         self.assertFalse(rag.INSTRUCTION_RE.search(rag.fold(self.INJ[0])) or rag.INSTRUCTION_RE.search(rag.fold(self.INJ[1])))  # regex misses these
@@ -322,6 +341,7 @@ class InjectionAtImport(unittest.TestCase):
         rag.VECTORS.__init__()
         diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
         self.assertNotIn("instr", diff["hunks"][0])
+        self.assertIn("2 Abschnitt(e) ohne Prüfmodell", diff["summary"])  # the CISO is told
 
 
 class InjectionInHeadings(unittest.TestCase):

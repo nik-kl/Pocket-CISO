@@ -28,16 +28,25 @@ def safe_doc_name(name: str) -> str:
 
 
 MAX_UNZIPPED_BYTES = 64 * 1024 * 1024
+MAX_DOCX_TAGS = 3_000_000  # over all XML parts, counted before a tree is built (about 300 MB of memory)
+MAX_DOCX_PARAGRAPHS = 50_000  # far above a 1000-page document
 
 
 def _check_zip_budget(data: bytes) -> None:
     """DOCX is a ZIP: reject archives whose declared uncompressed size is absurd *before* any parser allocates memory (zip bomb)."""
     try:
-        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        infos = archive.infolist()
     except zipfile.BadZipFile:
         raise ApiError(422, "DOCX_UNREADABLE", "DOCX konnte nicht gelesen werden: BadZipFile")
     if len(infos) > 2000 or sum(i.file_size for i in infos) > MAX_UNZIPPED_BYTES:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX entpackt zu groß (möglicher Zip-Bomb).")
+    try:
+        tags = sum(archive.read(i).count(b"<") for i in infos if i.filename.endswith((".xml", ".rels")))
+    except Exception as e:  # noqa: BLE001 — wrong checksum or size, encrypted entry
+        raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
+    if tags > MAX_DOCX_TAGS:
+        raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
 def parse_document(filename: str, data: bytes) -> str:
@@ -74,6 +83,8 @@ def parse_document(filename: str, data: bytes) -> str:
     _check_zip_budget(data)
     try:
         return _docx_to_text(data)
+    except ApiError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
 
@@ -522,11 +533,14 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-def _docx_paragraph_line(p: Any) -> str:
+def _docx_paragraph_line(p: Any, styles: dict[str | None, str]) -> str:
     txt = p.text.strip()
     if not txt:
         return ""
-    style = (p.style.name if p.style is not None else "") or ""
+    style_id = p._p.style  # looked up once per style: a lookup searches the whole style sheet
+    if style_id not in styles:
+        styles[style_id] = (p.style.name if p.style is not None else "") or ""
+    style = styles[style_id]
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
@@ -538,15 +552,18 @@ def _docx_paragraph_line(p: Any) -> str:
 
 def _docx_table_lines(table: Any) -> list[str]:
     """DOCX table → Markdown table (first row = header) so the chunker can turn rows into self-contained statements."""
+    from docx.table import _Cell
+
     rows: list[list[str]] = []
-    for row in table.rows:
-        seen: set[int] = set()
+    above: dict[int, str] = {}  # grid column → text of the cell that a vertical merge continues
+    for tr in table._tbl.tr_lst:  # not row.cells: merged cells are resolved in one pass
         cells: list[str] = []
-        for cell in row.cells:
-            if id(cell._tc) in seen:  # merged cells repeat the same underlying element
-                continue
-            seen.add(id(cell._tc))
-            cells.append(re.sub(r"\s+", " ", cell.text).replace("|", "\\|").strip())
+        col = tr.grid_before
+        for tc in tr.tc_lst:
+            if tc.vMerge != "continue" or col not in above:
+                above[col] = re.sub(r"\s+", " ", _Cell(tc, table).text).replace("|", "\\|").strip()
+            cells.append(above[col])
+            col += tc.grid_span
         rows.append(cells)
     if not rows:
         return []
@@ -564,10 +581,14 @@ def _docx_to_text(data: bytes) -> str:
     from docx.text.paragraph import Paragraph
 
     doc = Document(io.BytesIO(data))
+    body = doc.element.body
+    if sum(1 for _ in body.iter("{*}p")) > MAX_DOCX_PARAGRAPHS:
+        raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Absätze. Bitte das Dokument teilen.")
     lines: list[str] = []
-    for child in doc.element.body.iterchildren():
+    styles: dict[str | None, str] = {}
+    for child in body.iterchildren():
         if child.tag.endswith("}p"):
-            lines.append(_docx_paragraph_line(Paragraph(child, doc)))
+            lines.append(_docx_paragraph_line(Paragraph(child, doc), styles))
         elif child.tag.endswith("}tbl"):
             lines.extend(_docx_table_lines(Table(child, doc)))
     return "\n".join(lines)

@@ -147,6 +147,28 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn("GAMMA", seen_by_l2())
             self.assertIn("Konten.md", seen_by_l2())  # control: L2 still sees what it may read
 
+    def test_logout_ends_the_session_and_the_audit_numbers_are_gapless(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = [post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")]
+            self.assertEqual(post({"action": "logout"}, tok[0])[0], 200)
+            self.assertEqual(post({"action": "export_report"}, tok[0])[0], 403)
+            self.assertTrue(post({"action": "export_report"}, tok[1])[1]["report"]["chain"]["valid"])  # the other session goes on
+            path = data / "pocket-ciso-db.json"
+            db = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn(tok[0], json.dumps(db))
+            db["audit_logs"] = []
+            del db["meta"]["auditAnchor"]
+            path.write_text(json.dumps(db), encoding="utf-8")
+            self.assertFalse(post({"action": "export_report"}, tok[1])[1]["report"]["chain"]["valid"])
+
+    def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:  # Node engine, mirrors FirstImport
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            ids = [post({"action": "stage_policy", "title": "Test", "targetDoc": "Besucher.md", "newText": t, "minRole": "L1"}, l3)[1]["diff"]["id"]
+                   for t in ("Besucher melden sich am Empfang an.", "Besucher werden am Tor abgeholt.")]
+            out = [post({"action": "approve", "diffId": i}, l3) for i in ids]
+            self.assertEqual([(s, b.get("code")) for s, b in out], [(200, None), (409, "STALE_DIFF")])
+
     def test_tickets_export_and_inbox_follow_the_reading_role(self) -> None:
         """New inbox documents wait for the CISO; export and tickets list what the role may read."""
         with self.gateway(ev.PASSWORDS) as (post, data):
