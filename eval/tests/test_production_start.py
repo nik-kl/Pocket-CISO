@@ -414,6 +414,41 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual(post(question)[1]["code"], "DB_MISSING")
             self.assertFalse(path.exists())
 
+    def test_question_notices_a_changed_database_file(self) -> None:
+        """The gateway parses the file before a question only when it changed; a lost or damaged one is still reported."""
+        class Engine(http.server.BaseHTTPRequestHandler):
+            def reply(self) -> None:
+                data = json.dumps({"ok": True, "python": True, "ollama": {"connected": True}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = reply
+
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.reply()
+
+            def log_message(self, *_: object) -> None:
+                pass
+        backend = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Engine)
+        threading.Thread(target=backend.serve_forever, daemon=True).start()
+        try:
+            with self.gateway(ev.PASSWORDS, PYTHON_BACKEND_URL=f"http://127.0.0.1:{backend.server_port}") as (post, data):
+                question, path = {"action": "query", "question": "Wie oft wird gesichert?"}, data / "pocket-ciso-db.json"
+                self.assertEqual([post(question)[0] for _ in range(2)], [200, 200])
+                good = path.read_bytes()
+                path.write_bytes(good[:-20])
+                self.assertEqual(post(question)[1]["code"], "DB_CORRUPT")
+                path.write_bytes(good)
+                self.assertEqual(post(question)[0], 200)
+                path.unlink()
+                self.assertEqual(post(question)[1]["code"], "DB_MISSING")
+        finally:
+            backend.shutdown()
+            backend.server_close()
+
     def test_import_still_running_is_no_timeout_error(self) -> None:
         """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""
         class Slow(http.server.BaseHTTPRequestHandler):
