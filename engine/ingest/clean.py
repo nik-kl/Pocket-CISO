@@ -2,8 +2,10 @@
 line-end hyphens. Rules of layout and typography only, never of content; what is removed stands elsewhere in the document."""
 from __future__ import annotations
 
+import functools
 import itertools
 import re
+from bisect import bisect_left
 from collections import Counter
 
 from .parse import CELL_BREAK, PAGE_FOOTER
@@ -26,20 +28,29 @@ def _key(line: str) -> str:
     return line if SECTION_MARK.match(line) else re.sub(r"^#\s|\s#$", "", re.sub(r"\d+", "#", line))
 
 
+@functools.lru_cache(maxsize=4096)
+def _numbers(line: str) -> Counter[int]:
+    return Counter(int(n) for n in re.findall(r"\d{1,18}", line))
+
+
+@functools.lru_cache(maxsize=4096)
+def _places(line: str) -> set[int]:
+    return {int(n) for m in PAGE_PLACE.finditer(line) for n in m.groups() if n and len(n) <= 18}
+
+
 def _same(a: str, b: str, pages: int) -> bool:
     """Two lines with the same key, `pages` apart: all numbers equal, or the only one that differs counts the pages and stands
     where a page number does. Any other number is content ("aufbewahren: 10 Jahre" / "aufbewahren: 6 Jahre")."""
-    x, y = (Counter(int(n) for n in re.findall(r"\d+", ln)) for ln in (a, b))
-    old, new = sorted((x - y).elements()), sorted((y - x).elements())
-    if not old and not new:
+    x, y = _numbers(a), _numbers(b)
+    if x == y:
         return True
-    places = {int(n) for m in PAGE_PLACE.finditer(b) for n in m.groups() if n}
-    return len(old) == len(new) and {m - n for n, m in zip(old, new)} == {pages} and len(set(new)) == 1 and set(new) <= places
+    old, new = sorted((x - y).elements()), sorted((y - x).elements())
+    return len(old) == len(new) and {m - n for n, m in zip(old, new)} == {pages} and len(set(new)) == 1 and set(new) <= _places(b)
 
 
 def _head(line: str) -> str:
     """Fixed part of a header that also names the chapter: "Leitlinie – Kapitel 3" → "leitlinie –"."""
-    m = re.match(r"\s*([^|]{8,}?\s[–—|-]\s)\S", line)
+    m = re.match(r"([^|]{8,}?\s[–—|-]\s)\S", line.strip())
     return _key(m.group(1)) if m and not TABLE_ROW.match(line) else ""
 
 
@@ -54,10 +65,10 @@ def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
     limit = max(3, len(pages) / 2)
     full = Counter(k for p in pages for k in {_key(ln) for ln in _edges(p)})
     heads = Counter(k for p in pages for k in {_head(ln) for ln in [x for x in p if x.strip()][:1] + [x for x in p if x.strip()][-1:]} if k)
-    where: dict[str, list[tuple[int, str]]] = {}  # key → page and line of every occurrence at a page edge
+    where: dict[str, list[tuple[int, str, int]]] = {}  # key → page, line and sum of its numbers for every occurrence at a page edge
     for n, p in enumerate(pages):
         for ln in _edges(p):
-            where.setdefault(_key(ln), []).append((n, ln))
+            where.setdefault(_key(ln), []).append((n, ln, sum(_numbers(ln).elements())))
     seen: set[str] = set()
     removed = 0
 
@@ -77,9 +88,16 @@ def _drop_running_lines(pages: list[list[str]]) -> tuple[list[list[str]], int]:
                     break
                 key = _key(page[i])
                 bare = sum(c.isalpha() for c in key) < 4 and "§" not in key
-                same = {m for m, ln in where.get(key, ()) if m != n and _same(ln, page[i], n - m)}
+                same: set[int] = set()
+                total, most = sum(_numbers(page[i]).elements()), _numbers(page[i]).total()
+                for m, ln, s in where.get(key, ()):  # in page order: the first two are enough
+                    # sums first, a quick no for most pairs of a long document: each differing number is n - m higher
+                    if m != n and (s == total or 1 <= (total - s) / (n - m) <= most) and _same(ln, page[i], n - m):
+                        same.add(m)
+                        if len(same) == 2:
+                            break
                 # equal, or counting on ≥ 3 pages: two numbers can rise by chance
-                again = len(same) >= 2 or any(_same(ln, page[i], 0) for m, ln in where.get(key, ()) if m < n)
+                again = len(same) >= 2 or any(_same(ln, page[i], 0) for m, ln, s in where.get(key, ()) if m < n and s == total)
                 if again and (bare or (key in seen and min(same) < n)):
                     page[i] = ""
                     removed += 1
@@ -94,23 +112,55 @@ def _squeeze(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).casefold()
 
 
-def _is_toc(lines: list[str], on_page: list[int], end: int, block: list[tuple[int, str]]) -> bool:
+def _entry(line: str) -> re.Match[str] | None:
+    """Line of a table of contents, also as a table row; long leaders ("........") aside."""
+    text = " ".join(line.strip().strip("|").split("|")) if TABLE_ROW.match(line) else line
+    text = text if len(text) <= LINE else re.sub(r"[.\s]{4,}", " ", text)
+    return TOC_LINE.match(text) if len(text) <= LINE else None
+
+
+class _Later:
+    """Where a title stands after a line of the document: anywhere, or as one or more whole lines, a section number aside."""
+
+    def __init__(self, lines: list[str], on_page: list[int]) -> None:
+        bare = lambda t: _squeeze(re.sub(r"^\W*(?:\d+(?:\.\d+)*\.?\s)?", "", t))  # noqa: E731
+        self.starts: dict[int, int] = {}  # place in the text → page
+        self.stops: set[int] = set()
+        self.after: list[int] = []  # line → place in the text behind it
+        self.whole: dict[str, list[int]] = {}
+        parts, at = [], 0
+        for k, ln in enumerate(lines):
+            if whole := _squeeze(ln):
+                self.starts[at] = self.starts[at + len(whole) - len(bare(ln))] = on_page[k]
+                parts.append(whole)
+                at += len(whole)
+                self.stops.add(at)
+            self.after.append(at)
+        self.text = "".join(parts)
+
+    def places(self, want: str, line: int) -> list[int]:
+        """shortcut: the first 50 places; a title repeated more often is no title of a table of contents."""
+        if want not in self.whole:
+            found, at = [], self.text.find(want)
+            while at >= 0:
+                if at in self.starts and at + len(want) in self.stops:
+                    found.append(at)
+                at = self.text.find(want, at + 1)
+            self.whole[want] = found
+        found = self.whole[want]
+        n = bisect_left(found, self.after[line])
+        return found[n : n + 50]
+
+
+def _is_toc(lines: list[str], paged: bool, end: int, block: list[tuple[int, str]], later: _Later) -> bool:
     """Half of the titles stand after `end` as one or more whole lines, a section number aside; with pages: at the distance
     from the printed page number that most of them share (a cover shifts all alike). Else it is a list of values."""
-    bare = lambda t: _squeeze(re.sub(r"^\W*(?:\d+(?:\.\d+)*\.?\s)?", "", t))  # noqa: E731
-    text, starts, stops = "", [], set()
-    for k in range(end + 1, len(lines)):
-        if whole := _squeeze(lines[k]):
-            starts += [(len(text), on_page[k]), (len(text) + len(whole) - len(bare(lines[k])), on_page[k])]
-            text += whole
-            stops.add(len(text))
     shifts: dict[int, set[int]] = {}
     for n, title in block:
-        page = TOC_LINE.match(" ".join(lines[n].strip().strip("|").split("|")))
+        page = _entry(lines[n])
         want = _squeeze(title)
-        for at, p in starts if want else ():
-            if text.startswith(want, at) and at + len(want) in stops:
-                shifts.setdefault(p - int(page["page"]) if page and on_page[-1] else 0, set()).add(n)
+        for at in later.places(want, end) if want else ():
+            shifts.setdefault(later.starts[at] - int(page["page"]) if page and paged else 0, set()).add(n)
     best = max(shifts, key=lambda s: len(shifts[s]), default=0)
     return len(set().union(*(shifts.get(best + d, set()) for d in (-1, 0, 1)))) >= len(block) / 2
 
@@ -120,19 +170,22 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
     line without a number inside the block is the first half of a wrapped title."""
     out = list(lines)
     on_page = list(itertools.accumulate(ln == "\f" for ln in lines))
+    later = _Later(lines, on_page)
     removed = i = 0
     while i < len(lines):
+        if not re.search(r"\w", lines[i]):
+            i += 1
+            continue
         block: list[tuple[int, str]] = []  # line number, title
         page, count, wrapped, j = 0, 0, None, i
         while j < len(lines):
-            text = " ".join(lines[j].strip().strip("|").split("|")) if TABLE_ROW.match(lines[j]) else lines[j]
-            m = TOC_LINE.match(text) if len(text) <= LINE else None
+            m = _entry(lines[j])
             if m and int(m["page"]) >= page:
                 if wrapped is not None:
                     block.append((wrapped, lines[wrapped]))
                 block.append((j, m["title"]))
                 page, count, wrapped = int(m["page"]), count + 1, None
-            elif re.search(r"\w", text):
+            elif re.search(r"\w", lines[j]):
                 if wrapped is not None or not block:
                     break
                 wrapped = j
@@ -141,10 +194,8 @@ def _drop_toc(lines: list[str]) -> tuple[list[str], int]:
             i += 1
             continue
         end = block[-1][0]
-        rest = [_squeeze(ln) for ln in lines[end + 1:]]
-        later = "\n".join(rest) + "\n" + "".join(rest)  # a long title may be wrapped there
-        gone = [n for n, title in block if _squeeze(title) and _squeeze(title) in later]
-        if len(gone) >= len(block) / 2 and _is_toc(lines, on_page, end, block):
+        gone = [n for n, title in block if _squeeze(title) and later.text.find(_squeeze(title), later.after[end]) >= 0]
+        if len(gone) >= len(block) / 2 and _is_toc(lines, on_page[-1] > 0, end, block, later):
             above = next((n for n in range(i - 1, -1, -1) if lines[n].strip()), None)
             if above is not None and TOC_TITLE.match(lines[above].strip()):
                 gone.append(above)

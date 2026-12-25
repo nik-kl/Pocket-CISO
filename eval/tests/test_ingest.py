@@ -598,3 +598,19 @@ class LongLines(unittest.TestCase):
             t = time.process_time()
             clean_lines(line)
             self.assertLess(time.process_time() - t, 1.0, line[:10])
+
+    def test_a_long_document_does_not_stall_the_import(self) -> None:
+        for name, text in (("blank lines", "Text eins." + "\n" * 20_000 + "Ende gut."),
+                           ("lists of values", "Raum A 1\nRaum B 2\nRaum C 3\nDer Saal ist zu.\nDie Halle ist offen.\n" * 1_500),
+                           ("pages", "\n\f\n".join(f"Seite {n}\nabc" for n in range(1, 1_001))),
+                           ("pages without a match", "\n\f\n".join(f"Raum {n * n} frei" for n in range(1, 1_001))),
+                           ("wide lines", "\n\f\n".join([" " * 50_000 + "x"] * 3))):
+            t = time.process_time()
+            clean_lines(text)
+            self.assertLess(time.process_time() - t, 3.0, name)
+
+    def test_long_leaders_and_huge_numbers(self) -> None:
+        body = "\n1. Zweck\nDie Ordnung schützt die Tiere.\n2. Haftung\nEltern haften.\n3. Schluss\nEnde.\n"
+        toc = "Inhalt\n" + "".join(f"{n}. {t} {'.' * 290} {n + 1}\n" for n, t in enumerate(("Zweck", "Haftung", "Schluss"), start=1))
+        self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Haftung", "§3 Schluss"])
+        clean_lines("\n\f\n".join(["Nr. " + "7" * 5_000] * 3))
