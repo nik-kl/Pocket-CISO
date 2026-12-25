@@ -59,6 +59,11 @@ def is_month_abbrev(before: str) -> bool:
     return bool(re.search(r"\d\.?\s+(?:" + "|".join(MONTH_ABBREV) + r")\.$", before, re.I))
 
 
+def rules_version(*files: str) -> str:
+    """Changes with the code of the given modules: what they computed and stored before is computed again."""
+    return hashlib.sha256(b"".join(Path(f).read_bytes() for f in files)).hexdigest()[:12]
+
+
 def is_ordinal(before: str, after: str) -> bool:
     """"31." + "Dezember", "im 3." + "Quartal": the full stop belongs to the number, the sentence goes on."""
     return bool(_ORDINAL.search(before) and (re.match(MONTHS + r"|(?:" + "|".join(m.capitalize() for m in MONTH_ABBREV) + r")\b", after)

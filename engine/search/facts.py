@@ -4,24 +4,25 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import normalize
 from .normalize import (
     FREQ_WORDS, R_STOP, TABLE_LABEL, UNIT_CANON, _LEX, _num, content_stems, fold,
-    norm, split_sentences,
+    rules_version, split_sentences,
 )
 
 
-UNIT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(stunden|stunde|std|tagen|tage|tag|wochen|woche|monaten|monate|monat|jahren|jahre|jahr|minuten|minute|zeichen|sekunden|prozent|%|versuche|versuchen|mal)\b", re.I)
-
-
-UNIT_LABEL = {"stun": "Stunden", "tage": "Tage", "woch": "Wochen", "mona": "Monate", "jahr": "Jahre", "minu": "Minuten", "zeic": "Zeichen", "seku": "Sekunden", "proz": "%", "vers": "Versuche", "mal": "Mal"}
+UNIT_LABEL = {"h": "Stunden", "d": "Tage", "wd": "Werktage", "w": "Wochen", "mo": "Monate", "y": "Jahre", "min": "Minuten", "chr": "Zeichen", "s": "Sekunden",
+              "pct": "%", "eur": "EUR", "mb": "MB", "gb": "GB", "tb": "TB", "versuche": "Versuche", "mal": "Mal"}
 
 
 def quantities(text: str) -> dict[str, set[str]]:
+    """Values by unit, for the comparison of two sections at import; the same units as in a question."""
     out: dict[str, set[str]] = {}
-    for val, unit in UNIT_RE.findall(text):
-        u = norm(unit)
-        key = "stun" if u.startswith("std") else "proz" if u in ("%", "prozent") else u[:4]
-        out.setdefault(key, set()).add(val.replace(",", "."))
+    for val, word in QTY_RE.findall(text):
+        w = fold(word)
+        key = {"%": "pct", "€": "eur"}.get(word) or UNIT_CANON.get(w) or {"versuch": "versuche", "versuche": "versuche", "versuchen": "versuche", "mal": "mal"}.get(w)
+        if key:
+            out.setdefault(key, set()).add(_num(val))
     return out
 
 
@@ -30,9 +31,9 @@ def topical_overlap(a: str, b: str) -> float:
     return len(ta & tb) / max(1, min(len(ta), len(tb)))
 
 
-FACTS_VERSION = 1
-QTY_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)*)\s*(%|[A-Za-zÄÖÜäöüß]+\b)?")
-DURATION_MIN = {"s": 1 / 60, "min": 1.0, "h": 60.0, "d": 1440.0, "w": 10080.0, "mo": 43200.0, "y": 518400.0}  # month = 30 d, year = 12 months
+FACTS_VERSION = rules_version(normalize.__file__, __file__)
+QTY_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)*)\s*(%|€|[A-Za-zÄÖÜäöüß]+\b)?")
+DURATION_MIN = {"s": 1 / 60, "min": 1.0, "h": 60.0, "d": 1440.0, "w": 10080.0, "mo": 43200.0, "y": 518400.0}  # compared, not counted: month = 30 d, year = 12 months
 
 
 def _to_float(v: str) -> float | None:
@@ -62,7 +63,9 @@ def values_in(text: str) -> list[tuple[str, float, str]]:
         v = _to_float(raw)
         if v is None:
             continue
-        unit = "pct" if word == "%" else UNIT_CANON.get(fold(word)) if word else None
+        unit = {"%": "pct", "€": "eur"}[word] if word in ("%", "€") else UNIT_CANON.get(fold(word)) if word else None
+        if unit == "d" and v and v % 365 == 0:  # "365 Tage" is one year
+            v, unit = v / 365, "y"
         if unit in DURATION_MIN:
             out.append(("time", v * DURATION_MIN[unit], f"{raw} {word}"))
         elif unit:

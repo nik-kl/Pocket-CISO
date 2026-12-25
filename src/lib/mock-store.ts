@@ -36,7 +36,7 @@ export interface LiveChunk {
   approvedBy?: string;
   // Exact facts extracted by the Python engine at approval time (table cells, value sentences); absent for Node-side approvals.
   facts?: ChunkFact[];
-  factsVersion?: number;
+  factsVersion?: number | string;
   instr?: string[]; // sentences the Python engine's judge model classified as instructions to an AI system at import: never shown
 }
 
@@ -62,6 +62,7 @@ export interface Conflict {
   status: "open" | "ticket";
   ticketId: string | null;
   ticketResolved?: boolean;
+  hunkId?: string; // the section of the draft that matches best; absent without a certain one, in older drafts, and when the reader may not see it
   verifiedBy?: "llm" | "rules" | "llm+rules";
   kind?: "draft" | "truncated" | "downgrade"; // not released, cut at the staging cap, or readable by a lower role than before: only an override with a reason releases it
 }
@@ -95,6 +96,7 @@ export interface StagedDiff {
   decisionNote: string | null;
   hunks: DiffHunk[];
   removedChunkIds?: string[];
+  submitterRole?: Role; // sections of the document above this role were not visible at staging
   conflicts: Conflict[];
   removedLines?: number; // see StageStats
 }

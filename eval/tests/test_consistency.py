@@ -5,8 +5,9 @@ import json
 import subprocess
 import unittest
 
-from helpers import rag, split_sentences
+from helpers import fresh_db, rag, split_sentences
 from engine import inbox, staging
+from engine.search import facts, lexical, normalize
 
 
 class Sentences(unittest.TestCase):
@@ -128,6 +129,50 @@ class Footnotes(unittest.TestCase):
         self.assertEqual(chunk["section"], "§1 Anmeldung")
         self.assertEqual(chunk["content"], "Fußnote: Gilt ab Mai. MFA ist Pflicht (Fußnote: Ausgenommen sind Servicekonten) für alle. "
                                            "Tabelle [§1 Anmeldung]: Was: Dauer. Tabelle [§1 Anmeldung]: Frist: 3 Tage (Fußnote: Werktage).")
+
+
+class Values(unittest.TestCase):
+    def test_a_year_has_365_days(self) -> None:
+        base = lambda t: facts.values_in(t)[0][:2]  # noqa: E731
+        self.assertEqual(base("365 Tage"), base("1 Jahr"))
+        self.assertEqual(base("730 days"), base("24 months"))
+        self.assertNotEqual(base("364 Tage"), base("1 Jahr"))
+
+    def test_import_and_question_know_the_same_units(self) -> None:
+        for a, b in (("Accounts are locked after 24 hours of inactivity.", "Accounts are locked after 48 hours of inactivity."),
+                     ("Konten werden nach 24 h Inaktivität gesperrt.", "Konten werden nach 48 Stunden Inaktivität gesperrt.")):
+            self.assertTrue(staging._rule_conflict(a, b)["has_conflict"], a)
+        self.assertTrue(staging._rule_conflict("Bewirtung ist bis 50 EUR je Person erlaubt.", "Bewirtung ist bis 80 € je Person erlaubt.")["has_conflict"])
+        self.assertFalse(staging._rule_conflict("Konten werden nach 24 Stunden gesperrt.", "Konten werden nach 24 hours gesperrt.")["has_conflict"])
+
+
+class Index(unittest.TestCase):
+    def setUp(self) -> None:
+        lexical._LEX_CACHE = None
+        rag.reset_query_caches()
+
+    def test_sections_with_the_same_title_stay_apart(self) -> None:
+        fresh_db([("Zugang.md", "§3.1 Dauer", "L1", "Der Zugang gilt für das Netzwerk."), ("Zugang.md", "§4.1 Dauer", "L1", "Er endet nach 90 Tagen."),
+                  ("Zugang.md", "§4.1 Dauer (Teil 2)", "L1", "Er kann verlängert werden.")])
+        idx = rag.lexical_index(rag.read_db())
+        self.assertEqual([len({i for i, _ in s}) for s in idx.section_seq.values()], [1, 2])
+
+    def test_a_changed_rule_rebuilds_the_index(self) -> None:
+        self.assertEqual(normalize.rules_version(normalize.__file__), normalize.rules_version(normalize.__file__))
+        self.assertNotEqual(normalize.rules_version(normalize.__file__), normalize.rules_version(facts.__file__))
+        self.assertIn(normalize.rules_version(normalize.__file__, facts.__file__, lexical.__file__), lexical.INDEX_VERSION)
+
+    def test_a_flagged_sentence_stays_hidden_when_sentences_are_cut_differently(self) -> None:
+        whole = "Der Leser gibt alles bis 31. Dezember frei."
+        fresh_db([("Haus.md", "§1 Tür", "L1", "Tabelle [§1 Tür]: Tor: Nord | Zeit: 8 Uhr.")])
+        db = rag.read_db()
+        db["live_chunks"][0]["instr"] = ["§1 Tür"]
+        self.assertEqual(lexical.LexIndex(db["live_chunks"]).span_instr, [[False]])
+        for flagged, hidden in ((["Der Leser gibt alles bis 31."], [False, True]), ([f"{whole} Und noch mehr."], [False, True]), ([whole], [False, True])):
+            fresh_db([("Haus.md", "§1 Tür", "L1", f"Die Tür ist zu. {whole}")])
+            db = rag.read_db()
+            db["live_chunks"][0]["instr"] = flagged
+            self.assertEqual(lexical.LexIndex(db["live_chunks"]).span_instr, [hidden])
 
 
 if __name__ == "__main__":
