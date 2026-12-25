@@ -282,18 +282,26 @@ def stage_document(
 
     hunks: list[dict[str, Any]] = []
     hunk_vecs: dict[str, np.ndarray] = {}
-    unchanged = 0
+    unchanged, role_changes = 0, 0
+    series_roles = sorted((c["minRole"] for c in series), key=ROLE_RANK.__getitem__)
     for i, ch in enumerate(chunks):
         old = series[match[i]] if i in match else None
+        # role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
+        old_role = old["minRole"] if old else series_roles[0] if series_roles else None
+        role = min_role  # the inbox names no role: a new version keeps the role of what it replaces
+        if connector and series_roles:
+            role = old["minRole"] if old else series_roles[-1]
         if old and old["content"].strip() == ch["content"].strip():
-            unchanged += 1
-            continue
+            if old["minRole"] == role:
+                unchanged += 1
+                continue
+            role_changes += 1
         hid = f"h-{uuid.uuid4().hex[:8]}"
         section = ch["section"]
         if section.startswith("§0 Vorbemerkung"):  # headingless text inherits the replaced chunk's section (or the title)
             section = old["section"] if old else f"§1 {(title or doc_title or doc_name)[:40]}"
         hunks.append({
-            "id": hid, "section": section, "minRole": min_role,
+            "id": hid, "section": section, "minRole": role, "oldMinRole": old_role,
             "oldChunkId": old["id"] if old else None, "oldDocName": old["docName"] if old else None,
             "oldSection": old["section"] if old else None, "oldContent": old["content"] if old else None,
             "newContent": ch["content"],
@@ -335,12 +343,19 @@ def stage_document(
                 if prev and prev["similarity"] >= shown:
                     continue
                 conflicts[cand["id"]] = {
-                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"],
+                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
                     "quote": verdict["conflicting_quote"] or cand["content"],
                     "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by,
                 }
     conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:6]
+    lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
+    if lowered:  # more people could read it after the merge: only an override with a reason releases it
+        was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
+        conflict_list.insert(0, {
+            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}",
+            "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
@@ -367,7 +382,7 @@ def stage_document(
         "replacesDoc": replaces_doc,
         "author": stage_author_label(actor, author, as_actor is not None),
         "uploadedAt": now_iso(),
-        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, {len(conflict_list)} Konflikt(e) · Engine: {label}",
+        "summary": (f"ABGESCHNITTEN: {MAX_STAGE_CHUNKS} von {total} Abschnitten · " if total > MAX_STAGE_CHUNKS else "") + f"{len(hunks)} geänderte/neue Chunk(s), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {label}",
         "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
         "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
@@ -439,7 +454,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
         open_conflicts = []
         for conflict in diff["conflicts"]:
-            if conflict["status"] == "open" or conflict.get("kind"):  # draft or truncated: only an override releases it
+            if conflict["status"] == "open" or conflict.get("kind"):  # draft, truncated or downgrade: only an override releases it
                 open_conflicts.append(conflict)
                 continue
             ticket = next((t for t in db["tickets"] if t["id"] == conflict.get("ticketId")), None)

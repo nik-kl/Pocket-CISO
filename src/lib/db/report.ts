@@ -1,11 +1,15 @@
 // SERVER ONLY. Snapshot for the UI, audit export (NIS-2 / ISO 27001 evidence) and the demo reset.
-import { ROLE_RANK, type AuditReport, type Snapshot } from "../mock-store";
+import { ROLE_RANK, type AuditReport, type DiffHunk, type Role, type Snapshot } from "../mock-store";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { seedDb, transact } from "./store";
 import { AUDIT_SNAPSHOT_LIMIT, COLLECTION, DEMO_MODE, GENESIS, R, fail, isFail, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Snapshot ───────────────────────── */
+
+const canRead = (role: Role, ...needs: (Role | null | undefined)[]) => needs.every((r) => !r || ROLE_RANK[r] <= ROLE_RANK[role]);
+// a hunk also shows the text it replaces; older diffs do not name that text's role: L3 only
+const oldRole = (h: DiffHunk) => (h.oldMinRole === undefined && h.oldChunkId ? "L3" : h.oldMinRole);
 
 export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backend">> {
   return transact((db) => {
@@ -15,10 +19,10 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     const visibleDiffs = priv
       ? db.staged_diffs
         .map((d) => {
-          const hunks = d.hunks.filter((h) => ROLE_RANK[h.minRole] <= ROLE_RANK[a.role]);
+          const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, oldRole(h)));
           const conflicts = d.conflicts.filter((c) => {
-            const target = db.live_chunks.find((chunk) => chunk.id === c.chunkId);
-            return !target || ROLE_RANK[target.minRole] <= ROLE_RANK[a.role];
+            const target = db.live_chunks.find((chunk) => chunk.id === c.chunkId)?.minRole;
+            return !!c.kind || canRead(a.role, c.minRole ?? target ?? "L3", target); // a replaced target keeps its role
           });
           return { ...d, hunks, conflicts };
         })

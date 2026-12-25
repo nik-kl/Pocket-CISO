@@ -54,6 +54,7 @@ export interface Conflict {
   chunkId: string;
   docName: string;
   section: string;
+  minRole?: Role; // role of the quoted chunk at staging; absent in older diffs
   quote: string;
   message: string;
   similarity: number;
@@ -62,13 +63,14 @@ export interface Conflict {
   ticketId: string | null;
   ticketResolved?: boolean;
   verifiedBy?: "llm" | "rules" | "llm+rules";
-  kind?: "draft" | "truncated"; // not released, or cut at the staging cap: only an override with a reason releases it
+  kind?: "draft" | "truncated" | "downgrade"; // not released, cut at the staging cap, or readable by a lower role than before: only an override with a reason releases it
 }
 
 export interface DiffHunk {
   id: string;
   section: string;
   minRole: Role;
+  oldMinRole?: Role | null; // role that protects the replaced text; null = new document, absent in older diffs
   oldChunkId: string | null;
   oldDocName: string | null;
   oldSection: string | null;

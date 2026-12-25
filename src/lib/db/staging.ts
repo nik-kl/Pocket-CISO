@@ -67,7 +67,7 @@ function detectConflicts(db: Db, text: string, ignoreChunkIds: string[], ignoreD
     const verdict = ruleConflict(text, c.content, overlap);
     if (!verdict) continue;
     out.push({
-      id: uid("cf"), chunkId: c.id, docName: c.docName, section: c.section, quote: c.content,
+      id: uid("cf"), chunkId: c.id, docName: c.docName, section: c.section, minRole: c.minRole, quote: c.content,
       message: `Semantischer Konflikt erkannt: Dieses Update widerspricht ${c.docName} (${c.section.split(" ")[0]}). ${verdict.explanation}`,
       similarity: Math.min(0.99, Math.round(overlap * 100) / 100), severity: verdict.severity, status: "open", ticketId: null, verifiedBy: "rules",
     });
@@ -168,12 +168,21 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
 
   const hunks: DiffHunk[] = [];
   let unchanged = 0;
+  let roleChanges = 0;
+  const seriesRoles = series.map((c) => c.minRole).sort((x, y) => ROLE_RANK[x] - ROLE_RANK[y]);
   picked.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
-    if (old && old.content.trim() === ch.content.trim()) return void unchanged++;
+    // role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
+    const oldMinRole = old?.minRole ?? seriesRoles[0] ?? null;
+    // the inbox names no role: a new version keeps the role of what it replaces
+    const minRole = p.trustedAuthor ? (old?.minRole ?? seriesRoles.at(-1) ?? p.minRole) : p.minRole;
+    if (old && old.content.trim() === ch.content.trim()) {
+      if (old.minRole === minRole) return void unchanged++;
+      roleChanges++;
+    }
     const section = ch.section.startsWith("§0 Vorbemerkung") ? (old?.section ?? `§1 ${(p.title || docTitle || p.docName).slice(0, 40)}`) : ch.section;
     hunks.push({
-      id: uid("h"), section, minRole: p.minRole, oldChunkId: old?.id ?? null, oldDocName: old?.docName ?? null,
+      id: uid("h"), section, minRole, oldMinRole, oldChunkId: old?.id ?? null, oldDocName: old?.docName ?? null,
       oldSection: old?.section ?? null, oldContent: old?.content ?? null, newContent: ch.content,
     });
   });
@@ -190,6 +199,14 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
       id: uid("cf"), kind: "truncated", chunkId: "", docName: p.docName, section: "Dokumentumfang", quote: `${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
       message: `Dokument zu lang: nur die ersten ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten sind im Diff; der Rest fehlt (und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.`,
     });
+  const lowered = hunks.filter((h) => h.oldMinRole && ROLE_RANK[h.minRole] < ROLE_RANK[h.oldMinRole]);
+  if (lowered.length) { // more people could read it after the merge: only an override with a reason releases it
+    const was = lowered.map((h) => h.oldMinRole!).reduce((x, y) => (ROLE_RANK[y] > ROLE_RANK[x] ? y : x));
+    conflicts.unshift({
+      id: uid("cf"), kind: "downgrade", chunkId: "", docName: p.docName, section: "Leserolle", quote: `${was} → ${p.minRole}`, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
+      message: `Leserolle wird herabgestuft: ${lowered.length} Abschnitt(e) bisher bis ${was}, künftig ab ${p.minRole} lesbar. Freigabe nur per Override mit Begründung.`,
+    });
+  }
   if (draft)
     conflicts.unshift({
       id: uid("cf"), kind: "draft", chunkId: "", docName: p.docName, section: "Dokumentstatus", quote: draft, similarity: 1, severity: "high", status: "open", ticketId: null, verifiedBy: "rules",
@@ -200,7 +217,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
   const diff: StagedDiff = {
     id: uid("diff"), title: (p.title || docTitle || p.docName).slice(0, 120), docName: p.docName, replacesDoc,
     author: authorLabel(a, p), uploadedAt: nowIso(),
-    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
+    summary: `${chunks.length > MAX_STAGE_CHUNKS ? `ABGESCHNITTEN: ${MAX_STAGE_CHUNKS} von ${chunks.length} Abschnitten · ` : ""}${hunks.length} geänderte/neue Chunk(s), ${unchanged} unverändert, ${roleChanges ? `${roleChanges} nur Rolle geändert, ` : ""}${conflicts.length} Konflikt(e) · Engine: ${LOCAL_ENGINE}`,
     sha256: sha256(hunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, conflicts,
   };
@@ -256,7 +273,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }
     const open = diff.conflicts.filter((c) => {
-      if (c.status === "open" || c.kind) return true; // draft or truncated: only an override releases it
+      if (c.status === "open" || c.kind) return true; // draft, truncated or downgrade: only an override releases it
       const ticket = c.ticketId ? db.tickets.find((t) => t.id === c.ticketId) : null;
       return !ticket || ticket.status !== "resolved";
     });

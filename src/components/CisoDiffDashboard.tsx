@@ -357,7 +357,7 @@ function StageModal({
   const [targetDoc, setTargetDoc] = useState("");
   const [newText, setNewText] = useState("");
   const [replaces, setReplaces] = useState("");
-  const [minRole, setMinRole] = useState<Role>("L1");
+  const [minRole, setMinRole] = useState<Role | null>(null); // chosen on purpose, never preset
   const [phase, setPhase] = useState<"form" | "scanning" | "done">("form");
   const [step, setStep] = useState(0);
   const [result, setResult] = useState<{ diff: StagedDiff; stats: StageStats; served?: string } | null>(null);
@@ -366,7 +366,7 @@ function StageModal({
 
   useEffect(() => {
     if (open) {
-      setTab("file"); setFile(null); setTitle(""); setTargetDoc(""); setNewText(""); setReplaces(""); setMinRole("L1");
+      setTab("file"); setFile(null); setTitle(""); setTargetDoc(""); setNewText(""); setReplaces(""); setMinRole(null);
       setPhase("form"); setStep(0); setResult(null); setError(null);
     }
   }, [open]);
@@ -386,7 +386,7 @@ function StageModal({
     setFile(f);
   };
 
-  const canSubmit = tab === "file" ? !!file : title.trim().length >= 3 && targetDoc.trim().length >= 3 && newText.trim().length >= 10;
+  const canSubmit = !!minRole && (tab === "file" ? !!file : title.trim().length >= 3 && targetDoc.trim().length >= 3 && newText.trim().length >= 10);
 
   const submit = async () => {
     setError(null);
@@ -397,7 +397,7 @@ function StageModal({
         ? await (() => {
             const fd = new FormData();
             fd.set("file", file!);
-            fd.set("minRole", minRole);
+            fd.set("minRole", minRole!);
             if (replaces.trim()) fd.set("replaces", replaces.trim());
             return callApiForm<{ diff: StagedDiff; stats: StageStats; served?: string }>("stage_file", fd, token);
           })()
@@ -492,7 +492,7 @@ function StageModal({
           <datalist id="live-docs">{docs.map((d) => <option key={d} value={d} />)}</datalist>
 
           <div>
-            <div className="mb-1 text-xs font-medium text-faint">Min Role (RBAC-Stufe der neuen Chunks)</div>
+            <div className="mb-1 text-xs font-medium text-faint">Min Role (RBAC-Stufe der neuen Chunks, bitte wählen)</div>
             <div role="radiogroup" aria-label="Min Role" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
               {(["L1", "L2", "L3"] as Role[]).map((r) => {
                 const disabled = ROLE_RANK[r] > ROLE_RANK[role];

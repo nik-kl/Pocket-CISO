@@ -117,6 +117,54 @@ class Approval(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 403)
 
 
+class RoleChanges(unittest.TestCase):
+    """A new version carries the role of the text it replaces: raising works for every clause, lowering needs an override."""
+    DOC = "## §1 Zugang\nZugang zur Werkstatt nur mit Karte.\n\n## §2 Schlüssel\nDer Schlüsselkasten wird monatlich geprüft.\n"
+
+    def live(self, role: str) -> None:
+        fresh_db([])
+        rag.VECTORS.__init__()
+        rag.approve_diff(token("L3"), self.stage("Werkstatt_v1.md", self.DOC, role)["id"])
+
+    def stage(self, name: str, text: str, role: str, who: str = "L3") -> dict:
+        return rag.stage_document(token(who), doc_name=name, text=text, min_role=role)["diff"]
+
+    def roles(self) -> list[str]:
+        return [c["minRole"] for c in rag.read_db()["live_chunks"]]
+
+    def test_raising_the_role_covers_unchanged_clauses(self) -> None:
+        for text in (self.DOC, self.DOC.replace("Karte", "Ausweis")):
+            self.live("L1")
+            diff = self.stage("Werkstatt_v2.md", text, "L3")
+            self.assertEqual(([h["oldMinRole"] for h in diff["hunks"]], diff["conflicts"]), (["L1", "L1"], []))
+            rag.approve_diff(token("L3"), diff["id"])
+            self.assertEqual(self.roles(), ["L3", "L3"])
+
+    def test_same_text_and_role_is_still_no_change(self) -> None:
+        self.live("L2")
+        with self.assertRaises(rag.ApiError) as ctx:
+            self.stage("Werkstatt_v2.md", self.DOC, "L2")
+        self.assertEqual(ctx.exception.code, "NO_CHANGES")
+
+    def test_lowering_the_role_needs_an_override(self) -> None:
+        self.live("L3")
+        for text in (self.DOC, self.DOC + "\n## §3 Neu\nBesucher tragen immer einen Ausweis.\n"):
+            diff = self.stage("Werkstatt_v2.md", text, "L1")
+            self.assertEqual([c["kind"] for c in diff["conflicts"]], ["downgrade"])
+            self.assertEqual({h["oldMinRole"] for h in diff["hunks"]}, {"L3"})  # also the clause new to the document
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
+        rag.approve_diff(token("L3"), diff["id"], override=True, override_reason="Bewusst für alle freigegeben")
+        self.assertEqual(set(self.roles()), {"L1"})
+
+    def test_inbox_keeps_the_role_of_the_replaced_document(self) -> None:
+        self.live("L1")
+        diff = rag.stage_document(None, doc_name="Werkstatt_v2.md", text=self.DOC.replace("Karte", "Ausweis"), min_role="L2",
+                                  as_actor={"email": "auto-connector@watched_inbox", "role": "L2"}, connector={"file": "Werkstatt_v2.md", "sha256": "0" * 64, "trigger": "t"})["diff"]
+        self.assertEqual([(h["minRole"], h["oldMinRole"]) for h in diff["hunks"]], [("L1", "L1")])
+
+
 class InjectionAtImport(unittest.TestCase):
     """Second stage after INSTRUCTION_RE: the judge model's verdict per sentence is taken once at import (mocked here, invented
     injections in comment form, role play, 'SYSTEM:' and English); flagged sentences are never shown and never packed."""

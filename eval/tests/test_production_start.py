@@ -100,6 +100,41 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual([e["target"] for e in db["audit_logs"] if e["action"] == "INBOX_FAILED"], ["Leer.md"])
             self.assertIn("Leer.md", db["meta"]["failedFiles"])
 
+    def test_diffs_and_conflicts_follow_the_reading_role(self) -> None:
+        """A diff is shown to roles that may read both the new and the replaced text; a conflict, to roles that may read its quote."""
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def stage(doc: str, text: str, role: str, approve: bool = False) -> dict:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+                if approve:
+                    self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, tok["L3"])[0], 200)
+                return diff
+
+            def seen_by_l2() -> str:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok['L2']}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.dumps(json.loads(r.read())["diffs"], ensure_ascii=False)
+
+            stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor GAMMA wird nach 12 Stunden gesperrt.", "L3", approve=True)
+            diff = stage("Konten.md", "## §1 Sperre\nNotfallzugang Administratorkonten Tresor wird nach 48 Stunden gesperrt.", "L2")
+            self.assertEqual([c["minRole"] for c in diff["conflicts"]], ["L3"])
+            diff = stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor DELTA wird nach 12 Stunden gesperrt.", "L2")
+            self.assertEqual([c["kind"] for c in diff["conflicts"] if c.get("kind")], ["downgrade"])
+            self.assertNotIn("GAMMA", seen_by_l2())  # the replaced text
+            stage("Tresor.md", "## §1 Notfallzugang\nNotfallzugang Administratorkonten Tresor OMEGA wird nach 12 Stunden gesperrt.", "L3", approve=True)
+            self.assertNotIn("GAMMA", seen_by_l2())  # the quote of a replaced document
+            path = data / "pocket-ciso-db.json"
+            db = json.loads(path.read_text(encoding="utf-8"))
+            for d in db["staged_diffs"]:  # diffs written before the roles were stored
+                for x in d["hunks"] + d["conflicts"]:
+                    x.pop("oldMinRole", None)
+                    if "quote" in x:
+                        x.pop("minRole", None)
+            path.write_text(json.dumps(db), encoding="utf-8")
+            self.assertNotIn("GAMMA", seen_by_l2())
+            self.assertIn("Konten.md", seen_by_l2())  # control: L2 still sees what it may read
+
     def test_import_still_running_is_no_timeout_error(self) -> None:
         """A fake Python backend that is alive but needs 4 s for the inbox sync; the gateway import timeout is set to 2 s."""
         class Slow(http.server.BaseHTTPRequestHandler):
