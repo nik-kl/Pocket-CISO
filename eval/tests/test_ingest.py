@@ -77,6 +77,33 @@ class DocxLimits(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual([x for x in lines if x][:4], ["| breit |", "|---|", "| oben | b |", "| oben | c |"])
 
+    def test_repeated_table_text_is_limited(self) -> None:
+        cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+        long, row = "wort " * 20_000, "<w:tr>" + cell("<w:vMerge/>", "") + cell("", "c") + "</w:tr>"
+        merged = "<w:tbl><w:tr>" + cell('<w:vMerge w:val="restart"/>', long) + cell("", "b") + "</w:tr>" + row * 4000 + "</w:tbl>"
+        for name, data in (("a.docx", self.docx(merged)), ("a.md", f"| {long} | b |\n|---|---|\n{'| x | y |' + chr(10)}".encode() + b"| x | y |\n" * 4000)):
+            with self.subTest(name), self.assertRaises(rag.ApiError) as ctx:
+                rag.chunk_document(parse_document(name, data))
+            self.assertEqual(ctx.exception.status, 413)
+
+    def test_many_styles_and_short_lines(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        import io
+        doc, out = Document(), io.BytesIO()
+        for n in range(6000):
+            doc.styles.element.append(parse_xml(f'<w:style {nsdecls("w")} w:type="paragraph" w:styleId="S{n}"><w:name w:val="heading {n % 9 + 1}"/></w:style>'))
+            doc.element.body.insert(n, parse_xml(f'<w:p {nsdecls("w")}><w:pPr><w:pStyle w:val="S{n}"/></w:pPr><w:r><w:t>Titel</w:t></w:r></w:p>'))
+        doc.save(out)
+        for name, data in (("a.docx", out.getvalue()), ("a.md", b"Wort\n" * 60_000)):
+            with self.subTest(name):
+                started = time.monotonic()
+                text = parse_document(name, data)
+                rag.chunk_document(text)
+                self.assertLess(time.monotonic() - started, 3)
+                self.assertTrue(text.startswith("## Titel" if name == "a.docx" else "Wort"))
+
     def test_too_many_elements_are_refused(self) -> None:
         for body in ("<w:p/>" * 3_100_000, "<w:p/>" * 50_001):
             with self.assertRaises(rag.ApiError) as ctx:

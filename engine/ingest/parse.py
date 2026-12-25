@@ -533,14 +533,28 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-def _docx_paragraph_line(p: Any, styles: dict[str | None, str]) -> str:
+def _docx_style_names(doc: Any) -> tuple[dict[str, str], str]:
+    """Paragraph styles, id → name, and the name of the default one; read once: python-docx searches the whole style sheet per lookup."""
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.styles import BabelFish
+
+    names: dict[str, str] = {}
+    default = ""
+    for s in doc.styles.element.style_lst:
+        name = BabelFish.internal2ui(s.name_val or "")
+        if s.type == WD_STYLE_TYPE.PARAGRAPH:
+            names.setdefault(s.styleId, name)
+            if s.default:
+                default = name
+    return names, default
+
+
+def _docx_paragraph_line(p: Any, styles: tuple[dict[str, str], str]) -> str:
     txt = p.text.strip()
     if not txt:
         return ""
-    style_id = p._p.style  # looked up once per style: a lookup searches the whole style sheet
-    if style_id not in styles:
-        styles[style_id] = (p.style.name if p.style is not None else "") or ""
-    style = styles[style_id]
+    names, default = styles
+    style = names.get(p._p.style, default)
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
@@ -555,6 +569,7 @@ def _docx_table_lines(table: Any) -> list[str]:
     from docx.table import _Cell
 
     rows: list[list[str]] = []
+    size = 0
     above: dict[int, str] = {}  # grid column → text of the cell that a vertical merge continues
     for tr in table._tbl.tr_lst:  # not row.cells: merged cells are resolved in one pass
         cells: list[str] = []
@@ -563,6 +578,9 @@ def _docx_table_lines(table: Any) -> list[str]:
             if tc.vMerge != "continue" or col not in above:
                 above[col] = re.sub(r"\s+", " ", _Cell(tc, table).text).replace("|", "\\|").strip()
             cells.append(above[col])
+            size += len(above[col])
+            if size > MAX_UNZIPPED_BYTES:  # a merged cell repeats its text in every row
+                raise ApiError(413, "DOCX_TOO_LARGE", "DOCX-Tabelle ist zu groß. Bitte das Dokument teilen.")
             col += tc.grid_span
         rows.append(cells)
     if not rows:
@@ -585,7 +603,7 @@ def _docx_to_text(data: bytes) -> str:
     if sum(1 for _ in body.iter("{*}p")) > MAX_DOCX_PARAGRAPHS:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Absätze. Bitte das Dokument teilen.")
     lines: list[str] = []
-    styles: dict[str | None, str] = {}
+    styles = _docx_style_names(doc)
     for child in body.iterchildren():
         if child.tag.endswith("}p"):
             lines.append(_docx_paragraph_line(Paragraph(child, doc), styles))

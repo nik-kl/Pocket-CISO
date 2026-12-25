@@ -5,8 +5,8 @@ import re
 import unicodedata
 from typing import Any
 
-from ..config import MAX_CHUNK_CHARS
-from .parse import PAGE_FOOTER
+from ..config import ApiError, MAX_CHUNK_CHARS
+from .parse import MAX_UNZIPPED_BYTES, PAGE_FOOTER
 from ..search.normalize import INVISIBLE, split_sentences
 
 
@@ -72,7 +72,7 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if buf:
             joined = buf[0]
             for nxt in buf[1:]:  # "Endgeräte-" + "Richtlinie" (line-break hyphen) → "Endgeräte-Richtlinie"
-                joined = joined + nxt if re.search(r"\w-$", joined) and nxt[:1].isalpha() else f"{joined} {nxt}"
+                joined = joined + nxt if re.search(r"\w-$", joined[-2:]) and nxt[:1].isalpha() else f"{joined} {nxt}"
             paras.append(joined)
             buf.clear()
 
@@ -113,12 +113,16 @@ def _table_statements(rows: list[str], label: str) -> list[str]:
     header = _split_cells(rows[0]) if has_header else []
     body = rows[2:] if has_header else rows
     out: list[str] = []
+    size = 0
     for row in body:
         if _is_separator(row):
             continue
         pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(_split_cells(row)) if cell]
         if pairs:
             out.append(f"Tabelle [{label}]: {' | '.join(pairs).rstrip('.;')}.")
+            size += len(out[-1])
+            if size > MAX_UNZIPPED_BYTES:  # label and header are repeated for every row
+                raise ApiError(413, "TOO_LARGE", "Tabelle ist zu groß. Bitte das Dokument teilen.")
     return out
 
 
