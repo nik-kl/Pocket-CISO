@@ -456,6 +456,13 @@ class DocumentNames(unittest.TestCase):
         self.assertIn("const DOC_NAME_RE = /^[\\p{L}\\p{N}_.\\-&,() ]{3,120}$/u;", ts)
         self.assertIn('re.sub(r"[^\\w.\\-&,() ]", "_", base)', (ROOT / "engine" / "ingest" / "parse.py").read_text(encoding="utf-8"))
 
+    def test_same_topic_of_another_house_is_another_series(self) -> None:
+        """A name where each side has a word of its own is another document: it must never replace the sections of the first."""
+        self.assertFalse(rag.same_series("Tierpark_IT-Hausordnung.pdf", "Freibad_IT-Hausordnung.pdf"))
+        self.assertFalse(rag.same_series("Zoo Hausordnung Nord.docx", "Zoo Hausordnung Süd.docx"))
+        self.assertTrue(rag.same_series("Zoo_Hausordnung_v1.pdf", "Zoo Hausordnung v2 final.docx"))
+        self.assertTrue(rag.same_series("Zoo Hausordnung.pdf", "Zoo Hausordnung überarbeitet.pdf"))
+
     def test_legacy_underscore_name_is_the_same_series(self) -> None:
         self.assertTrue(rag.same_series("Business Impact Analyse _BIA_ _ Kritikalitätskatalog 2026.pdf", "Business Impact Analyse (BIA) & Kritikalitätskatalog 2026.pdf"))
         self.assertTrue(rag.same_series("Richtlinie für IAM_ Endgeräte _ Wechselmedien.pdf", "Richtlinie für IAM, Endgeräte & Wechselmedien.pdf"))

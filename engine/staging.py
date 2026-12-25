@@ -29,8 +29,10 @@ def series_tokens(name: str) -> set[str]:
 
 
 def same_series(a: str, b: str) -> bool:
+    """Versions of one document by name. When each name has a word the other lacks (another house, site, department), they are
+    two documents: a wrong match would replace every section of the first one."""
     sa, sb = series_tokens(a), series_tokens(b)
-    return bool(sa and sb) and len(sa & sb) / len(sa | sb) >= 0.5
+    return bool(sa and sb) and (sa <= sb or sb <= sa) and len(sa & sb) / len(sa | sb) >= 0.5
 
 
 # Document status: the lifecycle values that mean "not released" (draft, under review / awaiting approval, explicitly not

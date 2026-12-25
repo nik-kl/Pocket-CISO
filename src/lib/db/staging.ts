@@ -99,7 +99,9 @@ export function sameSeries(a: string, b: string): boolean {
   const sa = seriesTokens(a);
   const sb = seriesTokens(b);
   if (!sa.size || !sb.size) return false;
-  return [...sa].filter((t) => sb.has(t)).length / new Set([...sa, ...sb]).size >= 0.5;
+  const common = [...sa].filter((t) => sb.has(t)).length;
+  if (common < Math.min(sa.size, sb.size)) return false; // each name has a word of its own: two documents (same as same_series in Python)
+  return common / Math.max(sa.size, sb.size) >= 0.5;
 }
 
 /* ── Pipeline A core: chunk → align to series → diff → conflicts ── */
