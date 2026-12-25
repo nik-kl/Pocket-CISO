@@ -467,6 +467,22 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual([v["intact"] for v in post({"action": "history"}, tok["L3"])[1]["versions"]], [True, False])
             self.assertIn("wurde verändert", check())
 
+    def test_draft_of_a_withdrawn_document_is_stale(self) -> None:
+        """It adds one section and names the unchanged one nowhere: approved alone it would be a fragment (engine: test_history.py)."""
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            tok = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            v1 = "## §1 Zugang\nDer Tresor wird jeden Abend verschlossen."
+
+            def stage(name: str, text: str) -> str:
+                return post({"action": "stage_policy", "title": "Test", "targetDoc": name, "newText": text, "minRole": "L3"}, tok)[1]["diff"]["id"]
+
+            def approve(diff: str) -> tuple:
+                return post({"action": "approve", "diffId": diff, "override": True, "overrideReason": "für den Test freigegeben"}, tok)
+            self.assertEqual(approve(stage("Tresor_v1.md", v1))[0], 200)
+            diff = stage("Tresor_v2.md", v1 + "\n\n## §2 Schlüssel\nSchlüssel liegen beim Empfang.")
+            self.assertEqual(post({"action": "withdraw", "docName": "Tresor_v1.md", "reason": "Ersatzlos gestrichen"}, tok)[0], 200)
+            self.assertEqual(approve(diff)[1]["code"], "STALE_DIFF")
+
     def test_old_text_in_waiting_and_rejected_diffs_is_for_l3(self) -> None:
         """A diff and a conflict quote the text of their time; once that text is out of force (here: raised to L3), only L3 reads it."""
         with self.gateway(ev.PASSWORDS) as (post, data):

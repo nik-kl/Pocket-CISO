@@ -287,7 +287,9 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     ].some(({ id, content }) => {
       const current = db.live_chunks.find((c) => c.id === id);
       return !current || (content !== null && current.content !== content);
-    }) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
+    }) || ( // replaced or withdrawn since: the draft does not list the unchanged sections, alone it is a fragment
+      !!diff.replacesDoc && !db.live_chunks.some((c) => c.docName === diff.replacesDoc)
+    ) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
       !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") &&
       db.live_chunks.some((c) => c.updatedAt > diff.uploadedAt && sameSeries(c.docName, diff.docName))
     );

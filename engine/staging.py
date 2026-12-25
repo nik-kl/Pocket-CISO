@@ -143,6 +143,8 @@ def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     now = {c["id"]: c for c in live}
     if any(h.get("oldChunkId") and now.get(h["oldChunkId"], {}).get("content") != h.get("oldContent") for h in diff["hunks"]):
         return True
+    if diff.get("replacesDoc") and not any(c["docName"] == diff["replacesDoc"] for c in live):  # withdrawn: the draft does not list the unchanged sections, alone it is a fragment
+        return True
     return any(i not in now for i in diff.get("removedChunkIds", []))
 
 

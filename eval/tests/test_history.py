@@ -53,6 +53,15 @@ class History(unittest.TestCase):
         rag.approve_diff(token("L3"), diff, override_reason="Der Inhalt ist jetzt für alle bestimmt")  # with a reason, on the record
         self.assertIn("Leserolle L1 trotz zurückgezogener Fassung bis L3 (Begründung: Der Inhalt", rag.read_db()["audit_logs"][-1]["detail"])
 
+    def test_draft_of_a_withdrawn_document_is_stale(self) -> None:
+        """The draft adds one section and names the unchanged ones nowhere: approved alone it would be a fragment."""
+        diff = self.stage("Passwort_v2.md", V1 + "\n## §3 Tresor\nDer Tresor wird jeden Abend verschlossen.\n")
+        with locked_db() as db:  # the gateway withdraws v1 meanwhile
+            db["live_chunks"] = []
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), diff, True, "für den Test freigegeben")
+        self.assertEqual(ctx.exception.code, "STALE_DIFF")
+
     def test_withdrawal_while_an_import_runs(self) -> None:
         """The import read the document before it was withdrawn: it must not come back into force through the import."""
         def withdraw(*_: object) -> None:
