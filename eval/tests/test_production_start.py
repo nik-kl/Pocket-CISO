@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -160,6 +161,62 @@ class ProductionStart(unittest.TestCase):
             del db["meta"]["auditAnchor"]
             path.write_text(json.dumps(db), encoding="utf-8")
             self.assertFalse(post({"action": "export_report"}, tok[1])[1]["report"]["chain"]["valid"])
+
+    def test_new_password_ends_the_sessions_of_that_role(self) -> None:
+        with tempfile.TemporaryDirectory() as keep:
+            fixed = {"POCKET_CISO_DATA_DIR": keep}
+            with self.gateway(ev.PASSWORDS, **fixed) as (post, _):
+                tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            with self.gateway(ev.PASSWORDS, **fixed) as (post, _):  # an ordinary restart ends nothing
+                self.assertEqual([post({"action": "export_report"}, tok[r])[0] for r in ("L2", "L3")], [200, 200])
+            new = {**ev.PASSWORDS, "L3": "another-l3-password-xyz"}
+            with self.gateway(new, **fixed) as (post, _):
+                self.assertEqual([post({"action": "reject", "diffId": "x", "reason": "Test"}, tok["L3"])[0], post({"action": "export_report"}, tok["L2"])[0]], [403, 200])
+                fresh = post({"action": "authenticate", "role": "L3", "password": new["L3"]})[1]["token"]
+                self.assertEqual(post({"action": "reject", "diffId": "x", "reason": "Test"}, fresh)[0], 404)  # allowed again: only the diff is missing
+            db = (Path(keep) / "pocket-ciso-db.json").read_text(encoding="utf-8")
+            self.assertNotIn(new["L3"], db)
+
+    def test_live_texts_are_compared_with_the_audit_log(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            valid = lambda: post({"action": "export_report"}, l3)[1]["report"]["chain"]["valid"]
+            path = data / "pocket-ciso-db.json"
+
+            def approve(doc: str, text: str) -> None:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": "L2"}, l3)[1]["diff"]
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, l3)[0], 200)
+
+            def edit(change) -> None:
+                db = json.loads(path.read_text(encoding="utf-8"))
+                change(db)
+                path.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+
+            self.assertTrue(valid())
+            approve("Besucher.md", "Besucher „melden“ sich\tam Empfang an – immer.")
+            self.assertTrue(valid())
+
+            def as_before_the_check(db: dict) -> None:  # an older database: the chain is intact but records no texts
+                for e in db["audit_logs"]:
+                    e["detail"] = e["detail"].split("Bestand ")[0]
+                db["audit_logs"], old, db["meta"]["nextAudit"] = [], db["audit_logs"], 1
+                db["meta"].pop("auditAnchor")
+                for e in old:
+                    if e["action"] != "LIVE_BASELINE":
+                        helpers.rag.append_audit(db, e["actor"], e["role"], e["action"], e["target"], e["status"], e["detail"])
+            with unittest.mock.patch("engine.store.auth_secret", return_value=ev.SECRET):
+                edit(as_before_the_check)
+            self.assertTrue(valid())  # recorded once at the first start
+            db = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([e["action"] for e in db["audit_logs"]].count("LIVE_BASELINE"), 1)
+            self.assertEqual(helpers.rag.store.recorded_live_hash(db), helpers.rag.store.live_hash(db["live_chunks"]))  # both engines hash alike
+
+            edit(lambda db: db["live_chunks"][0].update(minRole="L1"))
+            self.assertFalse(valid())
+            approve("Garage.md", "Die Garage schließt am Abend.")
+            self.assertFalse(valid())  # a later approval does not cover it up
+            edit(lambda db: db["live_chunks"][0].update(minRole="L2"))
+            self.assertFalse(valid())  # the approval above went unrecorded; a backup restores a valid state
 
     def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:  # Node engine, mirrors FirstImport
         with self.gateway(ev.PASSWORDS) as (post, _):

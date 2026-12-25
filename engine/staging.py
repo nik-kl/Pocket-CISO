@@ -15,7 +15,7 @@ from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
 from .search.normalize import INSTRUCTION_RE, fold, numbers_of, split_sentences
-from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vectors, file_lock, locked_db, read_db, write_db
+from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vectors, file_lock, live_hash, locked_db, read_db, recorded_live_hash, write_db
 
 
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
@@ -528,6 +528,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                 h["minRole"] = min_role
             role_note = f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
+        unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0
         ts = now_iso()
         with VECTORS.lock:
@@ -574,5 +575,6 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         else:
             resolution = "keine Konflikte"
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
-                     f"{len(diff['hunks'])} Chunk(s) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}")
+                     f"{len(diff['hunks'])} Chunk(s) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
+                     + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

@@ -11,6 +11,7 @@ import httpx
 from unittest import mock
 
 from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, token
+from engine import store
 from engine.config import CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DB_PATH, INBOX_DIR
 
 
@@ -215,6 +216,22 @@ class FirstImport(unittest.TestCase):
         again = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n\n## §2 Ausweis\nBesucher tragen einen Ausweis.\n")
         rag.approve_diff(token("L3"), again)  # staged again: a new version that replaces the first
         self.assertEqual(sorted(c["section"] for c in rag.read_db()["live_chunks"]), ["§1 Empfang", "§2 Ausweis"])
+
+    def test_approval_records_the_live_texts(self) -> None:
+        db = rag.read_db()
+        rag.append_audit(db, "system@pocket-ciso", "SYSTEM", "LIVE_BASELINE", "x", "INFO", f"Bestand {store.live_hash([])}")
+        rag.write_db(db)
+        rag.approve_diff(token("L3"), self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n"))
+        db = rag.read_db()
+        self.assertEqual(store.recorded_live_hash(db), store.live_hash(db["live_chunks"]))
+
+    def test_session_from_before_a_new_password_is_refused(self) -> None:
+        db = rag.read_db()
+        db["meta"]["passwordMarks"] = {"L3": {"mark": "x", "since": int(time.time() * 1000)}}  # written by the gateway
+        rag.write_db(db)
+        with self.assertRaises(rag.ApiError):
+            rag.check_role(token("L3"), "L3")
+        rag.check_role(token("L2"), "L2")
 
     def test_missing_vectors_do_not_hide_a_conflict(self) -> None:
         a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n")

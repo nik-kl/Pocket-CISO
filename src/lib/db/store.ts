@@ -3,7 +3,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import crypto from "crypto";
 import { type DiffHunk, type LiveChunk, type Role, type StagedDiff } from "../mock-store";
-import { appendAudit } from "./audit";
+import { appendAudit, recordLiveBaseline, recordedLiveHash } from "./audit";
 import { applyCredentialPolicy, configuredPasswordHash, ensureAuthSecret } from "./credentials";
 import { COLLECTION, DATA_DIR, DB_PATH, DEMO_MODE, Db, DbDamaged, INITIALIZED_PATH, Meta, ago, g, nowIso, sha256 } from "./types";
 
@@ -146,12 +146,14 @@ async function load(): Promise<Db> {
     const beforeMigration = JSON.stringify(parsed);
     const db = migrate(parsed);
     applyCredentialPolicy(db);
+    if (recordedLiveHash(db) === null) recordLiveBaseline(db); // once, for a database from before this check
     if (beforeMigration !== JSON.stringify(db)) await persist(db);
     return db;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     if (!DEMO_MODE && (await wasInitialized())) throw new DbDamaged("DB_MISSING", `Datenbank fehlt, obwohl der Datenordner schon benutzt wurde: ${DB_PATH}`);
     const db = DEMO_MODE ? seedDb() : emptyDb();
+    recordLiveBaseline(db);
     console.warn(`[pocket-ciso] Neue ${DEMO_MODE ? "Demo-" : "leere "}Datenbank angelegt: ${DB_PATH}. Bei einem bestehenden System ist der Datenordner falsch eingestellt.`);
     await persist(db);
     return db;

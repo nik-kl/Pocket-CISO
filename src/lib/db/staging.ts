@@ -1,6 +1,6 @@
 // SERVER ONLY. Pipeline A (local, md/txt): document series, conflicts, staging, approval/merge and rejection.
 import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, type StagedDiff } from "../mock-store";
-import { appendAudit } from "./audit";
+import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
 import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
@@ -317,6 +317,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
       roleNote = `; Leserolle ${stagedRole} → ${minRole}${overrideNote ? ` (Begründung: ${overrideNote})` : ""}`;
     }
 
+    const unchangedLive = recordedLiveHash(db) === liveHash(db); // else the mismatch stays visible: nothing new is recorded
     let superseded = 0;
     const ts = nowIso();
     const removed = new Set(diff.removedChunkIds ?? []);
@@ -344,7 +345,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }

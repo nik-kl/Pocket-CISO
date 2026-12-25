@@ -104,9 +104,35 @@ npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http
 ```
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
-Das Gateway lauscht nur auf `127.0.0.1`, damit niemand unverschlüsselt am Proxy vorbeikommt (läuft der Proxy auf einem
-anderen Rechner: `npx next start -H <interne Adresse>`).
-Vor das Gateway gehört ein Reverse Proxy mit TLS (`TRUST_PROXY=1`; der Proxy muss `X-Forwarded-For` überschreiben).
+
+Ein neues Rollenpasswort gilt nach dem Neustart des Gateways und beendet alle laufenden Sitzungen dieser Rolle.
+
+### Zugriff aus dem Firmennetz
+
+Das Gateway lauscht nur auf `127.0.0.1`. Andere Rechner greifen über einen Reverse Proxy mit TLS auf demselben Rechner zu,
+z. B. Caddy mit diesem `Caddyfile`:
+
+```
+https://pocket-ciso.firma.intern {
+	tls /pfad/zertifikat.pem /pfad/schluessel.pem
+	reverse_proxy 127.0.0.1:3000
+}
+```
+
+1. DNS-Namen auf den Rechner zeigen lassen und ein Zertifikat der Firmen-CA einsetzen. Ohne Firmen-CA: `tls internal`; dann
+   muss das Stammzertifikat von Caddy auf jedem Arbeitsplatz als vertrauenswürdig eingetragen werden.
+2. `TRUST_PROXY=1` in die `.env`, sonst teilen sich alle Nutzer ein Limit für Anfragen und Fehlversuche. Der Proxy muss
+   `X-Forwarded-For` überschreiben; Caddy tut das ohne weitere Einstellung.
+3. In der Firewall nur den TLS-Port öffnen, nur für das interne Netz. Die Ports 3000 (Gateway), 8000 (Engine) und der des
+   LLM-Servers bleiben zu.
+4. Ruhezustand des Rechners abschalten.
+
+Andere Proxys brauchen eine Anfragegröße von mindestens 11 MB und eine Wartezeit von 900 s (Importe). Läuft der Proxy auf einem
+anderen Rechner: `npm run start -- -H <interne Adresse>` und den Port 3000 per Firewall nur für den Proxy öffnen; diese Strecke
+ist unverschlüsselt.
+
+L1 hat keine Anmeldung: Wer die Adresse erreicht, liest alle L1-Dokumente. L2 und L3 haben je **ein** gemeinsames Passwort,
+das Audit-Log nennt deshalb die Rolle und nicht die Person.
 
 ## 7. Health-Check
 

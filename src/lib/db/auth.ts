@@ -29,7 +29,8 @@ function verifyToken(secret: string, token: string | null): Role | null {
 
 export function actorFor(db: Db, token: string | null): Actor {
   const valid = verifyToken(authSecret(), token);
-  const role = valid && !db.meta.revokedTokens?.[sha256(token!)] ? valid : "L1";
+  const ended = valid && (db.meta.revokedTokens?.[sha256(token!)] || Number(token!.split(".")[1]) - TOKEN_TTL_MS < (db.meta.passwordMarks?.[valid]?.since ?? 0));
+  const role = valid && !ended ? valid : "L1";
   return { email: db.users.find((u) => u.role === role)!.email, role };
 }
 

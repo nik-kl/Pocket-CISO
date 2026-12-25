@@ -2,7 +2,7 @@
 import crypto from "crypto";
 import { type AuditLog, type AuditStatus } from "../mock-store";
 import { authSecret } from "./credentials";
-import { Db, GENESIS, nowIso, sha256 } from "./types";
+import { COLLECTION, Db, GENESIS, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Audit trail (hash chain) ───────────────────────── */
 
@@ -38,6 +38,23 @@ export function appendAudit(
   return entry;
 }
 
+// Everything a reader or the role filter relies on; byte-identical to live_hash in engine/store.py.
+export const liveHash = (db: Db): string =>
+  sha256(JSON.stringify([...db.live_chunks].sort((x, y) => (x.id < y.id ? -1 : 1)).map((c) => [c.id, c.docName, c.section, c.minRole, c.content, c.updatedAt, c.approvedBy ?? null, c.instr ?? null])));
+
+// The live texts as the audit chain last recorded them (baseline or approval).
+export function recordedLiveHash(db: Db): string | null {
+  for (let i = db.audit_logs.length - 1; i >= 0; i--) {
+    const e = db.audit_logs[i];
+    const m = e.action === "APPROVED_AND_MERGED" || e.action === "LIVE_BASELINE" ? /Bestand ([0-9a-f]{64})$/.exec(e.detail) : null;
+    if (m) return m[1];
+  }
+  return null;
+}
+
+export const recordLiveBaseline = (db: Db) =>
+  void appendAudit(db, { actor: "system@pocket-ciso", role: "SYSTEM", action: "LIVE_BASELINE", target: COLLECTION, status: "INFO", detail: `${db.live_chunks.length} Abschnitte erstmals festgehalten; Bestand ${liveHash(db)}` });
+
 export function verifyChain(logs: AuditLog[]) {
   let prev = GENESIS;
   for (const l of logs) {
@@ -54,5 +71,6 @@ export function verifyAudit(db: Db) {
   const head = db.audit_logs.at(-1)?.hash ?? GENESIS;
   const gapless = db.meta.nextAudit === db.audit_logs.length + 1; // numbers are consecutive from 1
   if (!gapless || db.meta.auditAnchor !== anchorOf(db.audit_logs.length, head)) return { valid: false, entries: chain.entries, brokenAt: "ANCHOR" as string | null };
+  if (recordedLiveHash(db) !== liveHash(db)) return { valid: false, entries: chain.entries, brokenAt: "RICHTLINIENTEXTE" as string | null };
   return chain;
 }
