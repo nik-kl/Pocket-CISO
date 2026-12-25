@@ -82,6 +82,15 @@ class Heuristics(unittest.TestCase):
         self.assertEqual(self.weight("Wann öffnet die Kantine für Gäste?", "Kantine"), 1.0)
         self.assertEqual(self.weight("When does the canteen open for guests?", "canteen"), 1.0)
 
+    def test_umlaut_in_the_question_meets_a_name_spelled_out(self) -> None:
+        fresh_db([("Moewenau_Hausordnung.md", "§1 Lärm", "L1", "Ab 22 Uhr gilt Nachtruhe."),
+                  ("Seehof.md", "§1 Lärm", "L1", "Ab 23 Uhr gilt Nachtruhe."), ("Seehof.md", "§2 Lage", "L1", "Der Bus fährt nach Möwenau.")])
+        view = rag.lexical_index(rag.read_db()).view("L1")  # "Möwenau" itself also occurs, so typo tolerance does not help
+        for word in ("Möwenau", "Mo\u0308wenau", "Moewenau"):  # typed, decomposed (macOS), spelled out
+            qt = rag.key_terms(f"Ab wann gilt in {word} Nachtruhe?", view)
+            name = next(k for k in qt.keys if k.surface in ("mowenau", "moewenau"))
+            self.assertTrue(any(a <= view.idx.ctx_terms[0] for a in name.alts), word)
+
     def test_question_types(self) -> None:
         f = rag.fold
         self.assertTrue(rag.VALUE_Q.search(f("Wie viele Gäste passen in die Kantine?")))

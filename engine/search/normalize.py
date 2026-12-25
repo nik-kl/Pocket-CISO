@@ -51,13 +51,13 @@ ABBREV = frozenset("z b bzw ca inkl exkl nr art abs max min mind ggf evtl vgl u 
 
 def split_sentences(text: str) -> list[str]:
     """Sentence spans; generated table statements ("Tabelle [§…]: …") always start a new span."""
-    pieces = re.split(r"\s+(?=Tabelle \[)", text)
+    pieces = re.split(r"(?<!\s)\s+(?=Tabelle \[)", text)
     if len(pieces) > 1:
         return [s for p in pieces for s in split_sentences(p)]
     out: list[str] = []
     start = 0
     for m in SENT_BREAK.finditer(text):
-        before = text[start : m.start()]
+        before = text[max(start, m.start() - 40) : m.start()]  # both checks look at the last word only
         word = re.search(r"([A-Za-zÄÖÜäöüß]+)\.$", before)
         if word and (word.group(1).lower() in ABBREV or len(word.group(1)) == 1):
             continue

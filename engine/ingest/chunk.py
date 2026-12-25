@@ -6,12 +6,13 @@ import unicodedata
 from typing import Any
 
 from ..config import MAX_CHUNK_CHARS
-from .parse import PAGE_FOOTER
+from .parse import PAGE_FOOTER, TextBudget
 from ..search.normalize import INVISIBLE, split_sentences
 
 
-HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+?)\s*$")
+# the title is taken whole and trimmed in code: linear on long lines
+HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+)$", re.S)
+HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+)$", re.S)
 HEAD_NUM = re.compile(r"^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÄÖÜ][^.!?;:]{2,80})\s*$")
 # "2 Stunden", "250.000 EUR", "36 Stunden": KPI values in tables/boxes, not numbered headings (their value would leave the chunk text).
 QUANTITY_TITLE = re.compile(r"^(stunden?|minuten?|tage[n]?|werktage[n]?|wochen?|monate[n]?|jahre[n]?|sekunden?|prozent|zeichen|versuche[n]?|mal|eur|euro|mb|gb|tb)\b", re.I)
@@ -25,6 +26,12 @@ NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$")
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
 
+def _md_title(raw: str) -> str:
+    """Markdown heading text without its closing "##"."""
+    text = raw.strip()
+    return text.rstrip("#").rstrip() or text
+
+
 def _pack(paragraphs: list[str]) -> list[str]:
     pieces: list[str] = []
     for p in paragraphs:
@@ -33,10 +40,15 @@ def _pack(paragraphs: list[str]) -> list[str]:
             continue
         cur = ""
         for s in split_sentences(p) or [p]:
-            while len(s) > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
-                cut = max(s.rfind(" ", 0, MAX_CHUNK_CHARS), 0) or MAX_CHUNK_CHARS  # no space (−1): cut at the limit
-                pieces.append(s[:cut].strip())
-                s = s[cut:].strip()
+            at = 0
+            while len(s) - at > MAX_CHUNK_CHARS:  # hard wrap pathological sentences at word boundaries
+                cut = s.rfind(" ", at, at + MAX_CHUNK_CHARS)
+                cut = cut if cut > at else at + MAX_CHUNK_CHARS  # no space (−1): cut at the limit
+                pieces.append(s[at:cut].strip())
+                at = cut
+                while s[at : at + 1].isspace():
+                    at += 1
+            s = s[at:]
             if cur and len(cur) + 1 + len(s) > MAX_CHUNK_CHARS:
                 pieces.append(cur)
                 cur = s
@@ -63,10 +75,10 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
 
     def flush() -> None:
         if buf:
-            joined = buf[0]
+            parts = buf[:1]
             for nxt in buf[1:]:  # "Endgeräte-" + "Richtlinie" (line-break hyphen) → "Endgeräte-Richtlinie"
-                joined = joined + nxt if re.search(r"\w-$", joined) and nxt[:1].isalpha() else f"{joined} {nxt}"
-            paras.append(joined)
+                parts.append(nxt if re.search(r"\w-$", parts[-1][-2:]) and nxt[:1].isalpha() else f" {nxt}")
+            paras.append("".join(parts))
             buf.clear()
 
     for ln in lines:
@@ -85,6 +97,10 @@ TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
+def _is_separator(row: str) -> bool:
+    return bool(TABLE_SEP.match(re.sub(r"\s+", " ", row)))  # linear on long lines
+
+
 def _split_cells(row: str) -> list[str]:
     cells = re.split(r"(?<!\\)\|", row.strip().strip("|"))
     return [c.replace("\\|", "|").replace("**", "").replace("`", "").strip() for c in cells]
@@ -96,22 +112,23 @@ def _cell_pair(header: list[str], i: int, cell: str) -> str:
     return cell
 
 
-def _table_statements(rows: list[str], label: str) -> list[str]:
+def _table_statements(rows: list[str], label: str, budget: TextBudget) -> list[str]:
     """Markdown table → one self-contained statement per data row: 'Tabelle [§2 Titel]: Spalte: Wert | Spalte: Wert.'"""
-    has_header = len(rows) >= 2 and bool(TABLE_SEP.match(rows[1]))
+    has_header = len(rows) >= 2 and _is_separator(rows[1])
     header = _split_cells(rows[0]) if has_header else []
     body = rows[2:] if has_header else rows
     out: list[str] = []
     for row in body:
-        if TABLE_SEP.match(row):
+        if _is_separator(row):
             continue
         pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(_split_cells(row)) if cell]
         if pairs:
+            budget.take(len(label) + sum(map(len, pairs)))
             out.append(f"Tabelle [{label}]: {' | '.join(pairs).rstrip('.;')}.")
     return out
 
 
-def _section_paragraphs(lines: list[str], label: str) -> list[str]:
+def _section_paragraphs(lines: list[str], label: str, budget: TextBudget) -> list[str]:
     """Body lines of one section → paragraphs; table blocks become row statements, in document order."""
     paras: list[str] = []
     text: list[str] = []
@@ -122,7 +139,7 @@ def _section_paragraphs(lines: list[str], label: str) -> list[str]:
         text.clear()
 
     def flush_table() -> None:
-        paras.extend(_table_statements(table, label))
+        paras.extend(_table_statements(table, label, budget))
         table.clear()
 
     for ln in lines:
@@ -139,8 +156,11 @@ def _section_paragraphs(lines: list[str], label: str) -> list[str]:
 
 def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
+    text, budget = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""), TextBudget()
+    for at in range(0, len(text), 100_000):  # counted before it is built: NFKC can turn one character into many
+        budget.take(len(unicodedata.normalize("NFKC", text[at : at + 100_000])))
     # PDF ligatures (ﬁ → fi); no invisible format characters in stored text
-    text = unicodedata.normalize("NFKC", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")).translate(INVISIBLE)
+    text = unicodedata.normalize("NFKC", text).translate(INVISIBLE)
     lines_in = [ln for ln in text.split("\n") if not PAGE_FOOTER.search(ln)]
     # "1. Host & VLAN Isolation" inside a §-structured document is a list/table item, not a heading
     explicit = any(HEAD_MD.match(ln) or HEAD_PARA.match(ln) for ln in lines_in)
@@ -162,13 +182,13 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
         md = HEAD_MD.match(line)
         if md:
             if len(md.group(1)) == 1 and title is None and not sections:
-                title = md.group(2).strip()
+                title = _md_title(md.group(2))
                 continue
-            start(md.group(2).strip())
+            start(_md_title(md.group(2)))
             continue
         pm = HEAD_PARA.match(line)
         if pm:
-            start(pm.group(2), pm.group(1))
+            start(pm.group(2).strip(), pm.group(1))
             continue
         nm = None if explicit else HEAD_NUM.match(line)
         if nm and is_quantity_heading(nm.group(1), nm.group(2)):
@@ -183,8 +203,9 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
 
     chunks: list[dict[str, str]] = []
     for sec in sections:
-        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}")) if len(p) >= 15]
+        parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}", budget)) if len(p) >= 15]
         for k, content in enumerate(parts, start=1):
             suffix = f" (Teil {k})" if k > 1 else ""
+            budget.take(len(sec["title"]) + len(content))
             chunks.append({"section": f"§{sec['number']} {sec['title']}{suffix}", "number": sec["number"], "content": content})
     return title, chunks

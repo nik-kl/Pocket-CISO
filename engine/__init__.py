@@ -7,6 +7,7 @@ embeddings + the lexical index in data/vectors.json. This module is the public i
 from .config import ApiError, DATA_DIR, LLM_KEEP_ALIVE, LLM_NUM_CTX, MAX_UPLOAD_BYTES, now_iso, sha256, VERSION
 from .llm import engine_label, OLLAMA
 from .store import append_audit, check_role, read_db, VECTORS, write_db
+from .ingest.isolated import parse_upload, stop_reading
 from .ingest.parse import parse_document, safe_doc_name
 from .ingest.chunk import chunk_document
 from .search.normalize import analyze, cistem, fold, INSTRUCTION_RE, Vocab
