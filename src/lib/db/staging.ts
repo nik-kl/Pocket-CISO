@@ -77,9 +77,17 @@ function detectConflicts(db: Db, text: string, ignoreChunkIds: string[], ignoreD
 
 const GENERIC_NAME_WORDS = new Set(["policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"]);
 
-function seriesTokens(name: string): Set<string> {
+// Words of a file name without version, year and status; also those of names that say only "Handbuch" or "Policy" (mirrors name_words in engine/staging.py).
+function nameWords(name: string): Set<string> {
   const stem = name.replace(/\.[A-Za-z0-9]{1,5}$/, "").toLowerCase();
-  return new Set(stem.split(/[^a-z0-9äöüß]+/).filter((t) => t && !/^v?\d+(\.\d+)*$/.test(t) && !["final", "draft", "entwurf"].includes(t) && !GENERIC_NAME_WORDS.has(t)));
+  return new Set(stem.split(/[^a-z0-9äöüß]+/).filter((t) => t && !/^v?\d+(\.\d+)*$/.test(t) && !["final", "draft", "entwurf"].includes(t)));
+}
+
+const seriesTokens = (name: string) => new Set([...nameWords(name)].filter((t) => !GENERIC_NAME_WORDS.has(t)));
+
+export function sameWords(a: string, b: string): boolean {
+  const [x, y] = [nameWords(a), nameWords(b)];
+  return x.size === y.size && [...x].every((t) => y.has(t));
 }
 
 // Document status (mirrors engine/staging.py NOT_RELEASED / release_status): lifecycle values meaning "not released".
@@ -96,6 +104,7 @@ function releaseStatus(docName: string, title: string, text: string): string | n
 }
 
 export function sameSeries(a: string, b: string): boolean {
+  if (a.toLowerCase() === b.toLowerCase()) return true;
   const sa = seriesTokens(a);
   const sb = seriesTokens(b);
   if (!sa.size || !sb.size) return false;
