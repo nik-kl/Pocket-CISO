@@ -8,14 +8,32 @@ interface DocChunk {
 }
 
 const MAX_CHUNK = 600;
-const HEAD_MD = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
-const HEAD_PARA = /^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+?)\s*$/;
+// the title is taken whole and trimmed in code: linear on long lines
+const HEAD_MD = /^\s{0,3}(#{1,6})\s+([\s\S]+)$/;
+const HEAD_PARA = /^\s*§\s*(\d+(?:\.\d+)*)\.?\s+([\s\S]+)$/;
 const HEAD_NUM = /^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÄÖÜ][^.!?;:]{2,80})\s*$/;
 // "2 Stunden", "250.000 EUR", "36 Stunden": KPI values in tables/boxes, not numbered headings (mirrors is_quantity_heading in engine/ingest/chunk.py).
 const QUANTITY_TITLE = /^(stunden?|minuten?|tage[n]?|werktage[n]?|wochen?|monate[n]?|jahre[n]?|sekunden?|prozent|zeichen|versuche[n]?|mal|eur|euro|mb|gb|tb)\b/i;
 const isQuantityHeading = (number: string, title: string) => /^\d{1,3}(\.\d{3})+$/.test(number) || QUANTITY_TITLE.test(title.trim());
 const NUM_TITLE = /^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$/;
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
+
+// Cuts characters from both ends in one pass, linear on long lines.
+function trimSet(s: string, isCut: (c: string) => boolean): string {
+  let from = 0;
+  let to = s.length;
+  while (from < to && isCut(s[from])) from++;
+  while (to > from && isCut(s[to - 1])) to--;
+  return s.slice(from, to);
+}
+
+/** Markdown heading text without its closing "##". */
+function mdTitle(raw: string): string {
+  const text = raw.trim();
+  let to = text.length;
+  while (to > 0 && text[to - 1] === "#") to--;
+  return text.slice(0, to).trimEnd() || text;
+}
 
 const splitSentences = (t: string) => t.split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„"(])/).map((x) => x.trim()).filter(Boolean);
 
@@ -80,13 +98,15 @@ const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const splitCells = (row: string) =>
   row.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").replace(/\*\*|`/g, "").trim());
 
+const isSeparator = (row: string) => TABLE_SEP.test(row.replace(/\s+/g, " ")); // linear on long lines
+
 function tableStatements(rows: string[], label: string): string[] {
-  const hasHeader = rows.length >= 2 && TABLE_SEP.test(rows[1]);
+  const hasHeader = rows.length >= 2 && isSeparator(rows[1]);
   const header = hasHeader ? splitCells(rows[0]) : [];
   const body = hasHeader ? rows.slice(2) : rows;
   const out: string[] = [];
   for (const row of body) {
-    if (TABLE_SEP.test(row)) continue;
+    if (isSeparator(row)) continue;
     const pairs: string[] = [];
     splitCells(row).forEach((cell, i) => {
       if (!cell) return;
@@ -138,22 +158,22 @@ export function chunkDocument(raw: string): { title: string | null; chunks: DocC
       n = m[1];
       t = m[2];
     }
-    cur = { number: n ?? String(sections.length + 1), title: t.replace(/^[\s#*:]+|[\s#*:]+$/g, "") || "Abschnitt", lines: [] };
+    cur = { number: n ?? String(sections.length + 1), title: trimSet(t, (c) => "#*:".includes(c) || !c.trim()) || "Abschnitt", lines: [] };
     sections.push(cur);
   };
   for (const line of text.split("\n")) {
     const md = HEAD_MD.exec(line);
     if (md) {
       if (md[1].length === 1 && title === null && !sections.length) {
-        title = md[2].trim();
+        title = mdTitle(md[2]);
         continue;
       }
-      start(md[2].trim());
+      start(mdTitle(md[2]));
       continue;
     }
     const pm = HEAD_PARA.exec(line);
     if (pm) {
-      start(pm[2], pm[1]);
+      start(pm[2].trim(), pm[1]);
       continue;
     }
     const nm = HEAD_NUM.exec(line);

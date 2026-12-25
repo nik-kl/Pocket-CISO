@@ -1,9 +1,11 @@
 """Parsing and chunking: generated PDFs (layout tables, rows without blank lines), Markdown chunker, document names."""
 from __future__ import annotations
 
+import time
 import unittest
 
 from helpers import ROOT, fresh_db, make_pdf, rag, token
+from engine.ingest.parse import parse_document
 
 
 class Chunker(unittest.TestCase):
@@ -37,6 +39,18 @@ class Chunker(unittest.TestCase):
     def test_chunking_is_deterministic(self) -> None:
         text = (ROOT / "dummy-data" / "comp_1_policy-samples" / "docs" / "Passwort_Richtlinie_v4.md").read_text(encoding="utf-8")
         self.assertEqual(rag.chunk_document(text), rag.chunk_document(text))
+
+    def test_heading_with_closing_hashes_and_padding(self) -> None:
+        title, chunks = rag.chunk_document("# Titel ##  \n## §1 Zweck  ##\nBackups laufen täglich.\n§ 2  Regeln \t\nBackups laufen täglich.\n## C#\nBackups laufen täglich.\n")
+        self.assertEqual((title, [c["section"] for c in chunks]), ("Titel", ["§1 Zweck", "§2 Regeln", "§3 C"]))
+
+    def test_long_runs_are_split_in_linear_time(self) -> None:
+        run = " " * 50_000
+        for text in (f"# a{run}b", f"# a{'#' * 50_000}b", f"§1 a{run}b", f"| a |\n|{run}x|", f"<p{run}x", "A. " * 50_000):
+            with self.subTest(text[:8]):
+                started = time.monotonic()
+                rag.chunk_document(parse_document("a.md", text.encode()))
+                self.assertLess(time.monotonic() - started, 3)
 
 
 class PdfLayoutTables(unittest.TestCase):

@@ -10,8 +10,9 @@ from .parse import PAGE_FOOTER
 from ..search.normalize import INVISIBLE, split_sentences
 
 
-HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+?)\s*$")
+# the title is taken whole and trimmed in code: linear on long lines
+HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+)$", re.S)
+HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+)$", re.S)
 HEAD_NUM = re.compile(r"^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÄÖÜ][^.!?;:]{2,80})\s*$")
 # "2 Stunden", "250.000 EUR", "36 Stunden": KPI values in tables/boxes, not numbered headings (their value would leave the chunk text).
 QUANTITY_TITLE = re.compile(r"^(stunden?|minuten?|tage[n]?|werktage[n]?|wochen?|monate[n]?|jahre[n]?|sekunden?|prozent|zeichen|versuche[n]?|mal|eur|euro|mb|gb|tb)\b", re.I)
@@ -23,6 +24,12 @@ def is_quantity_heading(number: str, title: str) -> bool:
 
 NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$")
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+
+
+def _md_title(raw: str) -> str:
+    """Markdown heading text without its closing "##"."""
+    text = raw.strip()
+    return text.rstrip("#").rstrip() or text
 
 
 def _pack(paragraphs: list[str]) -> list[str]:
@@ -85,6 +92,10 @@ TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
+def _is_separator(row: str) -> bool:
+    return bool(TABLE_SEP.match(re.sub(r"\s+", " ", row)))  # linear on long lines
+
+
 def _split_cells(row: str) -> list[str]:
     cells = re.split(r"(?<!\\)\|", row.strip().strip("|"))
     return [c.replace("\\|", "|").replace("**", "").replace("`", "").strip() for c in cells]
@@ -98,12 +109,12 @@ def _cell_pair(header: list[str], i: int, cell: str) -> str:
 
 def _table_statements(rows: list[str], label: str) -> list[str]:
     """Markdown table → one self-contained statement per data row: 'Tabelle [§2 Titel]: Spalte: Wert | Spalte: Wert.'"""
-    has_header = len(rows) >= 2 and bool(TABLE_SEP.match(rows[1]))
+    has_header = len(rows) >= 2 and _is_separator(rows[1])
     header = _split_cells(rows[0]) if has_header else []
     body = rows[2:] if has_header else rows
     out: list[str] = []
     for row in body:
-        if TABLE_SEP.match(row):
+        if _is_separator(row):
             continue
         pairs = [_cell_pair(header, i, cell) for i, cell in enumerate(_split_cells(row)) if cell]
         if pairs:
@@ -162,13 +173,13 @@ def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
         md = HEAD_MD.match(line)
         if md:
             if len(md.group(1)) == 1 and title is None and not sections:
-                title = md.group(2).strip()
+                title = _md_title(md.group(2))
                 continue
-            start(md.group(2).strip())
+            start(_md_title(md.group(2)))
             continue
         pm = HEAD_PARA.match(line)
         if pm:
-            start(pm.group(2), pm.group(1))
+            start(pm.group(2).strip(), pm.group(1))
             continue
         nm = None if explicit else HEAD_NUM.match(line)
         if nm and is_quantity_heading(nm.group(1), nm.group(2)):

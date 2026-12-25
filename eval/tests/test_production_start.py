@@ -88,6 +88,18 @@ class ProductionStart(unittest.TestCase):
             status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
             self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
 
+    def test_long_runs_are_split_in_linear_time(self) -> None:  # Node engine, mirrors test_ingest.py
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            run = " " * 20_000
+            (inbox / "Lang.md").write_text(f"# a{run}b\n§1 a{run}b\nBackups laufen täglich.\n\n| a |\n|{run}x|\n\n" + "A. " * 20_000, encoding="utf-8")
+            l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+            started = time.monotonic()
+            status, body = post({"action": "sync_inbox"}, l2)
+            self.assertEqual((status, len(body["report"]["staged"])), (200, 1), body["report"])
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_broken_inbox_file_is_handled_and_audited_once(self) -> None:  # Node engine, mirrors engine/inbox.py
         with self.gateway(ev.PASSWORDS) as (post, data):
             inbox = data.parent / "inbox"

@@ -82,10 +82,14 @@ def parse_document(filename: str, data: bytes) -> str:
 # Intranet/HTML exports leave entities and line-break tags ("&nbsp;", "&amp;", "<br>"); text tables come as Markdown pipe
 # tables with blank lines between rows and wrapped cells, or as ASCII tables without outer pipes ("a | b" over "---+---").
 # Both are normalised to one Markdown table so the chunker writes one "Spalte: Wert" statement per row.
-HTML_BREAK = re.compile(r"<\s*(?:br|/p|p)\s*/?\s*>", re.I)
+HTML_BREAK = re.compile(r"<\s*(?:br|/p|p)\s*(?:/\s*)?>", re.I)
 PIPE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 MD_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
 ASCII_SEP = re.compile(r"^\s*[-=]{3,}(?:\s*[+|]\s*[-=]{3,})+\s*$")
+
+
+def _is_md_sep(line: str) -> bool:
+    return bool(MD_SEP.match(re.sub(r"\s+", " ", line)))  # linear on long lines
 
 
 def _clean_text(text: str) -> str:
@@ -136,7 +140,7 @@ def _text_tables(text: str) -> str:
     out: list[str] = []
     i = 0
     while i < len(lines):
-        if not (PIPE_ROW.match(lines[i]) and i + 1 < len(lines) and MD_SEP.match(lines[i + 1])):
+        if not (PIPE_ROW.match(lines[i]) and i + 1 < len(lines) and _is_md_sep(lines[i + 1])):
             out.append(lines[i])
             i += 1
             continue
@@ -151,7 +155,7 @@ def _text_tables(text: str) -> str:
                 k = j
                 while k < len(lines) and not lines[k].strip():
                     k += 1
-                if k < len(lines) and PIPE_ROW.match(lines[k]) and len(_cells(lines[k])) == n and not MD_SEP.match(lines[k]):
+                if k < len(lines) and PIPE_ROW.match(lines[k]) and len(_cells(lines[k])) == n and not _is_md_sep(lines[k]):
                     gaps, j = True, k
                     if groups[-1]:
                         groups.append([])

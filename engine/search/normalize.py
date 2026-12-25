@@ -57,7 +57,7 @@ def split_sentences(text: str) -> list[str]:
     out: list[str] = []
     start = 0
     for m in SENT_BREAK.finditer(text):
-        before = text[start : m.start()]
+        before = text[max(start, m.start() - 40) : m.start()]  # both checks look at the last word only
         word = re.search(r"([A-Za-zÄÖÜäöüß]+)\.$", before)
         if word and (word.group(1).lower() in ABBREV or len(word.group(1)) == 1):
             continue
