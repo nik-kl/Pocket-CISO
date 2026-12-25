@@ -137,6 +137,8 @@ def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     """The live version is no longer the one this draft was compared with."""
     if "base" in diff and _base(live, diff["baseDocs"]) != diff["base"]:
         return True
+    if "submitted" not in diff and diff.get("replacesDoc") and not same_name(diff["replacesDoc"], diff["docName"]):
+        return True  # of an older version, which chose the document by its name
     now = {c["id"]: c for c in live}
     if any(h.get("oldChunkId") and now.get(h["oldChunkId"], {}).get("content") != h.get("oldContent") for h in diff["hunks"]):
         return True
@@ -307,6 +309,27 @@ def stage_author_label(actor: dict[str, str], claimed: str | None, trusted: bool
     return (claimed if trusted else f"{base} · angegeben: {claimed}")[:120]
 
 
+def _sentences(text: str) -> set[str]:
+    """Whole sentences, no left-over heading or single word; without the label of a table row: it holds the number of the section."""
+    found = {re.sub(r"^Tabelle \[[^\]]*\]: ", "", " ".join(s.split())) for s in split_sentences(text)}
+    return {s for s in found if len(re.findall(r"\w+", s)) >= 3}
+
+
+def source_role(text: str, vec: Any, match: dict[str, Any] | None, sections: list[dict[str, Any]], vecs: dict[str, Any], align: float) -> str | None:
+    """The role that protects a text in the document it comes from, wherever it stands there now: that of the same text, else the highest
+    of the section it replaces, of every similar one and of the sentences it takes over (a section split in two, or two put together)."""
+    same = [c["minRole"] for c in sections if c["content"].strip() == text.strip()]
+    if not same:
+        mine = _sentences(text)
+        taken: dict[str, str] = {}  # a sentence is readable from the lowest role it stands at
+        for c in sections:
+            for s in mine & _sentences(c["content"]):
+                taken[s] = min(taken.get(s, "L3"), c["minRole"])
+        same = [*taken.values(), *([match["minRole"]] if match else []),
+                *(c["minRole"] for c in sections if vec is not None and c["id"] in vecs and float(np.dot(vec, vecs[c["id"]])) >= align)]
+    return max(same, default=None)
+
+
 def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
     """Of every submitted section until the draft is released or rejected: read by approval_conflicts and a new comparison."""
     with VECTORS.lock:
@@ -314,6 +337,12 @@ def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
         if VECTORS.engine == eid:
             VECTORS.vecs |= {f"stg:{i}": v for i, v in stg.items()}
             VECTORS.save()
+
+
+def _downgrade(doc_name: str, n: int, was: str, now: str) -> dict[str, Any]:
+    return {"id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {now}", "minRole": was,
+            "message": f"Leserolle wird herabgestuft: {n} Abschnitt(e) bisher ab {was}, künftig ab {now} lesbar. Freigabe nur per Override mit Begründung.",
+            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
 
 
 def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, Any]], live: list[dict[str, Any]], eid: str,
@@ -333,8 +362,9 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     pairs: list[tuple[float, int, int]] = []
     for i, ch in enumerate(chunks):
         for j, old in enumerate(series):
-            if number(ch["section"]) and number(ch["section"]) == number(old["section"]):
-                pairs.append((2.0 + (old["content"].strip() == ch["content"].strip()), i, j))  # two documents may both have a § 1
+            same_text, same_number = old["content"].strip() == ch["content"].strip(), bool(number(ch["section"])) and number(ch["section"]) == number(old["section"])
+            if same_text or same_number:  # the text first: a new § 1 moves every number after it
+                pairs.append((2.0 * same_text + same_number + 1, i, j))
             elif old["id"] in vecs:
                 sim = float(np.dot(vecs[f"stg:{ch['id']}"], vecs[old["id"]]))
                 if sim >= prm["align"]:
@@ -352,11 +382,12 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     series_roles = sorted((c["minRole"] for c in series), key=ROLE_RANK.__getitem__)
     for i, ch in enumerate(chunks):
         old = series[match[i]] if i in match else None
-        # role that protects this text today: the replaced chunk's; a clause new to an existing document: the document's lowest
-        old_role = old["minRole"] if old else series_roles[0] if series_roles else None
+        # role that protects this text today; a clause new to an existing document: the document's lowest
+        source = source_role(ch["content"], vecs.get(f"stg:{ch['id']}"), old, series, vecs, prm["align"])
+        old_role = source or (series_roles[0] if series_roles else None)
         role = min_role  # the inbox names no role: a new version keeps the role of what it replaces
         if by_inbox and series_roles:
-            role = old["minRole"] if old else series_roles[-1]
+            role = source or series_roles[-1]
         section = ch["section"]
         if section.startswith("§0 Vorbemerkung"):  # headingless text inherits the replaced chunk's section (or the title)
             section = old["section"] if old else f"§1 {title[:40]}"
@@ -424,10 +455,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
     if lowered:  # more people could read it after the merge: only an override with a reason releases it
         was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
-        conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {min_role}", "minRole": was,
-            "message": f"Leserolle wird herabgestuft: {len(lowered)} Abschnitt(e) bisher bis {was}, künftig ab {min_role} lesbar. Freigabe nur per Override mit Begründung.",
-            "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
+        conflict_list.insert(0, _downgrade(doc_name, len(lowered), was, min_role))
     if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
@@ -444,10 +472,10 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
 
     before = {c["chunkId"]: c for c in diff.get("conflicts", []) if c["chunkId"]}
     for c in conflict_list:  # compared again: a ticket stays with its conflict
-        if c["chunkId"] in before:
-            c |= {k: before[c["chunkId"]][k] for k in ("id", "status", "ticketId")}
+        if (old_one := before.get(c["chunkId"])) and old_one.get("hunkId") == c["hunkId"]:
+            c |= {k: old_one[k] for k in ("id", "status", "ticketId", "ticketResolved") if k in old_one}
     said, valid = {c["chunkId"] for c in conflict_list}, {c["id"] for c in live if c["docName"] != old_doc}
-    conflict_list += [c for i, c in before.items() if i in valid - said and c.get("hunkId") in {None, *(h["id"] for h in hunks)}]
+    conflict_list += [c for i, c in before.items() if i in valid - said and c.get("hunkId") in {h["id"] for h in hunks}]
     diff |= {
         "replacesDoc": old_doc, "baseDocs": base_docs, "base": base,
         "summary": (f"ABGESCHNITTEN: {cut} · " if cut else "") + ai_note + scan_note + f"{len(hunks)} geänderte/neue Abschnitt(e), {unchanged} unverändert, " + (f"{role_changes} nur Rolle geändert, " if role_changes else "") + (f"{renamed} nur Überschrift geändert, " if renamed else "") + (f"{len(removed_chunk_ids)} entfallen, " if removed_chunk_ids else "") + f"{len(conflict_list)} Konflikt(e) · Engine: {engine_label(eid)}",
@@ -661,6 +689,11 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]]) -> list
                     "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
                 }
+    # the submitter could not see that this text is protected here: L3 is told once
+    rose = [(h, r) for h in diff["hunks"] if (r := source_role(h["newContent"], vecs.get(f"stg:{h['id']}"), None, [c for c in live if c["docName"] in own], vecs, params_for(VECTORS.engine or "")["align"])) and r > h["minRole"]]
+    was = max((r for _, r in rose), default="L1")
+    if was > max((c.get("minRole", "L1") for c in diff["conflicts"] if c.get("kind") == "downgrade"), default="L1"):
+        out["role"] = _downgrade(diff["docName"], len(rose), was, min(h["minRole"] for h, _ in rose))
     replaced = diff.get("replacesDoc")
     said = any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")])
     if unseen and not said and not same_name(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
@@ -780,7 +813,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         else:
             resolution = "keine Konflikte"
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
-                     f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
-                     + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else "")
+                     (f"{diff_id} freigegeben; {resolution}{role_note}" if "ownBeside" in diff  # L2 reads the audit: numbers would tell of sections above its role
+                      else f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
+                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else ""))
                      + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

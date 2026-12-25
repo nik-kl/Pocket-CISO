@@ -27,7 +27,7 @@ def safe_doc_name(name: str) -> str:
     base = Path(unicodedata.normalize("NFC", name).replace("\\", "/")).name.strip()
     base = re.sub(r"[^\w.\-&,() ]", "_", base)[:120]  # keeps "IAM, Endgeräte & Wechselmedien (v2).pdf" readable
     if not re.search(r"\.[A-Za-z0-9]{1,5}$", base):
-        base += ".txt"
+        base = base[:116] + ".txt"
     return base or "dokument.txt"
 
 
