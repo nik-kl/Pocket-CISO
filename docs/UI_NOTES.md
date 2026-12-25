@@ -72,3 +72,10 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
   die Antwort da ist. Erwartet: „wartet auf das Modell“, solange die Anfrage läuft.
 - `trace.overloaded: true` mit einem `note`-Segment: Es wurde keine Antwort geprüft, weil das Modell ausgelastet war. Bei `kind: "search"`
   zeigt die Oberfläche `note`-Segmente nicht, es sieht aus wie „keine bestätigte Antwort“. Erwartet: den Hinweis anzeigen.
+
+## 7. Alte Fassungen und Zurückziehen (nur Schnittstelle, noch keine Oberfläche)
+
+- `history` (L3): `versions[]` mit `docName`, `endedAt`, `endedBy`, `cause` (`replaced`/`withdrawn`), `replacedBy`, `intact`; mit `id` eine
+  Fassung samt `chunks`. `intact: false` heißt: Datei fehlt oder wurde verändert, als Fehler hervorheben.
+- `withdraw` (L3): `docName`, `reason` (≥ 10 Zeichen, sonst 400 `BAD_REASON`). Vorher bestätigen lassen: „wird aus allen Antworten entfernt“.
+- Neue Audit-Aktion `DOCUMENT_WITHDRAWN`.

@@ -185,7 +185,7 @@ curl -s http://127.0.0.1:8000/health
 ## 8. Sicherung
 
 Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
-(`pocket-ciso-db.json`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
+(`pocket-ciso-db.json`), alte Fassungen (`history/`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
 sich neu berechnen) und der Eingangsordner. Sichern im laufenden Betrieb, mit geladener `.env`:
 
 ```bash
@@ -249,6 +249,26 @@ Secret („Audit-Anker passt nicht“), ein veränderter Audit-Eintrag („Audit
 Richtliniensatz („Abschnitt mit falschem Inhalts-Hash“). Nicht erkennbar ohne Prüfsumme: veränderte Zahlen in einer
 weiterhin lesbaren `vectors.json` – im Zweifel die Datei löschen, sie wird beim Start neu berechnet. Die Frage in der
 Probe lief ohne Sprachmodell (Stufe 1).
+
+### Alte Fassungen und Zurückziehen
+
+Bei jeder Freigabe, die ein Dokument ändert, legt das System die bisherige Fassung vollständig unter `history/` ab. Der Eintrag im
+Audit-Log nennt den Hash der Datei, die Wiederherstellungsprüfung und die Sicherung prüfen ihn. Fehlt der Platz zum Ablegen, wird nicht
+freigegeben. Fassungen von vor dieser Version sind nicht vorhanden. Es wird nichts automatisch gelöscht.
+
+Alte Fassungen liest nur L3, auch wenn der Text früher für L1 galt. Zurückziehen kann nur L3, mit Begründung (mindestens 10 Zeichen).
+Das Dokument ist danach sofort in keiner Antwort mehr. Wieder in Kraft setzen: neu einreichen und freigeben. Liegt die Datei
+unverändert im Eingangsordner, wird sie nicht erneut eingereicht; eine geänderte Datei schon, dann als neues Dokument mit neu zu
+wählender Leserolle.
+
+Die Oberfläche hat dafür noch keine Knöpfe. Bis dahin über die Schnittstelle, mit dem Token aus `authenticate`:
+
+```bash
+api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$1"; }
+api '{"action":"history"}'                       # Liste, neueste zuerst
+api '{"action":"history","id":"<id aus der Liste>"}'   # mit Text
+api '{"action":"withdraw","docName":"Fuhrpark 2025.md","reason":"Ersatzlos gestrichen, Beschluss vom 12.1."}'
+```
 
 ## 9. Importdauer
 

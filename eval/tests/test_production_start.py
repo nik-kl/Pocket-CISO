@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -413,6 +416,56 @@ class ProductionStart(unittest.TestCase):
             path.unlink()
             self.assertEqual(post(question)[1]["code"], "DB_MISSING")
             self.assertFalse(path.exists())
+
+    def test_old_versions_and_withdrawal(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def release(text: str, role: str) -> None:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": "Tresor.md", "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"], "override": True, "overrideReason": "Fassung freigegeben"}, tok["L3"])[0], 200)
+
+            def everything_shown(token: str | None) -> str:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {token}"} if token else {})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    shown = [r.read().decode()]
+                question = {"action": "query", "question": "Nach wie vielen Stunden wird der Tresorzugang GAMMA gesperrt?"}
+                shown += [json.dumps(post(p, token)[1], ensure_ascii=False) for p in (question, {"action": "export_report"}, {"action": "history"})]
+                return "".join(shown)
+
+            release("## §1 Zugang\nDer Tresorzugang GAMMA wird nach 12 Stunden gesperrt.", "L1")
+            self.assertIn("GAMMA wird nach 12", everything_shown(None))  # control: a text in force is found
+            release("## §1 Zugang\nDer Tresorzugang OMEGA wird nach 48 Stunden gesperrt.", "L3")
+            for t in (None, tok["L2"]):  # raised to L3: the old version is out of reach too
+                self.assertNotIn("wird nach 12", everything_shown(t))
+                self.assertEqual(post({"action": "history"}, t)[0], 403)
+            [old] = post({"action": "history"}, tok["L3"])[1]["versions"]
+            self.assertEqual((old["intact"], old["cause"], old["docName"], "chunks" in old), (True, "replaced", "Tresor.md", False))
+            self.assertEqual(post({"action": "history", "id": old["id"]}, tok["L2"])[0], 403)
+            [full] = post({"action": "history", "id": old["id"]}, tok["L3"])[1]["versions"]
+            self.assertEqual([(c["minRole"], c["content"]) for c in full["chunks"]], [("L1", "Der Tresorzugang GAMMA wird nach 12 Stunden gesperrt.")])
+            self.assertEqual(post({"action": "history", "id": "../pocket-ciso-db"}, tok["L3"])[0], 404)
+
+            name = full["replacedBy"]
+            reason = "Ersatzlos gestrichen; alte Fassung " + "0" * 64  # free text that looks like a record
+            self.assertEqual(post({"action": "withdraw", "docName": name, "reason": reason}, tok["L2"])[0], 403)
+            self.assertEqual(post({"action": "withdraw", "docName": name, "reason": "kurz"}, tok["L3"])[1]["code"], "BAD_REASON")
+            self.assertEqual(post({"action": "withdraw", "docName": name, "reason": reason}, tok["L3"])[1].get("withdrawn"), 1)
+            self.assertEqual(post({"action": "withdraw", "docName": name, "reason": reason}, tok["L3"])[0], 404)
+            for t in (None, *tok.values()):
+                self.assertNotIn("wird nach 48", everything_shown(t))
+            versions = post({"action": "history"}, tok["L3"])[1]["versions"]
+            self.assertEqual([(v["cause"], v["intact"]) for v in versions], [("withdrawn", True), ("replaced", True)])
+
+            def check() -> str:  # the Python side reads the same records
+                env = {**os.environ, "POCKET_CISO_DATA_DIR": str(data), "POCKET_CISO_SECRET": ev.base_env(data.parent, "node")["POCKET_CISO_SECRET"]}
+                return subprocess.run([sys.executable, str(ev.ROOT / "eval" / "restore_check.py")], env=env, capture_output=True, text=True).stdout
+            self.assertIn("BESTANDEN", check())
+            self.assertNotIn("NICHT", check())
+            file = data / "history" / f"{old['id']}.json"
+            file.write_text(file.read_text(encoding="utf-8").replace("12 Stunden", "24 Stunden"), encoding="utf-8")
+            self.assertEqual([v["intact"] for v in post({"action": "history"}, tok["L3"])[1]["versions"]], [True, False])
+            self.assertIn("wurde verändert", check())
 
     def test_question_notices_a_changed_database_file(self) -> None:
         """The gateway parses the file before a question only when it changed; a lost or damaged one is still reported."""

@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
+from .history import archive
 from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
 from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
@@ -820,6 +821,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         with VECTORS.lock:
             VECTORS.reload()
             removed_ids = set(diff.get("removedChunkIds", []))
+            ending = removed_ids | {h["oldChunkId"] for h in diff["hunks"]}
+            old_version = archive(db["live_chunks"], {c["docName"] for c in db["live_chunks"] if c["id"] in ending} | {diff.get("replacesDoc")}, actor["email"], diff["docName"])
             for h in diff["hunks"]:
                 if h["oldChunkId"]:
                     before = len(db["live_chunks"])
@@ -865,6 +868,6 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
                      (f"{diff_id} freigegeben; {resolution}{role_note}" if "ownBeside" in diff  # L2 reads the audit: numbers would tell of sections above its role
                       else f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
-                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else ""))
+                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else "")) + old_version
                      + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

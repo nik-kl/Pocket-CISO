@@ -40,6 +40,19 @@ export interface LiveChunk {
   instr?: string[]; // sentences the Python engine's judge model classified as instructions to an AI system at import: never shown
 }
 
+// A version that is no longer in force (action "history", L3 only).
+export interface OldVersion {
+  id: string; // SHA-256 of the archived file, named by the audit entry
+  auditId: string;
+  intact: boolean; // false = the file is missing or was changed; then only the audit entry is known
+  docName: string;
+  endedAt: string;
+  endedBy: string;
+  cause: "replaced" | "withdrawn";
+  replacedBy: string | null;
+  chunks?: LiveChunk[]; // absent in the list
+}
+
 export interface ChunkFact {
   span: number; // sentence index inside the chunk content
   subject: string; // first table cell, empty for value sentences

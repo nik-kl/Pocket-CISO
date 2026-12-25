@@ -3,6 +3,7 @@ import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type Role, ty
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { chunkDocument } from "./chunk";
+import { archive } from "./history";
 import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
 import { Actor, COLLECTION, CONNECTOR_AUTHOR, Db, R, fail, isFail, nowIso, sha256, uid } from "./types";
@@ -332,6 +333,8 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     let superseded = 0;
     const ts = nowIso();
     const removed = new Set(diff.removedChunkIds ?? []);
+    const ending = new Set([...removed, ...diff.hunks.map((h) => h.oldChunkId)]);
+    const oldVersion = archive(db, [...db.live_chunks.filter((c) => ending.has(c.id)).map((c) => c.docName), ...(diff.replacesDoc ? [diff.replacesDoc] : [])], a.email, diff.docName);
     for (const h of diff.hunks) {
       if (h.oldChunkId) {
         const before = db.live_chunks.length;
@@ -356,7 +359,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     db.staged_diffs.splice(idx, 1);
     db.meta.liveVersion += 1;
     const resolution = open.length ? `Override (${open.length} Konflikt akzeptiert: ${open.map((c) => c.id).join(", ")}; Begründung: ${overrideNote})` : diff.conflicts.length ? `Konflikte per Sync-Ticket adressiert (${diff.conflicts.map((c) => c.ticketId).join(", ")})` : "keine Konflikte";
-    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "APPROVED_AND_MERGED", target: diff.docName, status: "SUCCESS", detail: `${diff.hunks.length} Chunk(s) live, ${superseded} ersetzt; ${resolution}${roleNote}${oldVersion}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, merged: diff.hunks.length, superseded, docName: diff.docName };
   });
 }

@@ -1,0 +1,60 @@
+"""Old versions at a Python approval; a withdrawn document is out of every answer although vectors and facts of it remain."""
+from __future__ import annotations
+
+import json
+import shutil
+import unittest
+from unittest import mock
+
+from helpers import fresh_db, rag, stub_llm, token
+from engine import history
+from engine.store import locked_db
+
+V1 = "## §1 Länge\nPasswörter müssen mindestens 12 Zeichen lang sein.\n\n## §2 Sperre\nKonten werden nach 5 Fehlversuchen gesperrt.\n"
+QUESTION = "Wie viele Zeichen muss ein Passwort haben?"
+
+
+class History(unittest.TestCase):
+    def setUp(self) -> None:
+        fresh_db([])
+        self.addCleanup(shutil.rmtree, history.HISTORY_DIR, True)
+        with locked_db() as db:
+            rag.append_audit(db, "system@pocket-ciso", "SYSTEM", "LIVE_BASELINE", "x", "INFO", f"Bestand {rag.store.live_hash([])}")
+        self.release("Passwort_v1.md", V1)
+
+    def stage(self, name: str, text: str) -> str:
+        return rag.stage_document(token("L3"), doc_name=name, text=text, min_role="L1")["diff"]["id"]
+
+    def release(self, name: str, text: str) -> None:
+        rag.approve_diff(token("L3"), self.stage(name, text), True, "für den Test freigegeben")
+
+    def test_the_whole_replaced_version_is_kept(self) -> None:
+        self.assertFalse(history.HISTORY_DIR.exists())  # a new document ends nothing
+        self.release("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))
+        db = rag.read_db()
+        entry = db["audit_logs"][-1]
+        old = json.loads((history.HISTORY_DIR / f"{history.RECORDED.search(entry['detail'])[1]}.json").read_text(encoding="utf-8"))
+        self.assertEqual((old["docName"], old["replacedBy"], old["endedBy"]), ("Passwort_v1.md", "Passwort_v2.md", entry["actor"]))
+        self.assertEqual(sorted(c["content"][:9] for c in old["chunks"]), ["Konten we", "Passwörte"])  # with the unchanged section
+        self.assertIn("12 Zeichen", json.dumps(old, ensure_ascii=False))
+        self.assertEqual((history.problem(db["audit_logs"]), rag.store.recorded_live_hash(db)), ("", rag.store.live_hash(db["live_chunks"])))
+
+    def test_no_approval_without_the_archive(self) -> None:
+        diff = self.stage("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))
+        before = rag.read_db()
+        with mock.patch("engine.history._atomic_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            rag.approve_diff(token("L3"), diff)
+        self.assertEqual(rag.read_db(), before)
+
+    def test_withdrawn_text_is_in_no_answer(self) -> None:
+        with stub_llm("JA"):
+            self.assertIn("12 Zeichen", json.dumps(rag.run_query(None, QUESTION), ensure_ascii=False))
+            self.assertTrue(rag.VECTORS.vecs)
+            with locked_db() as db:  # what the gateway does (src/lib/db/history.ts): vectors.json is not touched
+                db["live_chunks"] = []
+            for out in (rag.run_query(None, QUESTION), rag.run_fast(None, QUESTION)):
+                self.assertNotIn("12 Zeichen", json.dumps(out, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    unittest.main()
