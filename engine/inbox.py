@@ -12,7 +12,7 @@ from .config import (
 from .ingest.isolated import parse_upload
 from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
-from .staging import name_words, same_series, stage_document
+from .staging import drop_stale_connector_drafts, name_words, same_series, stage_document, stale_connector_draft
 from .store import append_audit, authorize, locked_db, read_db
 
 
@@ -30,8 +30,9 @@ def _inbox_files() -> list[Path]:
     )
 
 
-def _remember_ingested(file: str, digest: str) -> None:
+def _remember_ingested(file: str, digest: str, doc_name: str) -> None:
     with locked_db() as db:
+        drop_stale_connector_drafts(db, doc_name)
         db["meta"].setdefault("ingestedFiles", {})[file] = digest
 
 
@@ -39,6 +40,8 @@ def _remember_failed(file: str, digest: str, error: str) -> str:
     """The file itself is the problem: remembered with its hash and audited once, tried again only after it changes."""
     with locked_db() as db:
         db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error}
+        db["meta"].get("ingestedFiles", {}).pop(file, None)
+        drop_stale_connector_drafts(db, safe_doc_name(file))
         append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", error)
     return error
 
@@ -60,9 +63,11 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     digest = f"size:{size}" if big else hashlib.sha256(data).hexdigest()
 
     db = read_db()
-    if db["meta"].get("ingestedFiles", {}).get(name) == digest:
+    # a draft of this file compared with a live version that is gone: compared again; a rejected one is no longer pending and stays away
+    refresh = any(stale_connector_draft(d, doc_name, db["live_chunks"]) for d in db["staged_diffs"])
+    if not refresh and db["meta"].get("ingestedFiles", {}).get(name) == digest:
         return "skipped", "unverändert seit dem letzten Sync"
-    if any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
+    if not refresh and any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
         return "skipped", "bereits in der Staging-Queue"
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
@@ -81,7 +86,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
         )
     except ApiError as e:
         if e.code != "NO_CHANGES":
-            if e.status < 500 and e.status != 409:  # the file itself is the problem (a 5xx or a 409 may pass: Ollama down, live version changed); remembered and audited once
+            if e.status < 500 and (e.status != 409 or e.code == "NAME_TAKEN"):  # the file itself is the problem (a 5xx or another 409 may pass: Ollama down, live version changed); remembered and audited once
                 _remember_failed(name, digest, e.error)
             if e.code == "READING_INTERRUPTED":
                 INTERRUPTED[digest] = INTERRUPTED.get(digest, 0) + 1
@@ -89,7 +94,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
                     with locked_db() as db:
                         append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
             return "failed", e.error
-        _remember_ingested(name, digest)
+        _remember_ingested(name, digest, doc_name)
         return "skipped", "identisch mit der Live-Version"
     return "staged", result["diff"]
 

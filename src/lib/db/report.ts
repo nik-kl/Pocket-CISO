@@ -19,6 +19,9 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     const a = actorFor(db, token);
     const user = db.users.find((u) => u.role === a.role)!;
     const priv = ROLE_RANK[a.role] >= ROLE_RANK.L2;
+    // a version that only drops sections has no hunks: L3 decides on it, L2 sees it when it may read one of them
+    const onlyRemoves = new Set(db.staged_diffs.filter((d) => !d.hunks.length && (a.role === "L3" ||
+      db.live_chunks.some((c) => d.removedChunkIds?.includes(c.id) && canRead(a.role, c.minRole)))).map((d) => d.id));
     const visibleDiffs = priv
       ? db.staged_diffs
         .map((d) => {
@@ -26,10 +29,13 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
           const conflicts = d.conflicts.filter((c) => {
             const target = db.live_chunks.find((chunk) => chunk.id === c.chunkId)?.minRole;
             return !!c.kind || canRead(a.role, c.minRole ?? target ?? "L3", target); // a replaced target keeps its role
-          });
-          return { ...d, hunks, conflicts };
+          }).map((c) => (hunks.some((h) => h.id === c.hunkId) ? c : { ...c, hunkId: undefined })); // a hidden section is not named
+          if (a.role === "L3") return { ...d, hunks, conflicts };
+          // the base covers sections above the reader's role
+          const removedChunkIds = (d.removedChunkIds ?? []).filter((id) => db.live_chunks.some((c) => c.id === id && canRead(a.role, c.minRole)));
+          return { ...d, hunks, conflicts, removedChunkIds, base: undefined, baseDocs: undefined };
         })
-        .filter((d) => d.hunks.length > 0)
+        .filter((d) => d.hunks.length > 0 || onlyRemoves.has(d.id))
       : null;
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },

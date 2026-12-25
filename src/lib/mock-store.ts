@@ -96,6 +96,8 @@ export interface StagedDiff {
   decisionNote: string | null;
   hunks: DiffHunk[];
   removedChunkIds?: string[];
+  baseDocs?: string[]; // the document this draft replaces (none: new), and the hash of its live sections: another one at approval = stale
+  base?: string;
   submitterRole?: Role; // sections of the document above this role were not visible at staging
   conflicts: Conflict[];
   removedLines?: number; // see StageStats
