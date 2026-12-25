@@ -7,6 +7,7 @@ import unittest
 
 from helpers import fresh_db, rag, split_sentences
 from engine import inbox, staging
+from engine.answer import verify
 from engine.search import facts, lexical, normalize
 
 
@@ -144,6 +145,47 @@ class Values(unittest.TestCase):
             self.assertTrue(staging._rule_conflict(a, b)["has_conflict"], a)
         self.assertTrue(staging._rule_conflict("Bewirtung ist bis 50 EUR je Person erlaubt.", "Bewirtung ist bis 80 € je Person erlaubt.")["has_conflict"])
         self.assertFalse(staging._rule_conflict("Konten werden nach 24 Stunden gesperrt.", "Konten werden nach 24 hours gesperrt.")["has_conflict"])
+
+
+class AnswerCheck(unittest.TestCase):
+    def test_a_twisted_bound_number_word_or_office_is_noticed(self) -> None:
+        for answer, quote in (("Das Kennwort hat höchstens 12 Zeichen.", "Das Kennwort hat mindestens 12 Zeichen."),
+                              ("The password has at least 12 characters.", "The password has at most 12 characters."),
+                              ("Die Akte bleibt zwei Jahre.", "Die Akte bleibt drei Jahre."),
+                              ("HR prüft die Liste.", "Die Liste wird im Jahr einmal durch den CISO geprüft."),
+                              ("Die Akte bleibt drei Tage.", "Die Akte bleibt dreißig Tage."), ("It ends after six days.", "It ends after sixty days."),
+                              ("Es sind acht Zeichen.", "Es sind zehn Zeichen. Achten Sie darauf."), ("Es sind zwei Tage.", "Nach §2 sind es drei Tage."),
+                              ("Es sind höchstens 12 Zeichen.", "Mindestens 12 Zeichen, innerhalb von 3 Tagen zu ändern."),
+                              ("Es sind höchstens 12 Zeichen.", "Es sind mindestens 12 und höchstens 64 Zeichen."), ("Zwölf Tage.", "Zehn Tage im Jahr."),
+                              ("Zwei Tage.", "Drei Tage für beide Gruppen."), ("Eine Woche.", "Zwei Wochen."), ("Nach zwei Wochen.", "Nach 2 Tagen."), ("Zwei Monate.", "Zwei Jahre."),
+                              ("Alle zwei Monate.", "2 Personen prüfen alle 3 Monate."), ("Alle zwei Jahre.", "Zweimal im Jahr."), ("Zweimal im Jahr.", "Alle zwei Jahre."),
+                              ("Fünfunddreißig Tage.", "Fünfundzwanzig Tage."), ("Über 10 MB.", "Bis zu 10 MB."), ("Unter 12 Zeichen.", "Mindestens 12 Zeichen."),
+                              ("12 oder weniger Zeichen.", "Mindestens 12 Zeichen."), ("Höchstens 30 Tage vor Beginn.", "Mindestens 30 Tage vor Beginn."),
+                              ("Höchstens 3 Tage.", "Mindestens 3 Tage, höchstens 3 Wochen."),
+                              ("Höchstens einen Tag.", "Mindestens einen Tag."), ("Höchstens zwei Jahre.", "Mindestens 24 Monate."), ("Höchstens zwei Wochen.", "Mindestens 14 Tage."),
+                              ("Maximal 12 Zeichen.", "Die Mindestlänge beträgt 12 Zeichen."), ("Maximal 12 Zeichen.", "Mindestens jedoch 12 Zeichen."), ("Bis zu 1.5 GB.", "Mindestens 1,5 GB."),
+                              ("Mehr als 20 MB sind erlaubt.", "Bis zu 20 MB sind erlaubt, größere Anhänge werden blockiert."), ("Die IT-Leitung gibt frei.", "Die Leitung im IT-Betrieb gibt frei."), ("Dreimal im Jahr.", "Zweimal im Jahr."),
+                              ("Die IT-Leitung gibt frei.", "Die IT meldet den Bedarf, die Geschäftsleitung gibt frei."),
+                              ("Die IT prüft die Liste.", "Die Liste wird mit dem CISO geprüft.")):
+            self.assertTrue(verify.answer_problems(answer, [quote]), answer)
+
+    def test_what_the_quote_says_passes(self) -> None:
+        for answer, quote in (("Mindestens 12 Zeichen und höchstens 64 Zeichen.", "Es sind mindestens 12 Zeichen und höchstens 64 Zeichen."),
+                              ("Maximal 3 Tage.", "Es sind bis zu 3 Tage."), ("Zwei Personen prüfen.", "Die Prüfung machen 2 Personen."),
+                              ("Mindestens 12 Zeichen dürfen nicht fehlen.", "Es dürfen nicht weniger als 12 Zeichen sein, maximal 64."), ("Two people check.", "Es prüfen zwei Personen."), ("Die Leitung prüft.", "Die Küchenleitung prüft."),
+                              ("HR prüft die Liste.", "Die HR-Abteilung prüft die Liste."), ("CISO prüft.", "Die CISOs prüfen."),
+                              ("Der IT-Beauftragte gibt frei.", "Freigabe durch den IT-Beauftragten."), ("CISO gibt frei.", "Freigabe durch den Ciso."),
+                              ("Nach 15 min wird gesperrt.", "Sperre nach höchstens 15 Minuten."), ("Sperre nach höchstens 15 Minuten.", "Gesperrt wird nach 15 min Inaktivität."),
+                              ("Höchstens 10 Tage.", "Es sind mindestens 3, längstens 10 Tage."), ("Kept up to date.", "Mindestens monatlich."),
+                              ("Alle drei Monate.", "Die Prüfung erfolgt vierteljährlich."), ("Zwei Personen.", "Beide Personen."), ("Alle drei Monate.", "Jeden dritten Monat."),
+                              ("Every three months.", "Quartalsweise."),
+                              ("Mindestens 14 Tage vor Beginn.", "Spätestens 14 Tage vor Beginn."), ("Mindestens 12 Zeichen.", "Wenigstens 12 Zeichen, höchstens 64."),
+                              ("Mindestens 10 Jahre.", "Es sind 10 Jahre, die Löschung erfolgt binnen 3 Monaten."), ("Sieben Tage.", "Eine Woche."), ("Eine Woche.", "7 Tage."),
+                              ("Zwei Stunden.", "120 Minuten."), ("Zwei Tage.", "Zwei bis drei Tage."), ("Zwei Tage.", "Zwei (2) volle Tage."), ("Zwei Tage.", "2 Kalendertage."),
+                              ("Mindestens alle 12 Monate.", "Spätestens alle 12 Monate."), ("Mindestens 14 Tage im Voraus.", "Spätestens 14 Tage im Voraus."),
+                              ("Zweimal im Jahr.", "Halbjährlich."), ("Zweimal im Jahr.", "Alle sechs Monate."), ("Das IT-Team hilft.", "Das Team der zentralen IT hilft."), ("Höchstens zwei Jahre.", "Höchstens 24 Monate."), ("Viermal im Jahr.", "Vierteljährlich."), ("Höchstens 3 Versuche.", "Nach 10 min. 3 Versuche, höchstens 3 Versuche."), ("Ein Jahr.", "Die Prüfung erfolgt jährlich."), ("Eine Liste wird geführt.", "Die Liste wird geführt."),
+                              ("Zwei Faktoren.", "Zweifaktor-Anmeldung."), ("Die Leitung IT gibt frei.", "Die IT-Leitung gibt frei."), ("IT gibt frei.", "Die It-Abteilung gibt frei.")):
+            self.assertEqual(verify.answer_problems(answer, [quote]), [], answer)
 
 
 class Index(unittest.TestCase):
