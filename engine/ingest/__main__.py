@@ -1,4 +1,4 @@
-"""python -m engine.ingest NAME CPU_SECONDS MEMORY_MB ENGINE_PID: file on stdin, text or error as JSON on stdout (started by isolated.py)."""
+"""python -m engine.ingest NAME CPU_SECONDS MEMORY_MB ENGINE_PID: file on stdin (NAME "-": plain text), sections or error as JSON on stdout (started by isolated.py)."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ import threading
 import time
 
 from ..config import ApiError
+from .chunk import split_document
 from .parse import parse_document
 
 
@@ -39,7 +40,8 @@ if __name__ == "__main__":
     reply_to, sys.stdout = sys.stdout, sys.stderr  # whatever a library prints must not end up in the reply
     _limit(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
     try:
-        answer = {"text": parse_document(sys.argv[1], sys.stdin.buffer.read())}
+        data = sys.stdin.buffer.read()
+        answer = {"split": split_document(data.decode("utf-8", "surrogatepass") if sys.argv[1] == "-" else parse_document(sys.argv[1], data))}
     except ApiError as e:
         answer = {"error": [e.status, e.code, e.error]}
     except MemoryError:  # the machine is short of memory: not the fault of the file

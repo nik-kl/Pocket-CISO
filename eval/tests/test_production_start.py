@@ -80,12 +80,12 @@ class ProductionStart(unittest.TestCase):
         with self.gateway(ev.PASSWORDS) as (post, data):
             inbox = data.parent / "inbox"
             inbox.mkdir(exist_ok=True)
-            (inbox / "Langes_Handbuch.md").write_text("".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 206)), encoding="utf-8")
+            (inbox / "Langes_Handbuch.md").write_text("".join(f"## §{n} Regel {n}\nRegel {n} gilt ab Stufe {n}.\n\n" for n in range(1, 1006)), encoding="utf-8")
             l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
             l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
             status, body = post({"action": "sync_inbox"}, l2)
             staged = body["report"]["staged"]
-            self.assertEqual((status, staged[0].get("truncated")), (200, "200 von 205 Abschnitten"))
+            self.assertEqual((status, staged[0].get("truncated")), (200, "1000 von 1005 Abschnitten"))
             status, body = post({"action": "approve", "diffId": staged[0]["diffId"]}, l3)
             self.assertEqual((status, body.get("code")), (409, "CONFLICT_UNRESOLVED"))
 

@@ -46,6 +46,10 @@ function packChunks(paragraphs: string[]): string[] {
     }
     let cur = "";
     for (let sent of splitSentences(p).length ? splitSentences(p) : [p]) {
+      if (cur && sent.length > MAX_CHUNK) { // what stands before the long sentence stays before it
+        pieces.push(cur);
+        cur = "";
+      }
       while (sent.length > MAX_CHUNK) {
         const cut = sent.lastIndexOf(" ", MAX_CHUNK) > 0 ? sent.lastIndexOf(" ", MAX_CHUNK) : MAX_CHUNK;
         pieces.push(sent.slice(0, cut).trim());
@@ -108,7 +112,9 @@ function tableStatements(rows: string[], label: string): string[] {
   for (const row of body) {
     if (isSeparator(row)) continue;
     const pairs: string[] = [];
-    splitCells(row).forEach((cell, i) => {
+    let cells = splitCells(row);
+    if (!hasHeader && cells.length === 2 && cells.every(Boolean)) cells = [`${cells[0].replace(/:+$/, "")}: ${cells[1]}`]; // a form: label and value
+    cells.forEach((cell, i) => {
       if (!cell) return;
       pairs.push(header[i] ? `${header[i]}: ${cell}` : cell);
     });
@@ -183,7 +189,7 @@ export function chunkDocument(raw: string): { title: string | null; chunks: DocC
     }
     (cur ? (cur as (typeof sections)[number]).lines : pre).push(line);
   }
-  if (pre.reduce((n, x) => n + x.trim().length, 0) >= (sections.length ? 40 : 15)) sections.unshift({ number: "0", title: "Vorbemerkung", lines: pre });
+  if (pre.reduce((n, x) => n + x.trim().length, 0) >= 15) sections.unshift({ number: "0", title: "Vorbemerkung", lines: pre });
 
   const chunks: DocChunk[] = [];
   for (const sec of sections) {

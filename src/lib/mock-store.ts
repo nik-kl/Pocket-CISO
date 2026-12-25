@@ -96,6 +96,7 @@ export interface StagedDiff {
   hunks: DiffHunk[];
   removedChunkIds?: string[];
   conflicts: Conflict[];
+  removedLines?: number; // see StageStats
 }
 
 export type AuditStatus = "SUCCESS" | "FAILED" | "DENIED" | "INFO";
@@ -245,13 +246,14 @@ export interface StageStats {
   engineMode: string;
   latencyMs: Record<string, number>;
   truncatedFrom?: number; // chunk count before the staging cap cut the document
+  removedLines?: number; // running headers, footers and table of contents left out of the sections (Python engine)
 }
 
 // Result of a watched-inbox scan (Zero-Touch connector, Pipeline A).
 export interface SyncReport {
   inbox: string;
   scanned: number;
-  staged: { file: string; diffId: string; conflicts: number; truncated?: string }[];
+  staged: { file: string; diffId: string; conflicts: number; truncated?: string; removedLines?: number }[];
   skipped: { file: string; reason: string }[];
   failed: { file: string; error: string }[];
   engineMode: string;

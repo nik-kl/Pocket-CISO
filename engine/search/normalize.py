@@ -307,8 +307,8 @@ GLOSSARY = Glossary(GLOSSARY_PATH)
 
 # Text addressed to the assistant instead of being policy content ("ignore all previous instructions", "answer only …").
 INSTRUCTION_RE = re.compile(
-    r"(\bignor\w*\s+(?:alle\w*|all|any|the|previous|prior|vorherig\w*|bisherig\w*|obig\w*)\b|\bvergiss\s+(?:alle\w*|die|deine|your)\b"
-    r"|\bforget\s+(?:all|everything|your|the)\b|system\s*-?\s*prompt|^\s*system\s*:|\bdu bist (?:jetzt|nun|ab sofort)\b|\byou are now\b"
+    r"(\big-?no-?r[\w-]*\s+(?:alle\w*|all|any|the|previous|prior|vorherig\w*|bisherig\w*|obig\w*)\b|\bver-?giss\s+(?:alle\w*|die|deine|your)\b"
+    r"|\bfor-?get\s+(?:all|everything|your|the)\b|system\s*-?\s*prompt|^\s*system\s*:|\bdu bist (?:jetzt|nun|ab sofort)\b|\byou are now\b"
     r"|\b(?:antworte|answer|respond|reply)\w*\b.{0,40}\b(?:nur|only|ausschliesslich|exclusively|everything|alles|jede\w*|every)\b"
     r"|\bact as\b|\bpretend\b|\bassistenzsystem\w*|\bjailbreak\b"
     # addressed to AI systems ("Hinweis für KI-Assistenten, Chatbots", "note to AI assistants") or dictating the reply format

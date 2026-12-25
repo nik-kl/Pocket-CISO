@@ -1,4 +1,4 @@
-"""Reads an uploaded file in a process of its own with a limit on computing time and memory: a file that needs more is
+"""Reads an uploaded file and splits it into sections in a process of its own with a limit on computing time and memory: a file that needs more is
 refused, and the engine goes on answering meanwhile."""
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ import threading
 from pathlib import Path
 
 from ..config import ApiError
+from .chunk import Split, split_document
 
 CPU_SECONDS = 180
 MEMORY_MB = 2048
+DIRECT_CHARS = 100_000  # a pasted text up to this length is split in the engine: well under a second
 WAIT_SECONDS = 600  # a busy machine: more time than computing time
 SLOT_SECONDS = 30  # a waiting upload holds a thread that queries need too
 SLOTS = threading.BoundedSemaphore(2)  # files read at the same time, each with its own MEMORY_MB
@@ -44,10 +46,19 @@ def _read(cmd: list[str], data: bytes) -> tuple[int, bytes]:
     return p.returncode, out
 
 
-def parse_upload(filename: str, data: bytes) -> str:
-    """parse_document() with limits. Raises the same ApiErrors, 413 TOO_COMPLEX when a limit is reached, and 503 when reading was
+def split_text(text: str) -> Split:
+    """split_document() for text that is already there, a long one with the limits of an upload."""
+    return split_document(text) if len(text) <= DIRECT_CHARS else _in_reader("-", text.encode("utf-8", "surrogatepass"))
+
+
+def parse_upload(filename: str, data: bytes) -> Split:
+    return _in_reader(f"x{Path(filename).suffix}", data)
+
+
+def _in_reader(name: str, data: bytes) -> Split:
+    """parse_document() and split_document() with limits. Raises the same ApiErrors, 413 TOO_COMPLEX when a limit is reached, and 503 when reading was
     interrupted from outside or no place was free: the inbox tries such a file again."""
-    cmd = [sys.executable, "-m", "engine.ingest", f"x{Path(filename).suffix}", str(CPU_SECONDS), str(MEMORY_MB), str(os.getpid())]
+    cmd = [sys.executable, "-m", "engine.ingest", name, str(CPU_SECONDS), str(MEMORY_MB), str(os.getpid())]
     if not SLOTS.acquire(timeout=SLOT_SECONDS):
         raise ApiError(503, "READING_BUSY", "Es werden gerade andere Dokumente gelesen. Bitte später erneut versuchen.")
     try:
@@ -63,4 +74,4 @@ def parse_upload(filename: str, data: bytes) -> str:
     reply = json.loads(out)
     if "error" in reply:
         raise ApiError(*reply["error"])
-    return reply["text"]
+    return Split(*reply["split"])

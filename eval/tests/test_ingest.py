@@ -6,6 +6,8 @@ import time
 import unittest
 
 from helpers import ROOT, fresh_db, make_pdf, rag, token
+from engine.ingest.clean import clean_lines
+from engine.ingest.chunk import split_document
 from engine.ingest.parse import parse_document
 
 
@@ -47,7 +49,9 @@ class Chunker(unittest.TestCase):
 
     def test_long_runs_are_split_in_linear_time(self) -> None:
         run = " " * 50_000
-        for text in (f"# a{run}b", f"# a{'#' * 50_000}b", f"§1 a{run}b", f"| a |\n|{run}x|", f"<p{run}x", "A. " * 50_000):
+        for text in (f"# a{run}b", f"# a{'#' * 50_000}b", f"§1 a{run}b", f"| a |\n|{run}x|", f"<p{run}x", "A. " * 50_000, f"{run}- x", f"§ {'1.' * 50_000}x",
+                     "Inhalt\n" + f"Titel {'.' * 50_000} 1\n" * 3, "Inhalt\n" + f"T{'. ' * 50_000}x\n" * 3, f"Seite 1{run}von x", "§ 2\n" * 30_000,
+                     "\n\f\n".join(f"Kopf {n}\nText {n * 7} x\nSeite {n}" for n in range(3000))):
             with self.subTest(text[:8]):
                 started = time.monotonic()
                 rag.chunk_document(parse_document("a.md", text.encode()))
@@ -76,7 +80,33 @@ class DocxLimits(unittest.TestCase):
         started = time.monotonic()
         lines = parse_document("a.docx", self.docx("<w:tbl>" + "".join(f"<w:tr>{r}</w:tr>" for r in rows) + "</w:tbl>")).split("\n")
         self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual([x for x in lines if x][:4], ["| breit |", "|---|", "| oben | b |", "| oben | c |"])
+        self.assertEqual([x for x in lines if x][:4], ["| breit oben | breit b |", "|---|---|", "| oben | c |", "| oben | c |"])
+
+    def test_nested_content_is_limited(self) -> None:
+        cell = lambda prop, inner: f"<w:tc><w:tcPr>{prop}</w:tcPr>{inner}</w:tc>"
+        table = lambda rows: f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{''.join(f'<w:tr>{r}</w:tr>' for r in rows)}</w:tbl>"
+        many, nested = "<w:p/>" * 50_001, "<w:p><w:r><w:t>tief</w:t></w:r></w:p>"
+        for _ in range(8):
+            nested = table([cell('<w:gridSpan w:val="60"/><w:vMerge w:val="restart"/>', nested)] + [cell('<w:gridSpan w:val="60"/><w:vMerge/>', "<w:p/>")] * 30) + "<w:p/>"
+        for name, body in (("control", f"<w:sdt><w:sdtContent>{many}</w:sdtContent></w:sdt>"), ("cell", table([cell("", many)])), ("nested", nested)):
+            with self.subTest(name):
+                started = time.monotonic()
+                with self.assertRaises(rag.ApiError) as ctx:
+                    parse_document("a.docx", self.docx(body))
+                self.assertEqual(ctx.exception.status, 413)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_styles_based_on_each_other(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        import io
+        doc, out = Document(), io.BytesIO()
+        for a, b in (("L1", "L2"), ("L2", "L1")):
+            doc.styles.element.append(parse_xml(f'<w:style {nsdecls("w")} w:type="paragraph" w:styleId="{a}"><w:name w:val="{a}"/><w:basedOn w:val="{b}"/></w:style>'))
+        doc.element.body.insert(0, parse_xml(f'<w:p {nsdecls("w")}><w:pPr><w:pStyle w:val="L1"/><w:numPr><w:ilvl w:val="400000000"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>'))
+        doc.save(out)
+        self.assertEqual(parse_document("a.docx", out.getvalue()).strip(), "- Text")
 
     def test_repeated_text_is_limited(self) -> None:
         cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
@@ -91,17 +121,23 @@ class DocxLimits(unittest.TestCase):
             self.assertEqual(ctx.exception.status, 413)
 
     def test_joined_lines_take_linear_time(self) -> None:
-        breaks = "<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * 100_000 + "</w:r></w:p>"
-        for name, data in (("a.docx", self.docx(breaks)), ("a.md", b"Wort\n" * 600_000), ("a.md", b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * 100_000)):
+        breaks = lambda n: self.docx("<w:p><w:r>" + "<w:t>ab</w:t><w:br/>" * n + "</w:r></w:p>")  # noqa: E731
+        for name, data, n in (("a.docx", breaks, 100_000), ("a.md", lambda n: b"Wort\n" * n, 600_000),
+                              ("a.md", lambda n: b"| a | b |\n|---|---|\n| x | y |\n" + b"| | b |\n" * n, 100_000)):
             with self.subTest(name):
-                started = time.monotonic()
-                rag.chunk_document(parse_document(name, data))
-                self.assertLess(time.monotonic() - started, 5)
+                took = []
+                for size in (n // 4, n):
+                    file = data(size)
+                    started = time.monotonic()
+                    rag.chunk_document(parse_document(name, file))
+                    took.append(time.monotonic() - started)
+                self.assertLess(took[1], max(5, 6 * took[0]))  # four times the lines, not sixteen times the time; a slow machine needs more than 5 s
 
     def test_upload_is_read_with_limits(self) -> None:
         from unittest import mock
         from engine.ingest import isolated
-        self.assertEqual(rag.parse_upload("-ä b.md", "# Titel\n\nÄrger".encode()), parse_document("a.md", "# Titel\n\nÄrger".encode()))
+        data = "# Titel\n\n## §1 Lärm\nÄrger mit den Nachbarn vermeiden.\n".encode()
+        self.assertEqual(rag.parse_upload("-ä b.md", data), split_document(parse_document("a.md", data)))
         with self.assertRaises(rag.ApiError) as ctx:
             rag.parse_upload("a.docx", b"kein Archiv")
         self.assertEqual((ctx.exception.status, ctx.exception.code), (422, "DOCX_UNREADABLE"))
@@ -110,6 +146,27 @@ class DocxLimits(unittest.TestCase):
             with self.subTest(limit), mock.patch.object(isolated, limit, value), self.assertRaises(rag.ApiError) as ctx:
                 rag.parse_upload("a.md", big)
             self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
+
+    def test_sections_are_made_within_the_same_limits(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        fresh_db([])
+        long = "## §1 Lärm\n" + "Ein ganzer Satz mit Wort. " * 200_000
+        with mock.patch.object(isolated, "CPU_SECONDS", 1):  # reading it takes far less, splitting it more
+            for way in (lambda: rag.parse_upload("a.md", long.encode()), lambda: rag.stage_document(token("L2"), doc_name="a.md", text=long)):
+                with self.assertRaises(rag.ApiError) as ctx:
+                    way()
+                self.assertEqual((ctx.exception.status, ctx.exception.code), (413, "TOO_COMPLEX"))
+
+    def test_long_text_gives_the_same_sections_as_short(self) -> None:
+        from unittest import mock
+        from engine.ingest import isolated
+        text = "Entwurf\n# Hausordnung\n" + "".join(f"## §{n} Regel {n}\nDie Ruhezeit {n} beginnt um 22 Uhr.\n" for n in range(1, 1500))
+        direct = isolated.split_text(text)
+        self.assertEqual((direct.title, len(direct.chunks), direct.total, direct.start[:7]), ("Hausordnung", 1000, 1499, "Entwurf"))
+        self.assertEqual(direct.chunks, rag.chunk_document(text)[1][:1000])
+        with mock.patch.object(isolated, "DIRECT_CHARS", 0):
+            self.assertEqual(isolated.split_text(text), direct)
 
     def test_interrupted_reading_is_no_fault_of_the_file(self) -> None:
         import signal
@@ -165,7 +222,7 @@ else: time.sleep(60)
             with slots, self.assertRaises(rag.ApiError) as ctx:
                 rag.parse_upload("a.md", b"x")
             self.assertEqual((ctx.exception.status, ctx.exception.code), (503, "READING_BUSY"))
-            self.assertEqual(rag.parse_upload("a.md", b"x"), "x")  # the place is free again
+            self.assertEqual(rag.parse_upload("a.md", b"x").start, "x")  # the place is free again
 
     def test_unexpected_error_in_the_reader_is_the_file(self) -> None:
         import subprocess
@@ -347,6 +404,38 @@ class PdfRuledTables(unittest.TestCase):
                 out.append(dict(zip(header, cells)))
         return out
 
+    def test_padded_header_cells_and_column_spans(self) -> None:
+        """Word draws a header cell as three (padding, text, padding) and one body cell below them."""
+        def story(st):
+            rows = [["", "Rolle", "", "", "Aufgabe", ""], ["Tierpfleger", "", "", "Füttern", "", ""], ["Kasse", "", "", "Karten verkaufen", "", ""],
+                    ["Alle melden Unfälle sofort", "", "", "", "", ""]]
+            t = _grid(rows, [8, 90, 8, 8, 160, 8], spans=[((0, n), (2, n)) for n in (1, 2)] + [((3, n), (5, n)) for n in (1, 2)] + [((0, 3), (5, 3))])
+            t.setStyle([("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold")])
+            return [t]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Rolle: Tierpfleger | Aufgabe: Füttern.", text)
+        self.assertIn("Rolle: Kasse | Aufgabe: Karten verkaufen.", text)
+        self.assertIn("Rolle: Alle melden Unfälle sofort.", text)  # nothing from the row above beside it
+
+    def test_text_beside_a_ruled_label_column_is_kept(self) -> None:
+        def story(st):
+            from reportlab.lib import colors
+            from reportlab.platypus import Table, TableStyle
+            t = Table([["Zweck", "", "Schutz der Tiere"], ["Dauer", "", "Unbegrenzt gültig"]], colWidths=[60, 40, 200])
+            t.setStyle(TableStyle([("GRID", (0, 0), (1, -1), 0.5, colors.black)]))
+            return [t]
+        raw = rag.parse_document("Test.pdf", ruled_pdf(story))
+        self.assertIn("Schutz der Tiere", raw)
+        self.assertIn("Unbegrenzt gültig", raw)
+
+    def test_split_words_in_cells(self) -> None:
+        def story(st):
+            from reportlab.platypus import Paragraph as P
+            return [P("Die Fütterung und die Pflege ist die Aufgabe der Leitung.", st["BodyText"]),
+                    _grid([["Aufgabe", "Wer"], ["Fütte-\nrung der Rob-\nben", "Tages-\nund Nachtdienst"]], [120, 160])]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Fütterung der Robben: Tages- und Nachtdienst", text)
+
     def test_wrapped_cells_and_header_with_running_text(self) -> None:
         def story(st):
             from reportlab.platypus import Paragraph as P, Spacer
@@ -380,6 +469,22 @@ class PdfRuledTables(unittest.TestCase):
                         _grid(rows, [150, 150, 150], repeat=repeat)]
             rows = self.rows(ruled_pdf(story))
             self.assertEqual(rows, [{"Gehege": f"Gehege {n}", "Reinigung": f"{n} Tage", "Kontrolle": f"Team {n}"} for n in range(1, 61)], repeat)
+
+    def test_table_over_many_pages_keeps_its_labels(self) -> None:
+        for first in (True, False):  # the table starts on the first page, or below a heading
+            def story(st, first=first):
+                from reportlab.platypus import Paragraph as P
+                rows = [["Gehege", "Reinigung", "Kontrolle"]] + [[f"Gehege {n}", f"{n % 7} Tage", f"Team {n % 5}"] for n in range(1, 131)]
+                return ([] if first else [P("§ 2 Reinigung", st["Heading2"])]) + [_grid(rows, [150, 150, 150])]
+            text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
+            self.assertEqual([n for n in range(1, 131) if f"Gehege: Gehege {n} | Reinigung: {n % 7} Tage | Kontrolle: Team {n % 5}." not in text], [], first)
+
+    def test_an_empty_value_makes_no_header(self) -> None:
+        def story(st):
+            return [_grid([["Version", "2.1"], ["Ersetzt", ""], ["Futterfrist", "24 Stunden"]], [150, 150])]
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Form.pdf", ruled_pdf(story)))[1])
+        self.assertIn("Futterfrist: 24 Stunden", text)
+        self.assertNotIn("Version: Futterfrist", text)
 
     def test_two_row_header_and_row_span(self) -> None:
         def story(st):
@@ -479,6 +584,229 @@ class DocumentNames(unittest.TestCase):
         self.assertEqual({c["docName"] for c in rag.read_db()["live_chunks"]}, {new})
 
 
+class LongSentences(unittest.TestCase):
+    def test_text_before_a_very_long_sentence_stays_before_it(self) -> None:
+        text = "Erster Satz über Hunde. " + "Zweiter Satz " + "über sehr viele Tiere " * 40 + "endet hier. Dritter Satz."
+        joined = " ".join(c["content"] for c in rag.chunk_document("§ 1 Regeln\n" + text)[1])
+        self.assertEqual(joined, text)
+
+
+class PageFurniture(unittest.TestCase):
+    """Running lines, tables of contents, line-end hyphens, headings of real office PDFs (invented content; a form feed separates pages)."""
+
+    @staticmethod
+    def pages(*bodies: str) -> str:
+        return "\n\n\f\n".join(f"Tierpark Seeblick\nParkordnung, Version 2.1 vom 03.05.2026\n\n{b}\n\n{n} von 9" for n, b in enumerate(bodies, start=1))
+
+    def flat(self, text: str) -> str:
+        return " ".join(f"{c['section']} {c['content']}" for c in rag.chunk_document(text)[1])
+
+    def test_running_lines_stay_once(self) -> None:
+        text = self.pages("§ 1 Zutritt\nHunde sind an der Leine zu führen, auch wenn die", "Wege leer sind.", "§ 2 Fütterung\nBesucher füttern keine Tiere.")
+        flat = self.flat(text)
+        self.assertEqual((flat.count("Tierpark Seeblick"), flat.count("Version 2.1"), flat.count("von 9")), (1, 1, 0))
+        self.assertIn("auch wenn die", flat)
+        self.assertEqual(rag.removed_lines(text), 7)  # two header lines on pages 2 and 3, three page numbers
+
+    def test_page_counter_line_stays_once_without_its_counter(self) -> None:
+        text = "Hunde an die Leine.\n\nParkordnung, Version 4 Seite 1 von 2\n\n\f\nKein Feuer.\n\nParkordnung, Version 4 Seite 2 von 2"
+        flat = self.flat(text)
+        self.assertEqual((flat.count("Version 4"), flat.count("Seite"), rag.removed_lines(text)), (1, 0, 1))
+
+    def test_line_beside_the_counter_stays_when_its_number_changes(self) -> None:
+        text = "Hunde an die Leine.\nHöchstens 3 Gäste Seite 1 von 2\n\n\f\nKein Feuer.\nHöchstens 8 Gäste Seite 2 von 2"
+        self.assertIn("Höchstens 8 Gäste", self.flat(text))
+
+    def test_section_headings_at_page_tops_stay(self) -> None:
+        text = "\n\n\f\n".join(f"Anlage {n}\nRegel Nummer {w} gilt für alle Besucher." for n, w in enumerate(("eins", "zwei", "drei"), start=1))
+        self.assertIn("Anlage 3", self.flat(text))
+
+    def test_only_a_page_counter_may_differ_in_a_running_line(self) -> None:
+        def flat(*edge: str) -> str:
+            return self.flat("\n\n\f\n".join(f"Gehege {w}\nDas Gehege {w} führt eine eigene Liste.\n{e}" for w, e in zip(("Nord", "Süd", "Ost", "West"), edge)))
+
+        rules = ["Futterliste aufbewahren: 10 Jahre", "Futterliste aufbewahren: 6 Jahre", "Futterliste aufbewahren: 2 Jahre", "Futterliste aufbewahren: 3 Jahre"]
+        self.assertEqual([r for r in rules if r not in flat(*rules)], [])
+        rising = [f"Futterliste aufbewahren: {n} Jahre" for n in (5, 6, 7, 8)]
+        self.assertEqual([r for r in rising if r not in flat(*rising)], [])
+        values = ["10 %", "25 %", "40 %", "5 %"]
+        self.assertEqual([v for v in values if v not in flat(*values)], [])
+        self.assertEqual(flat(*(f"Parkordnung 2026 | {n}" for n in range(7, 11))).count("Parkordnung 2026"), 1)
+
+    def test_header_inside_a_page_or_a_short_document_stays(self) -> None:
+        self.assertEqual(rag.removed_lines("Parkordnung\nErste Regel.\n\n\f\nParkordnung\nZweite Regel."), 0)
+
+    def test_table_of_contents(self) -> None:
+        body = "\n1. Zweck\nDie Ordnung schützt die Tiere.\n2. Öffnungszeiten im Winter\nDer Park schließt um 16 Uhr.\n3. Haftung\nEltern haften für ihre Kinder.\n"
+        toc = "Inhalt\n1. Zweck ........ 2\n2. Öffnungszeiten im Winter ........ 3\n3. Haftung ........ 5\n"
+        self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Öffnungszeiten im Winter", "§3 Haftung"])
+        self.assertEqual(rag.removed_lines(toc + body), 4)
+        prices = "Eintritt Erwachsene 12\nEintritt Kinder 14\nEintritt Gruppen 20\n"  # no such titles later: content, not contents
+        self.assertEqual(rag.removed_lines(prices + body), 0)
+
+    def test_a_list_of_values_is_no_table_of_contents(self) -> None:
+        values = "§ 1 Grenzwerte\nBesucherzahl 12\nRuhezeit 15\nFuttermenge 90\n"
+        self.assertIn("Besucherzahl 12", self.flat(values + "§ 2 Erläuterung\nDie Besucherzahl gilt je Gehege.\nDie Ruhezeit gilt nachts.\nDie Futtermenge gilt je Tier.\n"))
+        # sections named after the values: the numbers are no pages of this two-page document
+        named = values + "\n\f\n" + "".join(f"{t}\nDas regelt die Leitung.\n" for t in ("Besucherzahl", "Ruhezeit", "Futtermenge"))
+        self.assertIn("Futtermenge 90", self.flat(named))
+        pages = ["Inhalt\n1. Zweck 3\n2. Pflege 4\n3. Haftung 5"] + [f"{t}\nDas regelt {w} im Park." for t, w in (("1. Zweck", "die Leitung"), ("2. Pflege", "das Team"), ("3. Haftung", "der Anhang"))]
+        self.assertEqual([c["section"] for c in rag.chunk_document("\n\n\f\n".join(pages))[1]], ["§1 Zweck", "§2 Pflege", "§3 Haftung"])
+
+    def test_an_overview_of_values_without_pages_stays(self) -> None:
+        rest = "".join(f"## {t}\nDas regelt die Leitung.\n\n" for t in ("Mindestalter", "Gruppengröße", "Öffnung in Tagen"))
+        for rows in ("Mindestalter 12\nGruppengröße 24\nÖffnung in Tagen 90\n", "| Wert | Zahl |\n|---|---|\n| Mindestalter | 12 |\n| Gruppengröße | 24 |\n| Öffnung in Tagen | 90 |\n"):
+            text = f"## Übersicht\n{rows}\n{rest}"
+            self.assertEqual([n for n in ("12", "24", "90") if n not in self.flat(text)], [])
+
+    def test_a_short_value_at_every_page_edge_stays(self) -> None:
+        bodies = [f"Gehege {w}\nNach einem Ausfall läuft die Pumpe {w} wieder nach höchstens\n24 h" for w in ("Nord", "Süd", "Ost")]
+        self.assertEqual(self.flat("\n\n\f\n".join(bodies)).count("24 h"), 3)
+        self.assertEqual(rag.removed_lines("\n\n\f\n".join(f"Gehege {w}\n- {n} -" for n, w in enumerate(("Nord", "Süd", "Ost"), start=1))), 3)
+
+    def test_a_wrapped_date_or_number_is_no_list_item(self) -> None:
+        for text in ("Die Übergangszeit endet am\n31. Dezember 2026.", "Die Prüfung folgt im\n3. Quartal.", "Gefüttert wird höchstens 3\nx pro Tag."):
+            self.assertIn(" ".join(text.split()), self.flat(text))
+        self.assertIn("Apfel. Birne. Kürbis.", self.flat("Erlaubt sind\n1. Apfel\n2. Birne\n3. Kürbis\n"))
+        self.assertIn("Apfel. Birne.", self.flat("Erlaubt sind\nx Apfel\nx Birne\n"))
+
+    def test_a_short_rule_before_the_first_heading_stays(self) -> None:
+        self.assertIn("Hunde nur an der Leine", self.flat("Hunde nur an der Leine.\n\n§ 1 Zweck\nDie Ordnung schützt die Tiere.\n"))
+
+    def test_split_words(self) -> None:
+        de = "Die Fütte-\nrung ist die Aufgabe der Pflege und der Leitung. Futter- und\nWasserstellen sowie Heu-\nund Strohlager sind sauber."
+        self.assertIn("Die Fütterung ist die Aufgabe", self.flat(de))
+        self.assertIn("Heu- und Strohlager", self.flat(de))
+        en = "The keeper of the park is the owner of the long-\nterm plan and of the feed-\ning list. The feeding of seals is free."
+        self.assertIn("long-term plan and of the feeding list", self.flat(en))
+        self.assertIn("Besucher-WLAN", self.flat("Das Besucher-\nWLAN ist offen."))
+
+    def test_split_word_over_a_page_break(self) -> None:
+        flat = self.flat(self.pages("Die Robben erhalten täglich eine Fütte-", "rung mit Fisch.", "Die Leitung ist zu informieren."))
+        self.assertIn("eine Fütterung mit Fisch", flat)
+
+    def test_wrapped_list_items_end_as_sentences(self) -> None:
+        flat = self.flat("Verboten sind\n• das Klettern über\nZäune und Mauern\n• offenes Feuer\n")
+        self.assertIn("das Klettern über Zäune und Mauern. offenes Feuer.", flat)
+
+    def test_numbered_list_date_and_citation_are_no_headings(self) -> None:
+        text = ("1 Zweck\nDie Ordnung gilt überall.\n2.1 Verbote\nEs gilt\n1. Das Betreten der Gehege ist nur dem\nPersonal erlaubt.\n"
+                "04. April 2026\n3 Haftungsregeln der Tabelle (siehe Seite 4,\n3 Haftung\nEltern haften.\n")
+        self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zweck", "§2.1 Verbote", "§3 Haftung"])
+        text = "§ 1\nZutritt\nDer Zutritt richtet sich nach\n§ 6 Abs. 1 des Parkgesetzes in jeder Fassung\nund der Ordnung.\n§ 2\nHaftung\nEltern haften.\n"
+        self.assertEqual([c["section"] for c in rag.chunk_document(text)[1]], ["§1 Zutritt", "§2 Haftung"])
+
+    def test_removed_lines_are_reported(self) -> None:
+        fresh_db([])
+        text = self.pages("§ 1 Zutritt\nHunde sind an der Leine zu führen.", "§ 2 Lärm\nMusik ist verboten.", "§ 3 Fütterung\nBesucher füttern keine Tiere.")
+        out = rag.stage_document(token("L2"), doc_name="Parkordnung.md", text=text, min_role="L1")
+        self.assertEqual((out["diff"]["removedLines"], out["stats"]["removedLines"]), (7, 7))
+
+
+class WordStructure(unittest.TestCase):
+    def test_nested_table_list_and_generated_contents(self) -> None:
+        import io
+        from docx import Document
+        from docx.oxml import OxmlElement
+        doc = Document()
+        doc.add_heading("Futterplan", 1)
+        item = doc.add_paragraph("Heu nur trocken lagern")  # numbered by hand, without a list style
+        ppr = item._p.get_or_add_pPr()
+        num = OxmlElement("w:numPr")
+        num.append(OxmlElement("w:numId"))
+        ppr.append(num)
+        doc.add_paragraph("Fisch bleibt gekühlt", style="List Bullet")
+        table = doc.add_table(rows=2, cols=2)
+        for cell, text in zip((c for r in table.rows for c in r.cells), ("Tier", "Futter", "Robbe", "siehe")):
+            cell.text = text
+        table.rows[0].cells[0].paragraphs[0].runs[0].bold = True
+        inner = table.rows[1].cells[1].add_table(rows=1, cols=2)
+        inner.rows[0].cells[0].text, inner.rows[0].cells[1].text = "Hering", "4 kg"
+        buf = io.BytesIO()
+        doc.save(buf)
+        text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1])
+        self.assertIn("Heu nur trocken lagern. Fisch bleibt gekühlt.", text)
+        self.assertRegex(text, r"Tier: Robbe \| Futter: siehe Hering 4 kg")
+
+    @staticmethod
+    def chunks_of(doc) -> list[dict[str, str]]:
+        import io
+        buf = io.BytesIO()
+        doc.save(buf)
+        return rag.chunk_document(rag.parse_document("Plan.docx", buf.getvalue()))[1]
+
+    def test_text_in_content_controls_and_tracked_changes(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        doc.add_heading("Zutritt", 1)
+        p = doc.add_paragraph("Der Zutritt ist ")
+        p._p.append(parse_xml(f'<w:del {nsdecls("w")} w:id="1" w:author="x"><w:r><w:delText>immer </w:delText></w:r></w:del>'))
+        p._p.append(parse_xml(f'<w:ins {nsdecls("w")} w:id="2" w:author="x"><w:r><w:t xml:space="preserve">nicht </w:t></w:r></w:ins>'))
+        p.add_run("erlaubt, Ausnahmen gelten ")
+        p._p.append(parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent><w:r><w:t>30 Tage</w:t></w:r></w:sdtContent></w:sdt>'))
+        contents = ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>'
+                    '<w:sdtContent><w:p><w:r><w:t>Verzeichnis</w:t></w:r></w:p></w:sdtContent></w:sdt>')
+        doc.element.body.insert(2, parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent>{contents}<w:p><w:r><w:t>Hunde bleiben an der Leine.</w:t></w:r></w:p></w:sdtContent></w:sdt>'))
+        self.assertEqual([c["content"] for c in self.chunks_of(doc)], ["Der Zutritt ist nicht erlaubt, Ausnahmen gelten 30 Tage Hunde bleiben an der Leine."])
+
+    def test_automatic_heading_numbers(self) -> None:
+        from docx import Document
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        root = doc.part.numbering_part.element
+        levels = "".join(f'<w:lvl w:ilvl="{n}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{t}"/></w:lvl>'
+                         for n, t in enumerate(("%1.", "%1.%2")))
+        for num in ("90", "91"):
+            root.insert(0, parse_xml(f'<w:abstractNum {nsdecls("w")} w:abstractNumId="{num}">{levels}</w:abstractNum>'))
+            root.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="{num}"><w:abstractNumId w:val="{num}"/></w:num>'))
+
+        def head(text: str, level: int, num: str | None = "90") -> None:
+            p = doc.add_heading(text, level + 1)
+            if num:
+                npr = p._p.get_or_add_pPr().get_or_add_numPr()
+                npr.get_or_add_ilvl().val, npr.get_or_add_numId().val = level, int(num)
+            doc.add_paragraph(f"Regel zu {text} gilt immer.")
+
+        head("Zweck", 0)
+        head("Tiere", 0)
+        head("Robben", 1)
+        head("Becken", 1)
+        head("Notausgang", 2, None)
+        head("Fische", 1, "91")  # another list, starts again at 1.1
+        head("Haftung", 0)
+        self.assertEqual([c["section"] for c in self.chunks_of(doc)],
+                         ["§1 Zweck", "§2 Tiere", "§2.1 Robben", "§2.2 Becken", "§2.2 Notausgang", "§2 Fische", "§3 Haftung"])
+
+    def test_table_columns_and_header(self) -> None:
+        from docx import Document
+        doc = Document()
+
+        def table(rows: list[list[str]]):
+            t = doc.add_table(rows=len(rows), cols=len(rows[0]))
+            for row, texts in zip(t.rows, rows):
+                for cell, text in zip(row.cells, texts):
+                    cell.text = text
+            doc.add_paragraph("Ende der Tabelle.")
+            return t
+
+        table([["Dokument", "Parkordnung"], ["Version", "2.1"]])
+        table([["Fassung", "7"], ["Ersetzt", ""], ["Futterfrist", "24 Stunden"]])
+        t = table([["", "Empfänger", ""], ["Ereignis", "Polizei", "Presse"], ["Brand", "sofort", ""], ["Flucht", "", "später"]])
+        t.rows[0].cells[1].merge(t.rows[0].cells[2])
+        long = "Einweisung in die Brandmeldeanlage und in alle Fluchtwege des Parks"
+        table([["Pflege", long, "jährlich"], ["Kasse", "Kassenschulung", "einmalig"]])
+        text = " ".join(c["content"] for c in self.chunks_of(doc))
+        self.assertIn("Dokument: Parkordnung.", text)
+        self.assertIn("Version: 2.1.", text)
+        self.assertIn("Futterfrist: 24 Stunden.", text)
+        self.assertIn("Ereignis: Brand | Empfänger Polizei: sofort.", text)
+        self.assertIn("Ereignis: Flucht | Empfänger Presse: später.", text)
+        self.assertIn("Kasse | Kassenschulung | einmalig.", text)
+
+
 class InboxFailures(unittest.TestCase):
     def test_interrupted_file_is_tried_three_times_until_the_restart(self) -> None:
         from unittest import mock
@@ -551,3 +879,27 @@ class InboxFailures(unittest.TestCase):
             self.assertEqual([e["target"] for e in rag.read_db()["audit_logs"] if e["action"] == "INBOX_FAILED"], ["gross.md"])
         finally:
             big.unlink()
+
+
+class LongLines(unittest.TestCase):
+    def test_a_very_long_line_does_not_stall_the_import(self) -> None:
+        for line in ("a" * 20_000 + "!", "a-" * 10_000, "A " + "." * 20_000 + " 3x", "A " + ". " * 10_000 + "x", "| a " * 5_000, " " * 20_000 + "x"):
+            t = time.process_time()
+            clean_lines(line)
+            self.assertLess(time.process_time() - t, 1.0, line[:10])
+
+    def test_a_long_document_does_not_stall_the_import(self) -> None:
+        for name, text in (("blank lines", "Text eins." + "\n" * 20_000 + "Ende gut."),
+                           ("lists of values", "Raum A 1\nRaum B 2\nRaum C 3\nDer Saal ist zu.\nDie Halle ist offen.\n" * 1_500),
+                           ("pages", "\n\f\n".join(f"Seite {n}\nabc" for n in range(1, 1_001))),
+                           ("pages without a match", "\n\f\n".join(f"Raum {n * n} frei" for n in range(1, 1_001))),
+                           ("wide lines", "\n\f\n".join([" " * 50_000 + "x"] * 3))):
+            t = time.process_time()
+            clean_lines(text)
+            self.assertLess(time.process_time() - t, 3.0, name)
+
+    def test_long_leaders_and_huge_numbers(self) -> None:
+        body = "\n1. Zweck\nDie Ordnung schützt die Tiere.\n2. Haftung\nEltern haften.\n3. Schluss\nEnde.\n"
+        toc = "Inhalt\n" + "".join(f"{n}. {t} {'.' * 290} {n + 1}\n" for n, t in enumerate(("Zweck", "Haftung", "Schluss"), start=1))
+        self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Haftung", "§3 Schluss"])
+        clean_lines("\n\f\n".join(["Nr. " + "7" * 5_000] * 3))

@@ -138,7 +138,7 @@ def query_fast(body: QueryBody, authorization: str | None = Header(default=None)
     return rag.run_fast(bearer(authorization), body.question)
 
 
-def _parse_upload(token: str | None, name: str, data: bytes) -> str:
+def _parse_upload(token: str | None, name: str, data: bytes) -> rag.Split:
     try:
         return rag.parse_upload(name, data)
     except rag.ApiError as e:  # an unreadable, encrypted or oversized upload leaves a trace: who sent what

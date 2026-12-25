@@ -9,7 +9,7 @@ from .llm import engine_label, OLLAMA
 from .store import append_audit, check_role, read_db, VECTORS, write_db
 from .ingest.isolated import parse_upload, stop_reading
 from .ingest.parse import parse_document, safe_doc_name
-from .ingest.chunk import chunk_document
+from .ingest.chunk import chunk_document, removed_lines, Split
 from .search.normalize import analyze, cistem, fold, INSTRUCTION_RE, Vocab
 from .search.facts import extract_facts, FACTS_VERSION, values_in
 from .search.lexical import DF0_CAP, key_terms, lexical_index

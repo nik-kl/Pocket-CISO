@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import io
+import itertools
 import logging
 import re
 import unicodedata
@@ -17,6 +18,8 @@ logging.getLogger("pdfminer").setLevel(logging.ERROR)  # "Could not get FontBBox
 
 ALLOWED_EXT = {".pdf", ".docx", ".md", ".txt"}
 MAX_PDF_PAGES = 300
+CELL_BREAK = "\ue000"  # private-use mark after a hyphen at a line end inside a table cell; clean.py resolves and removes it
+PAGE_BREAK = "\n\n\f\n"  # kept in the text: running headers and footers are found at the page edges (clean.py)
 
 
 def safe_doc_name(name: str) -> str:
@@ -30,6 +33,9 @@ def safe_doc_name(name: str) -> str:
 MAX_UNZIPPED_BYTES = 64 * 1024 * 1024
 MAX_DOCX_TAGS = 3_000_000  # over all XML parts, counted before a tree is built (about 300 MB of memory)
 MAX_DOCX_PARAGRAPHS = 50_000  # far above a 1000-page document
+MAX_DOCX_COLUMNS = 63  # as in Word
+
+
 MAX_TEXT_CHARS = 64_000_000
 
 
@@ -86,9 +92,9 @@ def parse_document(filename: str, data: bytes) -> str:
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return "\n\n".join(_plumber_pages(data, pages))
+                return PAGE_BREAK.join(_plumber_pages(data, pages))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
-                return "\n\n".join(_pdf_page_text(p) for p in pages)
+                return PAGE_BREAK.join(_pdf_page_text(p) for p in pages)
         except (ApiError, MemoryError):
             raise
         except Exception as e:  # noqa: BLE001
@@ -206,7 +212,7 @@ def _text_tables(text: str) -> str:
     return "\n".join(out)
 
 
-PAGE_FOOTER = re.compile(r"\b(?:Seite|Page)\s+\d+\s+(?:von|of)\s+\d+\s*$", re.I)
+PAGE_FOOTER = re.compile(r"\b(?:Seite|Page)\s+\d+\s+(?:von|of)\s+\d+\s*$", re.I)  # only the counter: a version beside it stays
 LAYOUT_CELL = re.compile(r"\S+(?: {1,2}\S+)*")  # a cell = words separated by ≤ 2 spaces; columns are ≥ 3 spaces apart
 
 
@@ -217,7 +223,9 @@ def _layout_cells(line: str) -> list[tuple[int, str]]:
 def _join_cell(a: str, b: str) -> str:
     if not a:
         return b
-    return a + b if re.search(r"\w-$", a) and b[:1].isalnum() else f"{a} {b}"  # "ERP-" + "Auftragsbearbeitung"
+    if not re.search(r"\w-$", a) or not b[:1].isalnum():
+        return f"{a} {b}"
+    return a + (CELL_BREAK if b[0].islower() else "") + b  # "ERP-" + "Auftragsbearbeitung"; "Umset-" + "zung": clean.py decides
 
 
 LAYOUT_TOL = 8  # max. distance (characters) between a cell and its column start; centred cells drift a few characters
@@ -301,13 +309,14 @@ def _pdf_page_text(page: Any) -> str:
 
 def _layout_md(raw: str) -> str:
     """Layout-mode text keeps table columns: blocks with ≥ 3 aligned cells become Markdown tables (header + one row
-    per blank-line separated block), two-line KPI boxes (values over UPPERCASE labels) become one-row tables, page footers
-    are dropped."""
+    per blank-line separated block), two-line KPI boxes (values over UPPERCASE labels) become one-row tables."""
     blocks: list[list[str]] = []
     cur: list[str] = []
     for line in raw.split("\n"):
         line = line.rstrip()
-        if PAGE_FOOTER.search(line):
+        if PAGE_FOOTER.search(line):  # a block of its own; clean.py keeps what stands beside the counter once
+            blocks += [cur, [line]] if cur else [[line]]
+            cur = []
             continue
         if line.strip():
             cur.append(line)
@@ -375,30 +384,80 @@ def _cell(text: str | None) -> str:
     return out.replace("|", "\\|")
 
 
-def _table_rows(raw: list[list[str | None]]) -> list[list[str]]:
-    """Clean rows: a merged cell (None) inherits the value above (row span) or, in the first row, the value to its left
-    (column span of a header); empty columns are dropped."""
+def _spans_down(table: Any) -> set[tuple[int, int]]:
+    """(row, column) of every grid position covered by a cell that starts in a row above."""
+    xs = sorted({c[0] for c in table.cells})
+    return {(i, k) for i, row in enumerate(table.rows) for k, c in enumerate(row.cells) if c is None
+            and any(b[0] <= xs[k] + 0.1 < b[2] and b[1] < row.bbox[1] - 1 and b[3] > row.bbox[1] + 1 for b in table.cells)}
+
+
+def _table_rows(raw: list[list[str | None]], down: set[tuple[int, int]]) -> list[list[str]]:
+    """Clean rows. Neighbouring columns that never both hold text are one column (padding cells, a header cell drawn narrower
+    than its column). A merged cell (None) inherits the value above only when that cell reaches down here, and in the first
+    row the value to its left (column span of a header)."""
+    own = [[_cell(c) for c in r] for r in raw]
+    groups: list[list[int]] = []
+    for k in range(len(raw[0])):
+        if groups and all(not r[k] or not any(r[g] for g in groups[-1]) for r in own) and not any(raw[0][g] is None for g in (*groups[-1], k)):
+            groups[-1].append(k)
+        else:
+            groups.append([k])
     rows: list[list[str]] = []
-    for r in raw:
-        row = [_cell(c) if c is not None else (rows[-1][k] if rows and k < len(rows[-1]) else "") for k, c in enumerate(r)]
-        if not rows:
-            row = [c or (row[k - 1] if k and r[k] is None else c) for k, c in enumerate(row)]
+    for i, r in enumerate(own):
+        row = []
+        for j, g in enumerate(groups):
+            text = next((r[k] for k in g if r[k]), "")
+            if not text and rows and any((i, k) in down for k in g):
+                text = rows[-1][j]
+            elif not text and not rows and j and raw[i][g[0]] is None:
+                text = row[-1]
+            row.append(text)
         if any(row):
             rows.append(row)
     keep = [k for k in range(len(rows[0])) if any(r[k] for r in rows)] if rows else []
     return [[r[k] for k in keep] for r in rows]
 
 
-def _header_rows(rows: list[list[str]], raw: list[list[str | None]]) -> int:
-    """1, or 2 when the first row has merged/empty cells over a second row of labels without numbers (two-row header)."""
-    if len(rows) >= 3 and (None in raw[0] or "" in raw[0]) and all(c and not re.search(r"\d", c) for c in rows[1]):
+MAX_LABEL = 60  # characters of a column label; a longer first row is data
+
+
+def _header_rows(rows: list[list[str]], marked: bool) -> int:
+    """How many rows are the header; marked: the first row looks different from the second (bold, colour, shading, table
+    style). 0: it does not, and the table is a form ("Version | 2.1") or its cells are too long for labels: then no value gets
+    another row's text as its label. 2: one label over several columns, or empty cells in an unmarked first row, above a
+    second row of labels without numbers."""
+    if not marked and (len(rows[0]) == 2 or any(len(c) > MAX_LABEL for c in rows[0])):
+        return 0
+    over = any(a and a == b for a, b in zip(rows[0], rows[0][1:])) or ("" in rows[0] and not marked)
+    if len(rows) >= 3 and over and all(c and len(c) <= MAX_LABEL and not re.search(r"\d", c) for c in rows[1]):
         return 2
     return 1
 
 
+def _differ(a: tuple[list[Any], Any], b: tuple[list[Any], Any], form: bool) -> bool:
+    """Do two table rows look different? form (two columns): only cells filled in both count, so that an empty value beside a
+    label is no other look; where no cell stands below another one (padded header cells), and in wider tables, all filled cells."""
+    both = [(x, y) for x, y in zip(a[0], b[0]) if x is not None and y is not None]
+    if form and both:
+        return a[1] != b[1] or any(x != y for x, y in both)
+    return a[1] != b[1] or [x for x in a[0] if x is not None] != [y for y in b[0] if y is not None]
+
+
+def _look(page: Any, row: Any) -> tuple[list[tuple[bool, set[str]] | None], set[str]]:
+    """What a table row looks like: bold or not and text colours per cell (None: empty), background colours."""
+    cells: list[tuple[bool, set[str]] | None] = []
+    for box in row.cells:
+        ok = box is not None and box[2] - box[0] > 1 and box[3] - box[1] > 1
+        chars = [c for c in page.crop(box, strict=False).chars if c["text"].strip()] if ok else []
+        cells.append((sum("bold" in c["fontname"].lower() for c in chars) > len(chars) / 2, {str(c.get("non_stroking_color")) for c in chars}) if chars else None)
+    x0, top, x1, bottom = row.bbox
+    fills = {str(r.get("non_stroking_color")) for r in page.rects if r.get("fill") and r["bottom"] - r["top"] > 0.6 * (bottom - top)
+             and r["top"] < (top + bottom) / 2 < r["bottom"] and r["x1"] - r["x0"] > 5 and r["x0"] < x1 and r["x1"] > x0}
+    return cells, fills
+
+
 def _md_table(header: list[str], body: list[list[str]]) -> list[str]:
-    header = [h or f"Spalte {k + 1}" for k, h in enumerate(header)]
-    return ["", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)] + ["| " + " | ".join(r) + " |" for r in body] + [""]
+    return ["", *(["| " + " | ".join(header) + " |", "|" + "---|" * len(header)] if header else [])] + ["| " + " | ".join(r) + " |" for r in body] + [""]
 
 
 def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
@@ -410,36 +469,38 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
-            tables = []
+            tables, words = [], page.extract_words()
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
-                rows = _table_rows(raw)
+                rows = _table_rows(raw, _spans_down(t))
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
+                if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
+                    continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
-                tables.append((t.bbox, rows, raw, cols))
+                tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                out.append(_columns_text(page, runs) if runs else _pdf_page_text(pypdf_pages[n]))
+                out.append(_columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page))
                 prev = None
                 continue
             parts: list[str] = []
             top = 0.0
-            for k, (bbox, rows, raw, cols) in enumerate(tables):
+            for k, (bbox, rows, cols, marked) in enumerate(tables):
                 above = _band_text(page, top, bbox[1])
                 if above.strip():
                     parts.append(above)
                 first_on_page = k == 0 and len([ln for ln in above.splitlines() if ln.strip()]) <= 1
-                if prev and first_on_page and len(rows[0]) == len(prev["header"]) and \
+                if prev and first_on_page and len(rows[0]) == prev["width"] and \
                         all(abs(a - b) <= 3 for a, b in zip(cols, prev["cols"])) and len(cols) == len(prev["cols"]):
                     header, body = prev["header"], rows[1:] if rows[0] == prev["header"] else rows  # continued table
                 else:
-                    h = _header_rows(rows, raw)
-                    header = rows[0] if h == 1 else [_join_cell(a, b) if a != b else a for a, b in zip(rows[0], rows[1])]
+                    h = _header_rows(rows, marked)
+                    header = rows[0] if h == 1 else [] if h == 0 else [_join_cell(a, b) if a != b else a for a, b in zip(rows[0], rows[1])]
                     body = rows[h:]
                 if body:
                     parts += _md_table(header, body)
-                prev = {"header": header, "cols": cols}
+                prev = {"header": header, "cols": cols, "width": len(rows[0])}
                 top = bbox[3]
             below = _band_text(page, top, page.height)
             if below.strip():
@@ -447,6 +508,14 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
                 prev = None  # running text after the table: the next page's table is a new one
             out.append("\n".join(parts))
     return out
+
+
+def _whole_words(pypdf_page: Any, page: Any) -> str:
+    """Page without tables or columns: pypdf's layout text can tear words apart ("Betriebsst örung"), pdfplumber's words can
+    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf."""
+    plain = set(re.findall(r"[^\W_]{2,}", pypdf_page.extract_text() or ""))
+    texts = [_pdf_page_text(pypdf_page), _band_text(page, 0, page.height)]
+    return min((t for t in texts if t.strip()), default="", key=lambda t: sum(w not in plain for w in re.findall(r"[^\W_]{2,}", t)))
 
 
 def _lines(words: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -471,6 +540,15 @@ def _column_runs(page: Any) -> list[tuple[float, float, float]]:
     free: set[int] = set()
 
     def close() -> None:
+        # a header or footer line at one side is no column text: cut off where its distance is a paragraph gap
+        tops = [ln[0]["top"] for ln in cur]
+        gaps = [b - a for a, b in zip(tops, tops[1:])]
+        if len(gaps) >= 6:
+            wide = 1.5 * sorted(gaps)[len(gaps) // 2]
+            if gaps[-1] > wide:
+                cur.pop()
+            if gaps[0] > wide:
+                cur.pop(0)
         if len(cur) < 6 or not free:
             return
         xs = sorted(free)
@@ -552,78 +630,246 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     return _layout_md("\n".join(raw))
 
 
-class _DocxStyles:
-    """Name of a paragraph style by its id, looked up in one map: python-docx searches the whole style sheet per lookup."""
-
-    def __init__(self, doc: Any) -> None:
-        self.sheet = doc.styles.element
-        self.by_id: dict[str, Any] = {}
-        self.names: dict[str | None, str] = {}
-        for s in self.sheet.style_lst:
-            if s.styleId:
-                self.by_id.setdefault(s.styleId, s)
-
-    def name(self, style_id: str | None) -> str:
-        from docx.enum.style import WD_STYLE_TYPE
-        from docx.styles import BabelFish
-
-        if style_id not in self.names:
-            s = self.by_id.get(style_id)
-            if s is None or s.type != WD_STYLE_TYPE.PARAGRAPH:  # as in python-docx
-                if None not in self.names:
-                    s = self.sheet.default_for(WD_STYLE_TYPE.PARAGRAPH)
-                    self.names[None] = BabelFish.internal2ui(s.name_val or "") if s is not None else ""
-                self.names[style_id] = self.names[None]
-            else:
-                self.names[style_id] = BabelFish.internal2ui(s.name_val or "")
-        return self.names[style_id]
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 def _docx_text(p: Any) -> str:
-    """Text of a paragraph element, the same as python-docx gives, in one pass over its runs."""
-    from docx.oxml.ns import qn
-
-    run, link = qn("w:r"), qn("w:hyperlink")
-    parts = {qn(f"w:{t}") for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
+    """Text of a paragraph element as Word shows it with all changes accepted, in one pass over its runs: python-docx leaves
+    out inserted text and content controls."""
+    run, link, odd = f"{W}r", f"{W}hyperlink", {f"{W}{t}" for t in ("ins", "sdt", "moveTo", "moveFrom")}
+    if any(x.tag in odd or (x.tag == link and any(y.tag in odd for y in x)) for x in p):
+        hidden = {f"{W}moveFrom", f"{W}txbxContent"}
+        runs = [r for r in p.iter(run) if not any(a.tag in hidden for a in r.iterancestors())]
+        return "".join("\t" if e.tag == f"{W}tab" else "\n" if e.tag == f"{W}br" else e.text or "" for r in runs for e in r if e.tag in (f"{W}t", f"{W}tab", f"{W}br"))
+    parts = {f"{W}{t}" for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
     runs = (r for x in p for r in ((x,) if x.tag == run else x if x.tag == link else ()) if r.tag == run)
     return "".join(str(e) for r in runs for e in r if e.tag in parts)
 
 
-def _docx_paragraph_line(p: Any, styles: _DocxStyles) -> str:
+class _DocxStyles:
+    """Styles by id, read once: python-docx searches the whole style sheet for every paragraph and every basis of a style."""
+
+    def __init__(self, doc: Any) -> None:
+        self.sheet = doc.styles.element
+        self.by_id: dict[str, Any] = {}
+        self.default: dict[Any, Any] = {}
+        self.chains: dict[str | None, list[Any]] = {}
+        for s in self.sheet.style_lst:
+            if s.styleId:
+                self.by_id.setdefault(s.styleId, s)
+
+    def get(self, style_id: str | None, kind: Any) -> Any:
+        s = self.by_id.get(style_id)
+        if s is not None and s.type == kind:
+            return s
+        if kind not in self.default:
+            self.default[kind] = self.sheet.default_for(kind)
+        return self.default[kind]
+
+    def chain(self, p: Any) -> list[Any]:
+        """The style of a paragraph and those it is based on."""
+        from docx.enum.style import WD_STYLE_TYPE
+
+        if p.style not in self.chains:
+            out, s = [], self.get(p.style, WD_STYLE_TYPE.PARAGRAPH)
+            while s is not None and s not in out and len(out) < 12:  # Word allows 11 levels; a style may be based on itself
+                out.append(s)
+                s = self.by_id.get(s.basedOn_val)
+            self.chains[p.style] = out
+        return self.chains[p.style]
+
+    def name(self, p: Any) -> str:
+        from docx.styles import BabelFish
+
+        chain = self.chain(p)
+        return BabelFish.internal2ui(chain[0].name_val or "") if chain else ""
+
+
+def _docx_paragraph_line(p: Any, styles: _DocxStyles, numbers: _DocxNumbers) -> str:
     txt = _docx_text(p).strip()
     if not txt:
         return ""
-    style = styles.name(p.style)
+    style = styles.name(p)
+    if re.match(r"toc \d", style, re.I):
+        return ""
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
-        return f"## {txt}"
-    if "List" in style:
+        number = numbers.heading(p, int(re.sub(r"\D", "", style) or 1))
+        return f"## {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"## {number} {txt}"
+    numbers.count(p)
+    ppr = [x.pPr for x in (p, *styles.chain(p)[:1]) if x.pPr is not None]
+    if "List" in style or any(x.numPr is not None for x in ppr):  # bullet or number set by hand or by the style
         return f"- {txt}"
     return txt
 
 
-def _docx_table_lines(table: Any, budget: TextBudget) -> list[str]:
-    """DOCX table → Markdown table (first row = header) so the chunker can turn rows into self-contained statements."""
-    rows: list[list[str]] = []
-    above: dict[int, str] = {}  # grid column → text of the cell that a vertical merge continues
-    for tr in table._tbl.tr_lst:  # not row.cells: merged cells are resolved in one pass
-        cells: list[str] = []
-        col = tr.grid_before
+def _docx_grid(table: Any) -> Any:
+    """Rows as (cell element, columns it spans); a vertical merge names the cell it continues. One pass, not row.cells: that
+    walks up the table for every merged cell and repeats a cell as often as the file says."""
+    above: dict[int, Any] = {}  # grid column → the cell that a vertical merge continues
+    for tr in table._tbl.tr_lst:
+        col, row = tr.grid_before, []
         for tc in tr.tc_lst:
             if tc.vMerge != "continue" or col not in above:
-                above[col] = re.sub(r"\s+", " ", "\n".join(map(_docx_text, tc.p_lst))).replace("|", "\\|").strip()
-            cells.append(above[col])
-            budget.take(len(above[col]))  # a merged cell repeats its text in every row
+                above[col] = tc
+            row.append((above[col], min(max(tc.grid_span, 1), MAX_DOCX_COLUMNS)))
             col += tc.grid_span
+        yield row
+
+
+def _docx_rows(table: Any, budget: TextBudget) -> list[list[tuple[str, int]]]:
+    """Rows as (text, columns it spans). Merged and nested cells repeat text, so the result is limited, not only the file."""
+    from docx.table import _Cell
+
+    texts: dict[Any, str] = {}
+    rows = []
+    for row in _docx_grid(table):
+        for tc, _ in row:
+            if tc not in texts:
+                texts[tc] = _docx_cell_text(_Cell(tc, table), budget)
+        budget.take(sum((len(texts[tc]) + 3) * span for tc, span in row))
+        rows.append([(texts[tc], span) for tc, span in row])
+    return rows
+
+
+def _docx_cell_text(cell: Any, budget: TextBudget) -> str:
+    """Paragraphs and nested tables of a cell in order (cell.text leaves nested tables out)."""
+    from docx.table import Table
+
+    return "\n".join("; ".join(" ".join(dict.fromkeys(t for t, _ in r)) for r in _docx_rows(x, budget)) if isinstance(x, Table) else _docx_text(x._p)
+                     for x in cell.iter_inner_content())
+
+
+def _docx_look(row: list[tuple[Any, int]]) -> tuple[list[bool | None], list[str]]:
+    """What a table row looks like: bold or not per cell (None: empty), shading per cell."""
+    from docx.text.run import Run
+
+    cells = list(dict.fromkeys(tc for tc, _ in row))
+    runs = [[Run(r, None) for r in tc.xpath("./w:p/w:r") if r.text.strip()] for tc in cells]
+    return [all(r.bold for r in rs) if rs else None for rs in runs], [next(iter(tc.xpath("./w:tcPr/w:shd/@w:fill")), "") for tc in cells]
+
+
+def _docx_header_marked(table: Any, styles: _DocxStyles, columns: int) -> bool:
+    """The first row is set apart: repeated on every page, by the table style, or it looks different from the second one."""
+    from docx.enum.style import WD_STYLE_TYPE
+
+    tbl = table._tbl
+    first, second = (_docx_look(r) for r in itertools.islice(_docx_grid(table), 2))
+    if tbl.xpath("./w:tr[1]/w:trPr/w:tblHeader") or _differ(first, second, columns == 2):
+        return True
+    style = styles.get(next(iter(tbl.xpath("./w:tblPr/w:tblStyle/@w:val")), None), WD_STYLE_TYPE.TABLE)
+    return style is not None and bool(style.xpath('./w:tblStylePr[@w:type="firstRow"]/*')) and tbl.xpath("./w:tblPr/w:tblLook/@w:firstRow") != ["0"]
+
+
+def _docx_table_lines(table: Any, styles: _DocxStyles, budget: TextBudget) -> list[str]:
+    """DOCX table → Markdown table so the chunker can turn rows into self-contained statements. Every value keeps its column:
+    a cell merged over several columns stands in the first one (in the first row over all of them)."""
+    rows: list[list[str]] = []
+    for n, row in enumerate(_docx_rows(table, budget)):
+        cells: list[str] = []
+        for raw, span in row:
+            text = re.sub(r"\s+", " ", raw).replace("|", "\\|").strip()
+            cells += [text] * span if n == 0 else [text] + [""] * (span - 1)
         rows.append(cells)
+    while len(rows) > 1 and len(rows[0]) > max(map(len, rows[1:])) and rows[0][-2:-1] == rows[0][-1:]:
+        rows[0].pop()  # a first cell wider than the table makes no further columns
+    columns = max(map(len, rows), default=0)
+    keep = [k for k in range(columns) if any(k < len(r) and r[k] for r in rows)]
+    rows = [[r[k] if k < len(r) else "" for k in keep] for r in rows if any(r)]
     if not rows:
         return []
-    lines = ["", "| " + " | ".join(rows[0]) + " |"]
-    if len(rows) > 1:
-        lines.append("|" + "---|" * len(rows[0]))
-    lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
-    return lines + [""]
+    h = _header_rows(rows, _docx_header_marked(table, styles, columns)) if len(rows) > 1 else 0
+    if h == 0:
+        return _md_table([], rows)
+    return _md_table(rows[0] if h == 1 else [b if a == b or not a else f"{a} {b}" for a, b in zip(rows[0], rows[1])], rows[h:])
+
+
+class _DocxNumbers:
+    """Numbers Word shows before headings but does not store in their text ("2.1"): counted per list as Word does. A heading
+    without a number below a numbered one gets that number: it stands in that section."""
+
+    def __init__(self, doc: Any, styles: _DocxStyles) -> None:
+        from docx.oxml.ns import qn
+
+        self.qn, self.styles = qn, styles
+        try:
+            root = doc.part.numbering_part.element
+        except (KeyError, NotImplementedError):  # no lists in this document
+            root = None
+        self.lists = {} if root is None else {a.get(qn("w:abstractNumId")): a for a in root.findall(qn("w:abstractNum"))}
+        self.nums = {} if root is None else {n.get(qn("w:numId")): a.get(qn("w:val")) for n in root.findall(qn("w:num")) for a in n.findall(qn("w:abstractNumId"))}
+        self.read: dict[str, tuple[dict[int, tuple[int, list[int], bool]], dict[str, int]]] = {}
+        self.counts: dict[str, list[int]] = {}
+        self.above: list[tuple[int, str]] = []  # (heading level, number) of the numbered headings the current place lies in
+        self.last: list[int] = []
+
+    def _place(self, p: Any) -> tuple[str, int] | None:
+        """(list, level) of a paragraph: its own setting, else that of its style or the styles it is based on."""
+        qn, num, level, style_id = self.qn, None, None, None
+        for ppr, sid in [(p.pPr, None), *((s.pPr, s.styleId) for s in self.styles.chain(p))]:
+            npr = ppr.numPr if ppr is not None else None
+            if npr is None:
+                continue
+            ilvl, num_id = (None if x is None else x.get(qn("w:val")) for x in (npr.ilvl, npr.numId))
+            if level is None and ilvl:
+                level = int(ilvl)
+            if num is None and num_id:
+                num, style_id = num_id, sid
+        if self.nums.get(num) not in self.lists:
+            return None
+        name = self.nums[num]
+        if level is None:
+            level = self._levels(name)[1].get(style_id, 0)
+        return (name, level) if 0 <= level <= 8 else None  # Word has nine levels
+
+    def _levels(self, name: str) -> tuple[dict[int, tuple[int, list[int], bool]], dict[str, int]]:
+        """Of a list, read once: level → (first number, levels its number shows, decimal?), and style → level."""
+        if name not in self.read:
+            levels, by_style = {}, {}
+            for lv in self.lists[name].findall(self.qn("w:lvl")):
+                have = lambda tag, default: default if (e := lv.find(self.qn(tag))) is None else e.get(self.qn("w:val"))  # noqa: B023, E731
+                n = int(lv.get(self.qn("w:ilvl")))
+                levels[n] = int(have("w:start", "1")), [int(d) - 1 for d in re.findall(r"%(\d)", have("w:lvlText", "") or "")][:9], have("w:numFmt", "decimal") == "decimal"
+                by_style.setdefault(have("w:pStyle", None), n)
+            self.read[name] = levels, by_style
+        return self.read[name]
+
+    def heading(self, p: Any, depth: int) -> str:
+        number = self.count(p)
+        while self.above and self.above[-1][0] >= depth:
+            self.above.pop()
+        key = [int(n) for n in number.split(".") if n]
+        if key <= self.last:  # none, or a second list that starts again at 1: not a number a reader could look up
+            return self.above[-1][1] if self.above else ""
+        self.last = key
+        self.above.append((depth, number))
+        return number
+
+    def count(self, p: Any) -> str:
+        """Counts a numbered paragraph and returns its number ("" = none); every one counts, headings or not."""
+        place = self._place(p)
+        if place is None:
+            return ""
+        name, level = place
+        levels = self._levels(name)[0]
+        start = [levels[n][0] if n in levels else 1 for n in range(level + 1)]
+        have = self.counts.get(name, [])
+        self.counts[name] = [*have[:level], *start[len(have):level], have[level] + 1 if len(have) > level else start[level]]
+        used = levels[level][1] if level in levels else []
+        if not used or any(n > level or (n in levels and not levels[n][2]) for n in used):
+            return ""  # letters, roman numerals, bullets
+        return ".".join(str(self.counts[name][n]) for n in used)
+
+
+def _docx_blocks(parent: Any) -> Any:
+    """Block elements in order, including those inside content controls (w:sdt), except an automatic table of contents."""
+    for child in parent.iterchildren():
+        if not child.tag.endswith("}sdt"):
+            yield child
+        elif not any(e.tag.endswith("}docPartGallery") and "Table of Contents" in e.values() for pr in child if pr.tag.endswith("}sdtPr") for e in pr.iter()):
+            for content in (e for e in child.iterchildren() if e.tag.endswith("}sdtContent")):
+                yield from _docx_blocks(content)
 
 
 def _docx_to_text(data: bytes) -> str:
@@ -637,9 +883,10 @@ def _docx_to_text(data: bytes) -> str:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Absätze. Bitte das Dokument teilen.")
     lines: list[str] = []
     styles, budget = _DocxStyles(doc), TextBudget()
-    for child in body.iterchildren():
+    numbers = _DocxNumbers(doc, styles)
+    for child in _docx_blocks(body):
         if child.tag.endswith("}p"):
-            lines.append(_docx_paragraph_line(child, styles))
+            lines.append(_docx_paragraph_line(child, styles, numbers))
         elif child.tag.endswith("}tbl"):
-            lines.extend(_docx_table_lines(Table(child, doc), budget))
+            lines.extend(_docx_table_lines(Table(child, doc), styles, budget))
     return "\n".join(lines)

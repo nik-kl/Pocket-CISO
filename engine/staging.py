@@ -10,7 +10,8 @@ from collections import Counter
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
-from .ingest.chunk import chunk_document
+from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
+from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
@@ -19,7 +20,6 @@ from .store import VECTORS, _atomic_write, append_audit, authorize, ensure_vecto
 
 
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
-MAX_STAGE_CHUNKS = 200  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
 
 
 def series_tokens(name: str) -> set[str]:
@@ -48,7 +48,7 @@ def release_status(doc_name: str, title: str, text: str) -> str | None:
     for where, s in (("Dateiname", re.sub(r"[_.\-]+", " ", doc_name)), ("Titel", title)):
         if NOT_RELEASED.search(fold(s)):
             return f"{where}: {s.strip()[:80]}"
-    for line in text[:600].splitlines():
+    for line in text[:START_CHARS].splitlines():
         f = fold(line)
         if NOT_RELEASED.search(f) and (len(f.split()) <= 8 or re.search(r"\bstatus\b", f)):
             return f"Deckblatt: {line.strip()[:80]}"
@@ -209,7 +209,7 @@ def stage_document(
     token: str | None,
     *,
     doc_name: str,
-    text: str,
+    text: str | Split,
     title: str | None = None,
     min_role: str = "L1",
     author: str | None = None,
@@ -234,17 +234,16 @@ def stage_document(
     require_models()  # never import without the configured judge (conflict scan, injection stage 2) or embedding model
 
     t = time.perf_counter()
-    doc_title, chunks = chunk_document(text)
+    doc_title, chunks, total, n, start = text if isinstance(text, Split) else split_text(text)
     if not chunks:
         raise ApiError(422, "EMPTY_DOCUMENT", "Im Dokument wurde kein auswertbarer Text gefunden.")
-    total = len(chunks)
-    chunks = chunks[:MAX_STAGE_CHUNKS]
+    removed = {"removedLines": n} if n else {}  # page furniture left out of the sections, never silently
     lat["chunking"] = int((time.perf_counter() - t) * 1000)
 
     db = read_db()
     live = db["live_chunks"]
     visible = [c for c in live if ROLE_RANK[c["minRole"]] <= ROLE_RANK[actor["role"]]]
-    draft = release_status(doc_name, title or doc_title or "", text)
+    draft = release_status(doc_name, title or doc_title or "", start)
 
     if replaces:
         series_docs = {c["docName"] for c in visible if c["docName"].lower() == replaces.lower()}
@@ -396,7 +395,7 @@ def stage_document(
         "sha256": sha256("\n".join(h["newContent"] for h in hunks)),
         "targetCollection": COLLECTION,
         "status": "pending", "decidedAt": None, "decidedBy": None, "decisionNote": None,
-        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list,
+        "hunks": hunks, "removedChunkIds": removed_chunk_ids, "conflicts": conflict_list, **removed,
     }
     with file_lock():
         db = read_db()
@@ -422,7 +421,7 @@ def stage_document(
         write_db(db)
     return {"ok": True, "diff": diff, "stats": {
         "chunks": len(chunks), "changed": len(hunks), "unchanged": unchanged, "conflicts": len(conflict_list),
-        "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}),
+        "engineMode": label, "latencyMs": lat, **({"truncatedFrom": total} if total > MAX_STAGE_CHUNKS else {}), **removed,
     }}
 
 
