@@ -7,7 +7,7 @@ import { appendAudit } from "./audit";
 import { authorize } from "./auth";
 import { withdrawn } from "./history";
 import { LOCAL_ENGINE } from "./search";
-import { safeDocName, sameSeries, sameWords, stageInTx } from "./staging";
+import { isStale, safeDocName, sameSeries, sameWords, stageInTx } from "./staging";
 import { transact } from "./store";
 import { CONNECTOR_AUTHOR, Actor, Db, R, isFail, DATA_DIR } from "./types";
 
@@ -49,13 +49,23 @@ function inboxRole(db: Db, docName: string): Role {
 // One transaction per file: dedupe by hash / pending diff → stage → remember hash → audit.
 function ingestInTx(db: Db, file: string, digest: string, text: string, trigger: string): IngestOutcome {
   const docName = safeDocName(file);
-  if (db.meta.ingestedFiles[file] === digest) return { kind: "skipped", file, reason: "unverändert seit dem letzten Sync" };
-  if (db.staged_diffs.some((d) => d.status === "pending" && d.docName === docName)) return { kind: "skipped", file, reason: "bereits in der Staging-Queue" };
+  // a draft from this folder that can no longer be approved is compared again; a rejected one does not come back by itself
+  const waiting = db.staged_diffs.filter((d) => d.status === "pending" && d.docName === docName);
+  const outdated = waiting.filter((d) => d.author === CONNECTOR_AUTHOR && isStale(db, d));
+  if (!outdated.length && db.meta.ingestedFiles[file] === digest) return { kind: "skipped", file, reason: "unverändert seit dem letzten Sync" };
+  if (waiting.length > outdated.length) return { kind: "skipped", file, reason: "bereits in der Staging-Queue" };
   const known = db.meta.failedFiles?.[file];
   if (known?.sha256 === digest) return { kind: "failed", file, error: known.error }; // same bytes fail the same way: not staged again
 
   const role = inboxRole(db, docName);
   const out = stageInTx(db, { ...CONNECTOR, role }, { docName, title: "", text, minRole: role, author: CONNECTOR_AUTHOR, trustedAuthor: true });
+  if (outdated.length && (!isFail(out) || out.code === "NO_CHANGES")) {
+    db.staged_diffs = db.staged_diffs.filter((d) => !outdated.includes(d));
+    appendAudit(db, {
+      actor: CONNECTOR.email, role: "SYSTEM", action: "STAGING_REFRESHED", target: docName, status: "SUCCESS",
+      detail: `${outdated.map((d) => d.id).join(", ")} war mit einem überholten Stand verglichen, ${isFail(out) ? "die Datei entspricht jetzt dem gültigen Text" : `ersetzt durch ${out.diff.id}`}`,
+    });
+  }
   if (isFail(out) && out.code === "NO_CHANGES") {
     db.meta.ingestedFiles[file] = digest;
     return { kind: "skipped", file, reason: "identisch mit der Live-Version" };

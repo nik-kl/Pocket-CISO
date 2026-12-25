@@ -16,7 +16,7 @@ const store = lib("store"), auth = lib("auth");
 store.transact = async (fn) => fn(db);
 auth.authorize = (_db, role) => ({ email: `${role}@test`, role });
 lib("credentials").authSecret = () => "x".repeat(64);
-const { stageDocument, stagePolicy, approveDiff, rejectDiff } = lib("staging");
+const { stageDocument, stagePolicy, approveDiff, rejectDiff, baseHash } = lib("staging");
 const { withdrawDocument } = lib("history");
 const { chunkDocument } = lib("chunk");
 
@@ -136,8 +136,30 @@ async function copiedText() {
   assert.equal(db.live_chunks.length, TOPICS.length);
 }
 
+// Both engines write and check `base` in the same database: this value is also a test of the Python engine.
+function sharedHash() {
+  const n = "Prüf „Ä“.md";
+  const live_chunks = [["chk-b2", n, "§2 Größe", "L3", "Zeile 1\nZeile \"2\"\t\\ Ende\u2028\u0001\u007f \ud800 😀"], ["chk-a1", n, "§1 Übung", "L1", "Schlüssel übergeben."], ["chk-c3", "Andere.md", "§1", "L1", "x"]]
+    .map(([id, docName, section, minRole, content]) => ({ id, docName, section, minRole, content }));
+  assert.equal(baseHash({ live_chunks }, [n]), "88b0d5c9a9ab70b28a98c636ec1ee07d30cd8e6b34d08b5afd6f603d04557d19");
+}
+
+// A version above the author's role went live: the author learns nothing, but a new submission is not the outdated diff again.
+async function resubmitted() {
+  db = emptyDb();
+  const send = (role, minRole, body) => stageDocument(role, { docName: "Tresor_v1.md", title: "", text: `## §1 Tresor\n${body}\n`, minRole });
+  const mine = await send("L2", "L2", "Der Tresor bleibt nachts verschlossen.");
+  const other = await stageDocument("L3", { docName: "Tresor_v2.md", title: "", text: "## §1 Tresor\nDer Tresor wird nur zu zweit geöffnet.\n", minRole: "L3" });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await approveDiff("L3", other.diff.id, true, "für den Test freigegeben")).ok, true);
+  assert.equal((await approveDiff("L3", mine.diff.id, true, "für den Test freigegeben")).code, "STALE_DIFF");
+  assert.notEqual((await send("L2", "L2", "Der Tresor bleibt nachts verschlossen.")).diff.id, mine.diff.id);
+}
+
 (async () => {
+  sharedHash();
   await copiedText();
+  await resubmitted();
   const stats = {}, kinds = {};
   let first = null, bad = 0;
   for (let i = 0; i < SEQUENCES; i++) {

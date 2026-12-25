@@ -133,7 +133,7 @@ function baseOf(chunks: LiveChunk[], docName: string, texts: string[]): string |
 }
 
 // Every section counts, also one above the author's role; the ids are random, so the hash gives nothing away.
-const baseHash = (db: Db, docs: string[]) =>
+export const baseHash = (db: Db, docs: string[]) =>
   sha256(JSON.stringify(db.live_chunks.filter((c) => docs.includes(c.docName)).map((c) => [c.id, c.docName, c.section, c.minRole, c.content]).sort((x, y) => (x[0] < y[0] ? -1 : 1))));
 
 /* ── Pipeline A core: chunk → align to series → diff → conflicts ── */
@@ -267,7 +267,7 @@ export function stageInTx(db: Db, a: Actor, p: StageInput): R<{ diff: StagedDiff
     sha256: sha256(hunks.length ? hunks.map((h) => h.newContent).join("\n") : p.text), targetCollection: COLLECTION, status: "pending",
     decidedAt: null, decidedBy: null,     decisionNote: null, hunks, removedChunkIds, baseDocs, base: baseHash(db, baseDocs), conflicts,
   };
-  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && d.base === diff.base && stagedText(d.hunks, d.removedChunkIds) === stagedText(hunks, removedChunkIds) && d.author === diff.author);
+  const duplicate = db.staged_diffs.find((d) => d.status === "pending" && d.docName === p.docName && !isStale(db, d) && d.base === diff.base && stagedText(d.hunks, d.removedChunkIds) === stagedText(hunks, removedChunkIds) && d.author === diff.author);
   if (duplicate) // idempotent re-submit (e.g. after a gateway timeout), only of one's own
     return { ok: true as const, diff: duplicate, stats: { chunks: picked.length, changed: duplicate.hunks.length, unchanged, conflicts: duplicate.conflicts.length, engineMode: LOCAL_ENGINE, latencyMs: { total: Math.round(performance.now() - t0) } } };
   db.staged_diffs.push(diff);
@@ -306,6 +306,24 @@ export async function stagePolicy(token: string | null, p: { title: string; targ
   });
 }
 
+/** The text in force is no longer the one this diff was compared with: it can only be submitted again. */
+export function isStale(db: Db, diff: StagedDiff): boolean {
+  const since = new Set(db.live_chunks.filter((c) => c.updatedAt > diff.uploadedAt).map((c) => c.docName));
+  return [
+    ...diff.hunks.filter((h) => h.oldChunkId).map((h) => ({ id: h.oldChunkId!, content: h.oldContent })),
+    ...(diff.removedChunkIds ?? []).map((id) => ({ id, content: null })),
+  ].some(({ id, content }) => {
+    const current = db.live_chunks.find((c) => c.id === id);
+    return !current || (content !== null && current.content !== content);
+  }) || ( // replaced or withdrawn since: the draft does not list the unchanged sections, alone it is a fragment
+    !!diff.replacesDoc && !db.live_chunks.some((c) => c.docName === diff.replacesDoc)
+  ) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
+    !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") && baseOf(db.live_chunks.filter((c) => since.has(c.docName)), diff.docName, diff.hunks.map((h) => h.newContent)) !== null
+  ) || ( // the author and the CISO saw a diff against this very text; a second diff of the same document would mix with the first
+    diff.base !== undefined && diff.base !== baseHash(db, diff.baseDocs ?? [])
+  );
+}
+
 export function approveDiff(token: string | null, diffId: string, override: boolean, overrideReason = "", minRole = ""): Promise<R<{ merged: number; superseded: number; docName: string }>> {
   return transact((db) => {
     const a = authorize(db, token, "L3", "approve", diffId);
@@ -313,21 +331,7 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     const idx = db.staged_diffs.findIndex((d) => d.id === diffId && d.status === "pending");
     if (idx < 0) return fail(404, "NOT_FOUND", "Pending-Diff nicht gefunden.");
     const diff = db.staged_diffs[idx];
-    const since = new Set(db.live_chunks.filter((c) => c.updatedAt > diff.uploadedAt).map((c) => c.docName));
-    const stale = [
-      ...diff.hunks.filter((h) => h.oldChunkId).map((h) => ({ id: h.oldChunkId!, content: h.oldContent })),
-      ...(diff.removedChunkIds ?? []).map((id) => ({ id, content: null })),
-    ].some(({ id, content }) => {
-      const current = db.live_chunks.find((c) => c.id === id);
-      return !current || (content !== null && current.content !== content);
-    }) || ( // replaced or withdrawn since: the draft does not list the unchanged sections, alone it is a fragment
-      !!diff.replacesDoc && !db.live_chunks.some((c) => c.docName === diff.replacesDoc)
-    ) || ( // staged as a new document, and a version of it went live since: both would be valid side by side
-      !diff.replacesDoc && !diff.conflicts.some((c) => c.kind === "draft") && baseOf(db.live_chunks.filter((c) => since.has(c.docName)), diff.docName, diff.hunks.map((h) => h.newContent)) !== null
-    ) || ( // the author and the CISO saw a diff against this very text; a second diff of the same document would mix with the first
-      diff.base !== undefined && diff.base !== baseHash(db, diff.baseDocs ?? [])
-    );
-    if (stale) {
+    if (isStale(db, diff)) {
       appendAudit(db, { actor: a.email, role: a.role, action: "MERGE_BLOCKED", target: diff.docName, status: "DENIED", detail: "Staging-Basis ist nicht mehr aktuell" });
       return fail(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.");
     }

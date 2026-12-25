@@ -623,6 +623,41 @@ class ProductionStart(unittest.TestCase):
             ids = [upload(1), upload(2), upload(2)]
             self.assertEqual((len(set(ids)), ids[1] == ids[2]), (2, True))
 
+    def test_an_outdated_draft_from_the_inbox_is_compared_again(self) -> None:  # Node engine
+        rule = "## §1 Tresor\nDer Tresor wird jeden Abend verschlossen.\n\n"
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+
+            def sync() -> dict:
+                return post({"action": "sync_inbox"}, l3)[1]["report"]
+
+            def approve(diff: str) -> dict:
+                return post({"action": "approve", "diffId": diff, "override": True, "overrideReason": "für den Test freigegeben"}, l3)[1]
+
+            def db() -> dict:
+                return json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))
+
+            (inbox / "Tresor_v1.md").write_text(rule, encoding="utf-8")
+            self.assertTrue(approve(sync()["staged"][0]["diffId"])["ok"])
+            (inbox / "Tresor_v2.md").write_text(rule + "## §2 Schlüssel\nSchlüssel liegen beim Empfang.\n", encoding="utf-8")
+            old = sync()["staged"][0]["diffId"]
+            self.assertEqual(sync()["staged"], [])  # still current: it stays
+            self.assertEqual(post({"action": "withdraw", "docName": "Tresor_v1.md", "reason": "Ersatzlos gestrichen"}, l3)[0], 200)
+            self.assertEqual(approve(old)["code"], "STALE_DIFF")
+            [new] = [s["diffId"] for s in sync()["staged"] if s["file"] == "Tresor_v2.md"]
+            self.assertEqual([d["id"] for d in db()["staged_diffs"]], [new])
+            self.assertEqual([(a["target"], old in a["detail"]) for a in db()["audit_logs"] if a["action"] == "STAGING_REFRESHED"], [("Tresor_v2.md", True)])
+            self.assertTrue(approve(new)["ok"])
+            self.assertEqual(sorted(c["section"] for c in db()["live_chunks"]), ["§1 Tresor", "§2 Schlüssel"])
+
+            (inbox / "Tresor_v3.md").write_text(rule, encoding="utf-8")
+            last = sync()["staged"][0]["diffId"]
+            self.assertEqual(post({"action": "reject", "diffId": last, "reason": "nicht gewollt"}, l3)[0], 200)
+            self.assertEqual(post({"action": "withdraw", "docName": "Tresor_v2.md", "reason": "Ersatzlos gestrichen"}, l3)[0], 200)
+            self.assertEqual(sync()["staged"], [])  # rejected: it does not come back by itself
+
     def test_conflicts_beyond_the_shown_ones_are_counted(self) -> None:  # Node engine
         with self.gateway(ev.PASSWORDS) as (post, _):
             l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
