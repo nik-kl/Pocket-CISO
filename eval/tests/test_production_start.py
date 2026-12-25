@@ -467,6 +467,30 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual([v["intact"] for v in post({"action": "history"}, tok["L3"])[1]["versions"]], [True, False])
             self.assertIn("wurde verändert", check())
 
+    def test_old_text_in_waiting_and_rejected_diffs_is_for_l3(self) -> None:
+        """A diff and a conflict quote the text of their time; once that text is out of force (here: raised to L3), only L3 reads it."""
+        with self.gateway(ev.PASSWORDS) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+
+            def stage(doc: str, text: str, role: str, who: str = "L3") -> str:
+                return post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": f"## §1 Zugang\n{text}", "minRole": role}, tok[who])[1]["diff"]["id"]
+
+            def seen(who: str) -> str:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[who]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.dumps(json.loads(r.read())["diffs"], ensure_ascii=False)
+            approve = lambda i: post({"action": "approve", "diffId": i, "override": True, "overrideReason": "für den Test freigegeben"}, tok["L3"])[0]  # noqa: E731
+            old = "Notfallzugang Administratorkonten Tresor GAMMA wird nach 12 Stunden gesperrt."
+            self.assertEqual(approve(stage("Tresor.md", old, "L1")), 200)
+            stage("Tresor.md", old.replace("12", "13"), "L1", "L2")  # waits
+            rejected = stage("Tresor.md", old.replace("12", "14"), "L1", "L2")
+            self.assertEqual(post({"action": "reject", "diffId": rejected, "reason": "nicht nötig"}, tok["L3"])[0], 200)
+            stage("Konten.md", old.replace("12", "48").replace("GAMMA ", ""), "L1", "L2")  # its conflict quotes the text
+            self.assertGreaterEqual(seen("L2").count("nach 12 Stunden"), 3)  # control: in force and readable
+            self.assertEqual(approve(stage("Tresor.md", old.replace("12", "99"), "L3")), 200)
+            self.assertNotIn("nach 12 Stunden", seen("L2"))
+            self.assertIn("nach 12 Stunden", seen("L3"))
+
     def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, data):
             tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}

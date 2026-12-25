@@ -53,6 +53,22 @@ class History(unittest.TestCase):
         rag.approve_diff(token("L3"), diff, override_reason="Der Inhalt ist jetzt für alle bestimmt")  # with a reason, on the record
         self.assertIn("Leserolle L1 trotz zurückgezogener Fassung bis L3 (Begründung: Der Inhalt", rag.read_db()["audit_logs"][-1]["detail"])
 
+    def test_withdrawal_while_an_import_runs(self) -> None:
+        """The import read the document before it was withdrawn: it must not come back into force through the import."""
+        def withdraw(*_: object) -> None:
+            with locked_db() as db:
+                if db["live_chunks"]:
+                    db["live_chunks"] = []
+                    rag.append_audit(db, "ciso@company.at", "L3", "DOCUMENT_WITHDRAWN", "Passwort_v1.md", "SUCCESS", "2 Abschnitt(e) bis L3 außer Kraft; Begründung: gestrichen")
+        for text, code in ((V1.replace("12 Zeichen", "15 Zeichen"), "STALE_BASE"), ("## §9 Ganz anders\nDrohnen fliegen nur mit Genehmigung.\n", "STALE_DIFF")):
+            fresh_db([])
+            self.release("Passwort_v1.md", V1)
+            with mock.patch("engine.staging.release_status", side_effect=lambda *a: None), \
+                    mock.patch("engine.staging.engine_label", side_effect=lambda *a: withdraw() or "Test"):  # after the comparison, before the write
+                with self.assertRaises(rag.ApiError) as ctx:
+                    rag.approve_diff(token("L3"), self.stage("Passwort_v2.md", text), True, "für den Test freigegeben")
+            self.assertEqual((ctx.exception.code, rag.read_db()["live_chunks"]), (code, []))
+
     def test_no_approval_without_the_archive(self) -> None:
         diff = self.stage("Passwort_v2.md", V1.replace("12 Zeichen", "15 Zeichen"))
         before = rag.read_db()

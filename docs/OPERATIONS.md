@@ -242,6 +242,8 @@ PY
    `BESTANDEN` (Rückgabewert 0) heißt: Datenbank lesbar, Audit-Kette lückenlos, Anker passt, jeder Abschnitt hat seinen
    Inhalts-Hash, `vectors.json` lesbar, die Frage findet Stellen. Sonst `NICHT BESTANDEN: <Grund>` und Rückgabewert 1.
 4. Engine und Gateway stoppen, Datenordner ersetzen, starten, Health-Check (Abschnitt 7).
+5. Dokumente, die nach der Sicherung zurückgezogen wurden, sind wieder in Kraft: im Audit-Log des alten Stands nach
+   `DOCUMENT_WITHDRAWN` sehen und erneut zurückziehen.
 
 Ergebnis der Probe: gute Sicherung → BESTANDEN (33 Audit-Einträge, 248 Abschnitte, Frage mit Fundstellen). Laut
 gescheitert sind: beschädigtes Archiv (Prüfsumme `FAILED`; trotzdem entpackt: „vectors.json ist beschädigt“), anderes

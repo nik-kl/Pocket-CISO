@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from helpers import ROOT, fresh_db, rag
-from engine import backup
+from engine import backup, history
 from engine.store import locked_db
 
 PASSWORD = ("Passwort.md", "§1 Länge", "L1", "Passwörter müssen mindestens 14 Zeichen lang sein.")
@@ -59,6 +60,19 @@ class Backup(unittest.TestCase):
         fresh_db([PASSWORD])
         with locked_db() as db:
             rag.append_audit(db, "system@pocket-ciso", "SYSTEM", "TEST", "t", "INFO")
+
+    def test_old_versions_come_back_from_the_backup(self) -> None:
+        self.addCleanup(shutil.rmtree, history.HISTORY_DIR, True)
+        with locked_db() as db:
+            note = history.archive(db["live_chunks"], {PASSWORD[0]}, "ciso@company.at", "Passwort_v2.md")
+            rag.append_audit(db, "ciso@company.at", "L3", "APPROVED_AND_MERGED", "Passwort_v2.md", "SUCCESS", f"1 Chunk(s) live{note}")
+        [old] = history.HISTORY_DIR.glob("*.json")
+        with tarfile.open(backup.backup(self.target, 3)) as tar:
+            self.assertEqual(tar.extractfile(f"data/history/{old.name}").read(), old.read_bytes())
+        old.unlink()
+        with self.assertRaises(rag.ApiError) as ctx:
+            backup.backup(self.target, 3)
+        self.assertIn("Alte Fassung zu", ctx.exception.error)
 
     def test_command_fails_loudly(self) -> None:
         run = lambda target: subprocess.run([sys.executable, "-m", "engine.backup", str(target)], cwd=ROOT, env=dict(os.environ), capture_output=True, text=True)  # noqa: E731
