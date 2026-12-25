@@ -1,8 +1,15 @@
 # UI-Notizen für den UI-Branch
 
-Die UI ist auf `engine-v3` eingefroren. Hier steht, wo sie auf neue, additive API-Antworten nicht passend reagiert.
+Die Sperre der UI ist seit dem 25.12.2026 aufgehoben. Hier steht, wo sie auf neue, additive API-Antworten nicht passend reagiert.
 Geprüft am 14.12.2026 mit Headless-Chromium gegen `next start` (Produktionsmodus, Build von `engine-v3`).
 Screenshots: [`docs/ui-shots/`](ui-shots/) – nur erfundene Inhalte (leere Test-DB, erzeugtes „Grosses_Handbuch.md“).
+
+**Stand 25.12.2026, erledigt:** 202 ist ein Hinweis, die Freigabeliste lädt alle 15 s nach (Abschnitt 1); `DB_MISSING`/`DB_CORRUPT` zeigen den Text der
+Antwort (5); Überlast (6); alte Fassungen (7); Entwürfe ohne geänderte Abschnitte (8). Beispielfragen, Demo-Passwörter und Zurücksetzen erscheinen nur
+im Demo-Modus (`snapshot.demo`). Entfernt, weil es nicht stimmte: OIDC-Gruppen, Jira-Versand, erfundene Zeilennummern und Fortschrittsschritte.
+**Offen:** `summary` und Audit-Details kommen von den Engines und nennen noch „Chunk(s)“; ein Konflikt sagt nicht, zu welchem neuen Abschnitt er gehört.
+
+Die Abschnitte darunter beschreiben den Befund vom 14.12.2026.
 
 **Priorität 1: `202 STILL_RUNNING` darf kein roter Fehler sein.** Wer den roten Toast sieht, lädt dieselbe Datei noch
 einmal hoch oder meldet einen Ausfall, während der erste Import weiterläuft (Abschnitt 1).

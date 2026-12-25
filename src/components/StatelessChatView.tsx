@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, Clock, CornerDownLeft, FileText, Loader2, Lock,
-  RotateCcw, ShieldCheck, ShieldX, Ticket as TicketIcon, X,
+  RotateCcw, ShieldX, Ticket as TicketIcon, X,
 } from "lucide-react";
 import {
   QUICK_ACTIONS, ROLE_RANK, callApi, citationLabel, formatTime,
@@ -20,7 +20,7 @@ interface Props {
 
 // Pipeline B UI: every submit is an isolated query — only the question (never history) is sent to /api/v1.
 // Two stages: query_fast shows verbatim source sentences with the key sentence highlighted (no LLM), then query confirms an
-// answer or not; after CHECK_TIMEOUT_MS without stage 2 the status reads "Prüfung nicht abgeschlossen".
+// answer or not; after CHECK_TIMEOUT_MS without stage 2 the status reads "Prüfung läuft noch".
 const CHECK_TIMEOUT_MS = 8000;
 
 export default function StatelessChatView({ session, snap, notify, onElevate }: Props) {
@@ -83,7 +83,7 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
     setTicketBusy(false);
     if (r.ok) {
       setTicket({ nonce: submitted.nonce, data: r.ticket });
-      notify(`Ticket ${r.ticket.id} im CISO-Office angelegt.`, "ok");
+      notify(`Frage als ${r.ticket.id} für das CISO-Office angelegt.`, "ok");
     } else notify(r.error, "bad");
   };
 
@@ -96,9 +96,9 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-6 py-8">
+        <div className="mx-auto w-full max-w-4xl px-4 md:px-6 py-8">
           {!submitted ? (
-            <Hero role={session.role} onPick={ask} />
+            <Hero role={session.role} snap={snap} onPick={ask} />
           ) : !result && fast === undefined ? (
             <div className="flex items-center justify-center gap-2 py-24 text-sm text-faint">
               <Loader2 size={15} className="animate-spin" /> Fundstellen werden gesucht …
@@ -135,14 +135,11 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
             }}
             className="flex items-center gap-2 rounded-xl border border-line-strong bg-canvas p-2 shadow-card focus-within:ring-1 focus-within:ring-brand"
           >
-            <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-ok/25 bg-ok/10 px-2 py-1 text-[11px] font-medium text-ok-fg">
-              <Lock size={11} /> Stateless Session
-            </span>
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Compliance-Frage stellen … z. B. „Darf ich das auch im Zug machen?“"
-              aria-label="Compliance-Frage"
+              placeholder="Frage zu einer Richtlinie stellen …"
+              aria-label="Frage"
               maxLength={500}
               className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-sm text-fg placeholder:text-faint focus:outline-none"
             />
@@ -151,12 +148,12 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
             </Button>
           </form>
           <p className="mt-2 text-center text-[11px] text-faint">
-            Stateless Mode Active (Zero Context Contamination) · Antworten basieren ausschließlich auf freigegebenen Dokumenten.
+            Jede Frage steht für sich, frühere Fragen fließen nicht ein. Antworten stammen nur aus freigegebenen Dokumenten.
           </p>
         </div>
       </div>
 
-      <SidePanel open={!!chunk} title="Source Chunk Inspector" onClose={() => setOpenChunkId(null)}>
+      <SidePanel open={!!chunk} title="Fundstelle" onClose={() => setOpenChunkId(null)}>
         {chunk && (
           <>
             <div className="space-y-3">
@@ -166,18 +163,18 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <Badge>{chunk.section}</Badge>
-                <Badge tone={chunk.minRole === "L1" ? "ok" : "warn"}>Min. Role {chunk.minRole}</Badge>
-                <Badge tone="ok">Live Vector DB</Badge>
+                <Badge tone={chunk.minRole === "L1" ? "ok" : "warn"}>lesbar ab {chunk.minRole}</Badge>
+                <Badge tone="ok">in Kraft</Badge>
               </div>
             </div>
             <div className="overflow-hidden rounded-lg border border-line bg-surface">
-              <div className="border-b border-line px-3 py-1.5 font-mono text-[11px] text-faint">chunk_id: {chunk.id}</div>
+              <div className="border-b border-line px-3 py-1.5 font-mono text-[11px] text-faint">Kennung {chunk.id}</div>
               <blockquote className="whitespace-pre-line border-l-2 border-brand px-4 py-3 text-[13px] leading-6 text-fg">{readableChunk(chunk.content)}</blockquote>
             </div>
             <dl className="divide-y divide-line overflow-hidden rounded-lg border border-line text-xs">
-              <Prov label="Similarity score" value={score !== undefined ? score.toFixed(3) : "—"} hint={local ? "Term-Coverage (lokale Engine)" : "Cosine (Embedding)"} />
+              <Prov label="Übereinstimmung" value={score !== undefined ? score.toFixed(3) : "—"} hint={local ? "Anteil der Suchwörter" : "Ähnlichkeit (Kosinus)"} />
               <Prov label="Freigegeben am" value={formatTime(chunk.updatedAt)} />
-              <Prov label="Freigegeben von" value={chunk.approvedBy ?? "unbekannt"} hint="CISO-Approver" />
+              <Prov label="Freigegeben von" value={chunk.approvedBy ?? "unbekannt"} />
               <Prov label="SHA-256" value={chunk.sha256} mono />
             </dl>
             <p className="text-xs text-faint">Unveränderter Textauszug aus dem freigegebenen Dokument.</p>
@@ -188,19 +185,22 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   );
 }
 
-function Hero({ role, onPick }: { role: Role; onPick: (q: string) => void }) {
+function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPick: (q: string) => void }) {
+  const docs = new Set(snap?.chunks.map((c) => c.docName)).size;
   return (
     <div className="animate-fade-in pt-8">
       <div className="mb-8 space-y-3">
-        <Badge tone="brand">
-          <ShieldCheck size={11} /> Security Compliance Command Center
-        </Badge>
         <h1 className="text-3xl font-semibold tracking-tight text-fg">Was sagt unsere Richtlinie dazu?</h1>
         <p className="max-w-xl text-sm leading-6 text-muted">
-          Jede Frage wird isoliert gegen die Live-Datenbank freigegebener Dokumente geprüft — mit RBAC-Filter, lexikalischer Grounding-Prüfung und Quellenangabe pro Antwort.
+          Die Antwort kommt nur aus freigegebenen Dokumenten und nennt die Fundstelle. Steht nichts dazu drin, sagt das System das, und Sie können die Frage an das CISO-Office weitergeben.
         </p>
+        {snap && (
+          <p className="text-xs text-faint">
+            {docs ? `${docs === 1 ? "1 Dokument ist" : `${docs} Dokumente sind`} für Sie freigegeben.` : "Für Sie ist noch kein Dokument freigegeben. Bis dahin kann das System nichts beantworten."}
+          </p>
+        )}
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      {snap?.demo && <div className="grid gap-3 sm:grid-cols-2">
         {QUICK_ACTIONS.map((q) => {
           const locked = ROLE_RANK[role] < ROLE_RANK[q.minRole];
           return (
@@ -217,20 +217,20 @@ function Hero({ role, onPick }: { role: Role; onPick: (q: string) => void }) {
                 <p className="text-sm font-medium leading-6 text-fg">{q.input}</p>
                 <div className="text-[11px] text-faint">
                   {q.fallback ? (
-                    <span>Simulate Unknown Policy Query</span>
+                    <span>Steht in keinem Dokument</span>
                   ) : locked ? (
                     <span className="inline-flex items-center gap-1 text-warn-fg">
-                      <Lock size={10} /> Erfordert {q.minRole} — zeigt RBAC-Sperre
+                      <Lock size={10} /> Erst ab {q.minRole} freigegeben
                     </span>
                   ) : (
-                    <span className="font-mono">min. {q.minRole}</span>
+                    <span className="font-mono">ab {q.minRole}</span>
                   )}
                 </div>
               </div>
             </button>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -253,20 +253,21 @@ interface ResultProps {
   onElevate: (r: Role) => void;
 }
 
-type Status = "checking" | "confirmed" | "unconfirmed" | "incomplete" | "overloaded";
+type Status = "checking" | "slow" | "failed" | "confirmed" | "unconfirmed" | "overloaded";
 
 const STATUS: Record<Status, { label: string; tone: "neutral" | "ok" | "warn"; icon: ReactNode }> = {
   checking: { label: "wird geprüft", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> },
   confirmed: { label: "bestätigte Antwort", tone: "ok", icon: <Check size={11} /> },
   unconfirmed: { label: "nicht als Antwort bestätigt", tone: "warn", icon: <AlertTriangle size={11} /> },
-  incomplete: { label: "Prüfung nicht abgeschlossen", tone: "warn", icon: <Clock size={11} /> },
+  slow: { label: "Prüfung läuft noch", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> }, // may wait for the model behind others
+  failed: { label: "Prüfung fehlgeschlagen", tone: "warn", icon: <AlertTriangle size={11} /> },
   overloaded: { label: "System ausgelastet", tone: "warn", icon: <Clock size={11} /> },
 };
 
 function ResultView(p: ResultProps) {
   const { result, fast, role } = p;
   const details = ROLE_RANK[role] >= ROLE_RANK.L2; // L1 sees the simple card only
-  const status: Status = result ? (result.kind === "answer" ? "confirmed" : result.trace.overloaded ? "overloaded" : "unconfirmed") : p.timedOut ? "incomplete" : "checking";
+  const status: Status = result ? (result.kind === "answer" ? "confirmed" : result.trace.overloaded ? "overloaded" : "unconfirmed") : !p.loading ? "failed" : p.timedOut ? "slow" : "checking";
   const st = STATUS[status];
   const citations = { ...(fast?.citations ?? {}), ...(result?.citations ?? {}) };
   // stage-1 hits stay on screen; without stage 1 (local engine) the stage-2 search hits are shown the same way, without a key sentence
@@ -287,13 +288,13 @@ function ResultView(p: ResultProps) {
               <ShieldX size={18} className="text-bad-fg" />
             </div>
             <div className="space-y-2">
-              <h2 className="text-sm font-semibold text-fg">RBAC Clearance Denied (Requires {result.requiredRole})</h2>
+              <h2 className="text-sm font-semibold text-fg">Diese Auskunft ist erst ab {result.requiredRole} freigegeben</h2>
               <p className="text-[15px] leading-7 text-muted">{result.segments[0]?.type === "text" ? result.segments[0].text : ""}</p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {result.requiredRole && <Button variant="outline" onClick={() => p.onElevate(result.requiredRole!)}><Lock size={13} /> Zu {result.requiredRole} wechseln</Button>}
-                <TicketControl {...p} label="Zugriff per Ticket anfragen" />
+                {result.requiredRole && <Button variant="outline" onClick={() => p.onElevate(result.requiredRole!)}><Lock size={13} /> Als {result.requiredRole} anmelden</Button>}
+                <TicketControl {...p} label="Beim CISO-Office anfragen" />
               </div>
-              <p className="text-[11px] text-faint">Der Zugriffsversuch wurde im Audit Log protokolliert (RBAC_DENIED).</p>
+              <p className="text-[11px] text-faint">Der Versuch wurde im Audit-Log festgehalten.</p>
             </div>
           </div>
         </article>
@@ -353,7 +354,7 @@ function ResultView(p: ResultProps) {
         ) : (
           !answer && (
             <p className="text-[15px] leading-7 text-muted">
-              {status === "checking" ? "Noch keine wörtliche Fundstelle – die Prüfung läuft." : result?.segments[0]?.type === "text" ? result.segments[0].text : status === "overloaded" ? "Es liegt noch kein Ergebnis vor." : "Keine Fundstelle im freigegebenen Bestand."}
+              {status === "checking" || status === "slow" ? "Noch keine wörtliche Fundstelle – die Prüfung läuft." : result?.segments[0]?.type === "text" ? result.segments[0].text : status === "overloaded" || status === "failed" ? "Es liegt kein Ergebnis vor. Bitte noch einmal fragen." : "Keine Fundstelle im freigegebenen Bestand."}
             </p>
           )
         )}
@@ -364,11 +365,11 @@ function ResultView(p: ResultProps) {
           </p>
         )}
         {hits.length > 0 && status !== "confirmed" && (
-          <p className="mt-3 text-[11px] text-faint">Wörtliche Auszüge aus freigegebenen Dokumenten · {status === "checking" ? "die Antwort wird noch geprüft" : "keine bestätigte Antwort"}.</p>
+          <p className="mt-3 text-[11px] text-faint">Wörtliche Auszüge aus freigegebenen Dokumenten · {status === "checking" || status === "slow" ? "die Antwort wird noch geprüft" : "keine bestätigte Antwort"}.</p>
         )}
-        {(status === "unconfirmed" || status === "incomplete") && (
+        {(status === "unconfirmed" || status === "failed") && (
           <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-4">
-            <TicketControl {...p} label="Jira/ServiceNow Ticket an CISO-Office erstellen" />
+            <TicketControl {...p} label="Frage an das CISO-Office weitergeben" />
           </div>
         )}
       </article>
@@ -383,10 +384,9 @@ function QuestionHeader(p: ResultProps) {
   return (
     <div className="rounded-xl border border-line bg-surface p-4">
       <div className="mb-2 flex items-center justify-between">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-faint">Isolated Query · #{String(p.nonce).padStart(3, "0")}</span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-faint">Ihre Frage</span>
         <div className="flex items-center gap-2">
           {ROLE_RANK[p.role] >= ROLE_RANK.L2 && engine && <Badge tone={engine.startsWith("Local") ? "neutral" : "brand"} className="max-w-[16rem] truncate">{engine}</Badge>}
-          <Badge><Lock size={10} /> No context carried</Badge>
           <button onClick={p.onReset} className="inline-flex items-center gap-1 text-[11px] text-faint hover:text-fg">
             <RotateCcw size={11} /> Neue Anfrage
           </button>
@@ -407,7 +407,7 @@ function Details(p: ResultProps) {
   return (
     <div data-testid="details" className="rounded-xl border border-line bg-surface">
       <button onClick={p.onToggleTelemetry} aria-expanded={p.telemetryOpen} className="flex w-full items-center gap-1.5 px-3 py-2.5 text-left">
-        <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Details · Scores, Judge, Verifier</span>
+        <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Details zur Prüfung</span>
         {fast && <span className="font-mono text-[11px] text-faint">· Stufe 1 {fast.trace.latencyMs.total} ms</span>}
         {lat && <span className="font-mono text-[11px] text-faint">· Stufe 2 {lat.total} ms</span>}
         <span className="ml-auto text-faint">{p.telemetryOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
@@ -418,9 +418,9 @@ function Details(p: ResultProps) {
             <div className="flex flex-wrap items-center gap-1.5">
               <Step ok label={`1. Teilfragen${fmt(lat?.rewrite)}`} />
               <Arrow />
-              <Step ok label={`2. RBAC Filter (${role})${fmt(lat?.rbac)}`} />
+              <Step ok label={`2. Leserolle ${role}${fmt(lat?.rbac)}`} />
               <Arrow />
-              <Step ok={result.kind === "answer"} label={`3. Retrieval-Score ${(tr.retrievalScore ?? tr.confidence).toFixed(2)}${fmt(lat?.retrieval)}`} />
+              <Step ok={result.kind === "answer"} label={`3. Suchwert ${(tr.retrievalScore ?? tr.confidence).toFixed(2)}${fmt(lat?.retrieval)}`} />
               <Arrow />
               <Step ok={tr.nliVerified || tr.verification === "extractive"} label={`4. ${grounding(result.kind, tr)}${fmt(lat && (lat.generation ?? 0) + (lat.nli ?? 0) || undefined)}`} />
             </div>
@@ -432,7 +432,7 @@ function Details(p: ResultProps) {
             {fast && <Cell label="Stufe 1 · Fragetyp je Teilfrage" mono value={fast.trace.parts.map((x) => `${x.kind}${x.arg ? ` (${x.arg})` : ""} · cov ${x.coverage.toFixed(2)}${x.lexicalOk ? " · Boden ok" : ""}${x.densePath ? " · dense" : ""}${x.contradiction ? " · Widerspruch" : ""} — ${x.text}`).join("\n") || "—"} />}
             {tr && <Cell label="Judge je Teilfrage" mono value={(tr.parts ?? []).map((x) => `${verdict(x.features?.judge)} · cov ${x.coverage.toFixed(2)}${x.reason ? ` · ${x.reason}` : ""} — ${x.text}`).join("\n") || "—"} />}
             {tr && <Cell label="Verifier je Satz" mono value={(tr.sentences ?? []).map((x) => `${x.verified ? "OK" : "FAIL"} · ${x.source}${x.problems.length ? ` · ${x.problems.join(", ")}` : ""} — ${x.text}`).join("\n") || "keine Antwortsätze"} />}
-            {tr && <Cell label="RBAC Filter" mono value={`${tr.rbacFilter}  →  ${tr.searched} von ${tr.total} Chunks durchsuchbar`} />}
+            {tr && <Cell label="Leserolle" mono value={`${tr.rbacFilter}  →  ${tr.searched} von ${tr.total} Abschnitten durchsucht`} />}
             {tr && <Cell label="Engine" mono value={`${tr.engineMode ?? "—"}${tr.answerBy && tr.answerBy !== "none" ? ` · Antwort: ${tr.answerBy}` : ""}${tr.retrievalCached ? " · Retrieval aus Stufe 1" : ""}`} />}
             {lat && <Cell label="Latenz Stufe 2 (ms)" mono value={(["rewrite", "rbac", "retrieval", "generation", "nli"] as const).filter((k) => lat[k] !== undefined).map((k) => `${k} ${lat[k]}`).concat(`Σ ${lat.total}`).join(" · ")} />}
           </dl>
@@ -447,7 +447,7 @@ function TicketControl({ ticket, ticketBusy, onCreateTicket, label }: ResultProp
     return (
       <div className="flex items-center gap-2 text-sm text-ok-fg">
         <Check size={15} />
-        {ticket.system}-Ticket <span className="font-mono">{ticket.id}</span> an {ticket.queue} erstellt.
+        <span>Als <span className="font-mono">{ticket.id}</span> für das {ticket.queue} angelegt, sichtbar unter „Bestand &amp; Audit“.</span>
       </div>
     );
   return (
@@ -460,7 +460,7 @@ function TicketControl({ ticket, ticketBusy, onCreateTicket, label }: ResultProp
 /** Step 4 label: a search hit or fallback was never verified as an answer, so it shows no NLI verdict. */
 function grounding(kind: string, tr: { verification?: string; nliVerified: boolean }): string {
   if (kind !== "answer") return "nicht verifiziert";
-  return tr.verification === "extractive" ? "Wörtlicher Auszug (kein NLI)" : `NLI Grounded: ${tr.nliVerified ? "PASS" : "FAIL"}`;
+  return tr.verification === "extractive" ? "Wörtlicher Auszug" : `Am Text belegt: ${tr.nliVerified ? "ja" : "nein"}`;
 }
 
 /** Chunk text for people: the chunker's "Tabelle [§…]:" row label is dropped, every row becomes a "Spalte: Wert" list. */

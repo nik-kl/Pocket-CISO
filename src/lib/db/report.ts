@@ -54,6 +54,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },
       personalLogin: (["L2", "L3"] as const).filter((r) => hasAccounts(db, r)),
+      demo: DEMO_MODE,
       collection: COLLECTION,
       liveVersion: db.meta.liveVersion,
       pendingCount: db.staged_diffs.filter((d) => d.status === "pending").length,

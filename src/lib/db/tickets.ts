@@ -19,7 +19,7 @@ function newTicket(db: Db, t: Omit<Ticket, "id" | "createdAt" | "status" | "syst
   const id = `CISO-${db.meta.nextTicket++}`;
   const createdAt = nowIso();
   const ticket: Ticket = {
-    ...t, id, system: "Jira", queue: "CISO-Office", createdAt, status: "open",
+    ...t, id, system: "intern", queue: "CISO-Office", createdAt, status: "open",
     sha256: sha256([id, t.type, t.title, t.description, t.targetDoc ?? "", createdAt].join("|")),
     slaDue: new Date(Date.now() + SLA_DAYS[t.type] * 86_400_000).toISOString(),
   };

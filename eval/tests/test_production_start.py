@@ -61,6 +61,13 @@ class ProductionStart(unittest.TestCase):
         status, body = self.login(ev.PASSWORDS, ev.PASSWORDS["L2"])  # control: the same start with real passwords logs in
         self.assertEqual((status, body.get("ok")), (200, True))
 
+    def test_production_offers_no_demo_and_names_no_foreign_ticket_system(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            with urllib.request.urlopen(f"{self.base}/api/v1", timeout=30) as r:
+                self.assertIs(json.loads(r.read())["demo"], False)
+            ticket = post({"action": "create_ticket", "question": "Gilt das auch im Lager?", "reason": "LOW_CONFIDENCE"})[1]["ticket"]
+            self.assertEqual(ticket["system"], "intern")  # nothing is sent anywhere
+
     def test_lone_surrogate_is_refused_at_the_gateway(self) -> None:
         status, body = self.login(ev.PASSWORDS, "", {"action": "create_ticket", "question": "abc\ud83d", "reason": "LOW"})
         self.assertEqual((status, body.get("code")), (400, "BAD_UNICODE"))  # half an emoji, sent without login

@@ -8,10 +8,10 @@ export type Role = "L1" | "L2" | "L3";
 export const ROLE_RANK: Record<Role, number> = { L1: 1, L2: 2, L3: 3 };
 
 // `group` = Enterprise Directory group (Entra ID / OIDC) that maps to the RBAC level in a production SSO setup.
-export const ROLE_META: Record<Role, { id: string; sub: string; label: string; needsPassword: boolean; group: string }> = {
-  L1: { id: "L1: Employee", sub: "Marketing", label: "Employee", needsPassword: false, group: "oidc:SG-All-Staff" },
-  L2: { id: "L2: IT-Admin", sub: "Infrastructure", label: "IT-Admin", needsPassword: true, group: "oidc:SG-IT-Infrastructure" },
-  L3: { id: "L3: CISO", sub: "Admin & Approval", label: "CISO", needsPassword: true, group: "oidc:SG-CISO-Governance" },
+export const ROLE_META: Record<Role, { id: string; sub: string; label: string; needsPassword: boolean }> = {
+  L1: { id: "L1 · Mitarbeitende", sub: "Fragen stellen", label: "Mitarbeitende", needsPassword: false },
+  L2: { id: "L2 · IT-Administration", sub: "Dokumente einreichen, Audit lesen", label: "IT-Administration", needsPassword: true },
+  L3: { id: "L3 · CISO", sub: "Dokumente freigeben", label: "CISO", needsPassword: true },
 };
 
 export interface Session {
@@ -139,7 +139,7 @@ export interface AuditLog {
 export interface Ticket {
   id: string;
   type: "KNOWLEDGE_GAP" | "POLICY_SYNC";
-  system: "Jira" | "ServiceNow";
+  system: "intern" | "Jira" | "ServiceNow"; // "intern": kept here only, nothing is sent; the others are from older versions, which sent nothing either
   queue: string;
   title: string;
   description: string;
@@ -161,6 +161,7 @@ export interface Ticket {
 export interface Snapshot {
   session: { role: Role; email: string; clearance: string };
   personalLogin: Role[]; // roles that log in with a personal account (e-mail) instead of the shared password
+  demo: boolean; // demo mode: sample questions, password hint and reset are offered
   collection: string;
   liveVersion: number;
   pendingCount: number;
@@ -311,12 +312,12 @@ export const citationLabel = (c: Pick<LiveChunk, "docName" | "section">) => `${c
 export const formatTime = (iso: string) =>
   new Date(iso).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
 
-// Enterprise webhook body that the Jira / ServiceNow connector would send for a ticket (shown in the Knowledge & Audit view).
+// Enterprise webhook body that the Jira / ServiceNow connector would send for a ticket (shown in demo mode only: there is no such connector yet).
 export function buildTicketPayload(t: Ticket): Record<string, unknown> {
   const sla = t.slaDue ?? new Date(new Date(t.createdAt).getTime() + (t.type === "POLICY_SYNC" ? 5 : 2) * 86_400_000).toISOString();
   return {
-    endpoint: t.system === "Jira" ? "POST /rest/api/3/issue" : "POST /api/now/table/incident",
-    system: t.system,
+    endpoint: t.system === "ServiceNow" ? "POST /api/now/table/incident" : "POST /rest/api/3/issue",
+    system: t.system === "ServiceNow" ? "ServiceNow" : "Jira",
     projectKey: "SEC",
     issueType: t.type === "POLICY_SYNC" ? "Policy-Conflict" : "Knowledge-Gap",
     summary: t.title,
@@ -377,11 +378,12 @@ export async function callApiForm<T extends object>(action: string, fields: Form
   }
 }
 
-export async function fetchSnapshot(token: string | null): Promise<Snapshot | null> {
+export async function fetchSnapshot(token: string | null): Promise<ApiResult<Snapshot>> {
   try {
     const res = await fetch("/api/v1", { headers: authHeader(token), cache: "no-store" });
-    return res.ok ? ((await res.json()) as Snapshot) : null;
+    const body = await res.json();
+    return res.ok ? { ...(body as Snapshot), ok: true } : (body as ApiErr); // e.g. DB_MISSING says what to do
   } catch {
-    return null;
+    return { ok: false, code: "NETWORK", error: "Backend nicht erreichbar." };
   }
 }

@@ -131,7 +131,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     const stamp = r.report.generatedAt.replace(/[:.]/g, "-");
     if (fmt === "json") download(`pocket-ciso-nis2-audit-${stamp}.json`, JSON.stringify(r.report, null, 2), "application/json");
     else download(`pocket-ciso-nis2-audit-${stamp}.csv`, `\uFEFF${reportToCsv(r.report)}`, "text/csv");
-    notify(`NIS-2 Audit Report exportiert (SHA-256 ${r.report.reportHash.slice(0, 12)}…).`, "ok");
+    notify(`Audit-Bericht heruntergeladen (SHA-256 ${r.report.reportHash.slice(0, 12)}…).`, "ok");
     await refresh();
   };
 
@@ -149,28 +149,28 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 space-y-4 px-8 pt-6">
+      <div className="shrink-0 space-y-4 px-4 pt-6 md:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-fg">
-              <Database size={18} className="text-brand-fg" /> Knowledge DB &amp; Audit Log
+              <Database size={18} className="text-brand-fg" /> Bestand &amp; Audit
             </h1>
             <p className="mt-0.5 text-xs text-faint">
-              Collection <span className="font-mono text-muted">{snap?.collection ?? "policies_live_v1"}</span> · Live-Version v{snap?.liveVersion ?? "…"} · Sichtbar: {snap?.chunks.length ?? 0} von {snap?.totalChunks ?? 0} Chunks (RBAC {session.role})
+              Stand {snap?.liveVersion ?? "…"} · Für {session.role} lesbar: {snap?.chunks.length ?? 0} von {snap?.totalChunks ?? 0} Abschnitten
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {privileged && (
               <div className="inline-flex items-center overflow-hidden rounded-lg border border-line-strong bg-canvas text-[13px] shadow-sm">
                 <span className="flex items-center gap-1.5 px-3 py-2 font-medium text-fg">
-                  <FileDown size={14} className="text-brand-fg" /> Export NIS-2 Audit Report
+                  <FileDown size={14} className="text-brand-fg" /> Audit-Bericht
                 </span>
                 {(["json", "csv"] as const).map((fmt) => (
                   <button
                     key={fmt}
                     onClick={() => void exportReport(fmt)}
                     disabled={exporting !== null}
-                    aria-label={`Export NIS-2 Audit Report (${fmt.toUpperCase()})`}
+                    aria-label={`Audit-Bericht herunterladen (${fmt.toUpperCase()})`}
                     className="flex items-center gap-1 border-l border-line px-3 py-2 font-mono text-xs font-semibold text-muted transition-colors hover:bg-raised hover:text-fg disabled:opacity-50"
                   >
                     {exporting === fmt && <Loader2 size={12} className="animate-spin" />} {fmt.toUpperCase()}
@@ -179,50 +179,50 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                 <button
                   onClick={() => void exportReport("print")}
                   disabled={exporting !== null}
-                  aria-label="NIS-2 Governance Attestation drucken oder als PDF speichern"
+                  aria-label="Audit-Bericht drucken oder als PDF speichern"
                   className="flex items-center gap-1.5 border-l border-line px-3 py-2 text-xs font-semibold text-muted transition-colors hover:bg-raised hover:text-fg disabled:opacity-50"
                 >
-                  {exporting === "print" ? <Loader2 size={12} className="animate-spin" /> : <Printer size={12} />} Print / PDF Summary
+                  {exporting === "print" ? <Loader2 size={12} className="animate-spin" /> : <Printer size={12} />} Drucken / PDF
                 </button>
               </div>
             )}
-            {session.role === "L3" && (
+            {isCiso && snap?.demo && (
               <Button variant="outline" onClick={() => setResetOpen(true)}>
                 <RotateCcw size={13} /> Demo-Daten zurücksetzen
               </Button>
             )}
           </div>
         </div>
-        <div role="tablist" className="flex gap-6 border-b border-line">
-          {tabBtn("chunks", "Live Vector Chunks", snap?.chunks.length)}
-          {tabBtn("audit", "Audit Log (Hash-Kette) & Tickets", privileged ? (snap?.auditTotal ?? snap?.audit?.length) : undefined)}
+        <div role="tablist" className="flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
+          {tabBtn("chunks", "Gültige Abschnitte", snap?.chunks.length)}
+          {tabBtn("audit", "Audit-Log & Aufgaben", privileged ? (snap?.auditTotal ?? snap?.audit?.length) : undefined)}
           {isCiso && tabBtn("history", "Alte Fassungen")}
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
         {shown === "history" && <OldVersions key={snap?.liveVersion} token={session.token} />}
         {shown === "chunks" && (
           <div className="animate-fade-in space-y-4">
             <div className="relative max-w-md">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Dokument, Abschnitt, Inhalt oder Hash suchen …" aria-label="Chunks durchsuchen" className={`${inputCls} pl-9`} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Dokument, Abschnitt, Inhalt oder Hash suchen …" aria-label="Abschnitte durchsuchen" className={`${inputCls} pl-9`} />
             </div>
-            <div className="overflow-hidden rounded-xl border border-line shadow-card">
+            <div className="overflow-x-auto rounded-xl border border-line shadow-card">
               <table className="w-full border-separate border-spacing-0 text-xs">
                 <thead>
                   <tr>
-                    <th className={th}>Document</th>
-                    <th className={th}>Section</th>
-                    <th className={th}>Min Role</th>
+                    <th className={th}>Dokument</th>
+                    <th className={th}>Abschnitt</th>
+                    <th className={th}>Lesbar ab</th>
                     <th className={th}>SHA-256</th>
-                    <th className={th}>Last approved</th>
-                    <th className={th}>Approved by</th>
+                    <th className={th}>Freigegeben am</th>
+                    <th className={th}>Freigegeben von</th>
                   </tr>
                 </thead>
                 <tbody>
                   {chunks.length === 0 && (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Chunks gefunden.</td></tr>
+                    <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Abschnitte gefunden.</td></tr>
                   )}
                   {chunks.map((c) => (
                     <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}
@@ -240,7 +240,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
             </div>
             {session.role === "L1" && (
               <p className="flex items-center gap-1.5 text-[11px] text-faint">
-                <Lock size={11} /> Chunks mit höherer Min-Role sind für L1 ausgeblendet ({(snap?.totalChunks ?? 0) - (snap?.chunks.length ?? 0)} verborgen).
+                <Lock size={11} /> Abschnitte für höhere Rollen sind ausgeblendet ({(snap?.totalChunks ?? 0) - (snap?.chunks.length ?? 0)} verborgen).
               </p>
             )}
           </div>
@@ -250,14 +250,14 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           (!privileged ? (
             <div className="mx-auto max-w-sm space-y-3 py-20 text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-surface"><Lock size={20} className="text-faint" /></div>
-              <h2 className="text-base font-semibold text-fg">Audit Trail erfordert L2</h2>
-              <p className="text-sm leading-6 text-muted">Audit Log und Tickets sind für Auditoren und Administratoren freigegeben. Wechseln Sie die RBAC-Identität (Passwort erforderlich).</p>
+              <h2 className="text-base font-semibold text-fg">Audit-Log ab L2</h2>
+              <p className="text-sm leading-6 text-muted">Audit-Log und Aufgaben sehen IT-Administration und CISO. Bitte dort anmelden, wo „Angemeldet als“ steht.</p>
             </div>
           ) : (
             <div className="animate-fade-in space-y-8">
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Audit Trail (neueste zuerst)</h2>
+                  <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Audit-Log (neueste zuerst)</h2>
                   {snap?.integrity && (
                     snap.integrity.valid ? (
                       <Badge tone="ok"><ShieldCheck size={11} /> Hash-Kette verifiziert · {snap.integrity.entries} Einträge</Badge>
@@ -266,11 +266,11 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                     )
                   )}
                 </div>
-                <div className="overflow-hidden rounded-xl border border-line shadow-card">
+                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
                   <table className="w-full border-separate border-spacing-0 text-xs">
                     <thead>
                       <tr>
-                        <th className={th}>Zeitpunkt</th><th className={th}>Actor</th><th className={th}>Action</th><th className={th}>Target</th><th className={th}>Status</th><th className={th}>Hash</th>
+                        <th className={th}>Zeitpunkt</th><th className={th}>Wer</th><th className={th}>Aktion</th><th className={th}>Ziel</th><th className={th}>Status</th><th className={th}>Hash</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -297,15 +297,15 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 
               <section className="space-y-3">
                 <h2 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
-                  <TicketIcon size={12} /> Tickets ({tickets.length})
+                  <TicketIcon size={12} /> Aufgaben ({tickets.length})
                 </h2>
-                <div className="overflow-hidden rounded-xl border border-line shadow-card">
+                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
                   <table className="w-full border-separate border-spacing-0 text-xs">
                     <thead>
-                      <tr><th className={th}>Ticket</th><th className={th}>Typ</th><th className={th}>Titel</th><th className={th}>Erstellt von</th><th className={th}>Zeitpunkt</th><th className={th}>Status</th></tr>
+                      <tr><th className={th}>Nummer</th><th className={th}>Typ</th><th className={th}>Titel</th><th className={th}>Erstellt von</th><th className={th}>Zeitpunkt</th><th className={th}>Status</th></tr>
                     </thead>
                     <tbody>
-                      {tickets.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-faint">Noch keine Tickets.</td></tr>}
+                      {tickets.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-faint">Noch keine Aufgaben.</td></tr>}
                       {tickets.map((t) => (
                         <Fragment key={t.id}>
                           <tr
@@ -318,22 +318,23 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                                 {openTicket === t.id ? <ChevronDown size={12} className="text-faint" /> : <ChevronRight size={12} className="text-faint" />}
                                 {t.id}
                               </span>
-                              <div className="pl-[18px] font-normal text-faint">{t.system} · {t.queue}</div>
+                              <div className="pl-[18px] font-normal text-faint">{t.queue}</div>
                             </td>
-                            <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type}</Badge></td>
+                            <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type === "POLICY_SYNC" ? "Widerspruch" : "Offene Frage"}</Badge></td>
                             <td className={td}>
                               <div className="text-fg">{t.title}</div>
                               <div className="mt-0.5 max-w-md text-faint">{t.description}</div>
                             </td>
                             <td className={`${td} text-muted`}>{t.createdBy}</td>
                             <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(t.createdAt)}</td>
-                            <td className={td}><Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "RESOLVED" : "OPEN"}</Badge></td>
+                            <td className={td}><Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "erledigt" : "offen"}</Badge></td>
                           </tr>
                           {openTicket === t.id && (
                             <tr>
                               <td colSpan={6} className="border-b border-line bg-surface px-4 py-4">
                                 <TicketDetail
                                   ticket={t}
+                                  demo={!!snap?.demo}
                                   note={notes[t.id] ?? DEFAULT_RESOLUTION}
                                   onNote={(v) => setNotes((n) => ({ ...n, [t.id]: v }))}
                                   busy={resolving === t.id}
@@ -371,7 +372,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           <span className="break-all font-mono text-fg">{withdraw}</span> gilt danach nicht mehr und kommt in keiner Antwort mehr vor, mit allen Abschnitten.
           Der Text bleibt unter „Alte Fassungen“ für L3 lesbar. Wieder in Kraft setzen heißt: neu einreichen und freigeben.
         </p>
-        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit Log)</label>
+        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit-Log)</label>
         <textarea id="withdraw-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} className={inputCls} placeholder="z. B. Ersetzt durch die Konzernrichtlinie vom 1. Januar." />
       </Modal>
 
@@ -402,7 +403,7 @@ function FragmentRow({ children, open, onToggle, content, id, onWithdraw }: { ch
       {open && (
         <tr>
           <td colSpan={6} className="border-b border-line bg-surface px-4 py-3">
-            <div className="mb-1 font-mono text-[10px] text-faint">chunk_id: {id}</div>
+            <div className="mb-1 font-mono text-[10px] text-faint">Kennung {id}</div>
             <p className="max-w-3xl text-[13px] leading-6 text-fg">{content}</p>
             {onWithdraw && <Button variant="outline" className="mt-3" onClick={onWithdraw}><Archive size={13} /> Ganzes Dokument zurückziehen</Button>}
           </td>
@@ -442,7 +443,7 @@ function OldVersions({ token }: { token: string | null }) {
   return (
     <div className="animate-fade-in space-y-4">
       {error && <p role="alert" className="rounded-lg border border-bad/30 bg-bad/5 p-3 text-[13px] text-bad-fg">{error}</p>}
-      <div className="overflow-hidden rounded-xl border border-line shadow-card">
+      <div className="overflow-x-auto rounded-xl border border-line shadow-card">
         <table className="w-full border-separate border-spacing-0 text-xs">
           <thead>
             <tr><th className={th}>Dokument</th><th className={th}>Gültig bis</th><th className={th}>Grund</th><th className={th}>Beendet von</th><th className={th}>Datei</th></tr>
@@ -468,7 +469,7 @@ function OldVersions({ token }: { token: string | null }) {
                   <tr>
                     <td colSpan={5} className="border-b border-line bg-surface px-4 py-3">
                       {!v.intact ? (
-                        <p className="text-[13px] text-bad-fg">Die Datei fehlt oder passt nicht mehr zum Audit Log (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</p>
+                        <p className="text-[13px] text-bad-fg">Die Datei fehlt oder passt nicht mehr zum Audit-Log (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</p>
                       ) : !texts[v.id] ? (
                         <p className="text-[13px] text-faint">{error ? "Nicht geladen." : "Wird geladen …"}</p>
                       ) : !texts[v.id].intact ? (
@@ -497,18 +498,18 @@ function OldVersions({ token }: { token: string | null }) {
 }
 
 // Expanded ticket: enterprise webhook payload (Jira / ServiceNow REST) + closed-loop resolve action.
-function TicketDetail({ ticket: t, note, onNote, busy, onResolve }: { ticket: Ticket; note: string; onNote: (v: string) => void; busy: boolean; onResolve: () => void }) {
+function TicketDetail({ ticket: t, demo, note, onNote, busy, onResolve }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; busy: boolean; onResolve: () => void }) {
   const resolved = t.status === "resolved";
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <div className="min-w-0 space-y-2">
+      {demo && <div className="min-w-0 space-y-2">
         <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
-          <Webhook size={12} /> Enterprise Webhook Payload
+          <Webhook size={12} /> Demo: So könnte die Meldung an Jira aussehen (wird nicht gesendet)
         </div>
         <pre className="max-h-72 overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11px] leading-5 text-fg">{JSON.stringify(buildTicketPayload(t), null, 2)}</pre>
-      </div>
+      </div>}
       <div className="space-y-2">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Closed-Loop Remediation</div>
+        <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Erledigen</div>
         {resolved ? (
           <div className="space-y-1 rounded-lg border border-ok/30 bg-ok/5 p-3 text-xs">
             <div className="flex items-center gap-1.5 font-medium text-ok-fg"><CheckCircle2 size={13} /> Als erledigt markiert</div>
@@ -517,10 +518,10 @@ function TicketDetail({ ticket: t, note, onNote, busy, onResolve }: { ticket: Ti
           </div>
         ) : (
           <div className="space-y-2">
-            <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (wird als TICKET_RESOLVED im Audit Log festgehalten)</label>
+            <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log)</label>
             <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} className={inputCls} />
             <Button variant="success" className="w-full" disabled={busy || note.trim().length < 3} onClick={onResolve}>
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Als erledigt markieren (Resolve)
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Als erledigt markieren
             </Button>
           </div>
         )}
@@ -541,7 +542,7 @@ const PRINT_CSS = `
 const sheetTh = "border-b border-zinc-300 bg-zinc-100 px-2.5 py-1.5 text-left text-[10px] font-semibold uppercase tracking-wide text-zinc-600";
 const sheetTd = "border-b border-zinc-200 px-2.5 py-1.5 align-top";
 
-// Printable "NIS-2 Governance Attestation". Rendered into <body> (portal) so window.print() outputs only this sheet.
+// Printable audit report. Rendered into <body> (portal) so window.print() outputs only this sheet.
 function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: () => void }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -553,11 +554,11 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
   const valid = report.chain.valid;
 
   return createPortal(
-    <div id="nis2-print-root" role="dialog" aria-modal="true" aria-label="NIS-2 Governance Attestation" className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
+    <div id="nis2-print-root" role="dialog" aria-modal="true" aria-label="Audit-Bericht" className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
       <style>{PRINT_CSS}</style>
       <div className="mx-auto max-w-4xl overflow-hidden rounded-xl bg-white text-zinc-900 shadow-pop print:max-w-none print:rounded-none print:shadow-none">
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-6 py-3 print:hidden">
-          <span className="text-sm font-semibold">Executive Audit Summary — Vorschau</span>
+          <span className="text-sm font-semibold">Audit-Bericht · Vorschau</span>
           <div className="flex items-center gap-2">
             <Button onClick={() => window.print()}><Printer size={14} /> Drucken / Als PDF speichern</Button>
             <button onClick={onClose} aria-label="Schließen" className="rounded p-1.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><X size={16} /></button>
@@ -567,8 +568,8 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
         <div className="space-y-6 px-8 py-8 text-[13px] leading-6">
           <header className="flex items-start justify-between gap-6 border-b-2 border-zinc-900 pb-4">
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Pocket CISO · On-Premise Compliance Middleware</div>
-              <h1 className="mt-1 text-2xl font-semibold tracking-tight">NIS-2 Governance Attestation</h1>
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Pocket CISO · Richtlinien im eigenen Haus</div>
+              <h1 className="mt-1 text-2xl font-semibold tracking-tight">Audit-Bericht</h1>
               <p className="text-zinc-600">Nachweis über Richtlinienstand und Integrität des Audit Trails (NIS-2 Art. 21 · ISO/IEC 27001 A.5)</p>
             </div>
             <dl className="shrink-0 space-y-0.5 text-right text-[11px] text-zinc-600">
@@ -587,14 +588,14 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
               <div className="mt-0.5 text-[11px] text-zinc-600">{report.chain.entries} Einträge neu berechnet</div>
             </div>
             <div className="rounded-lg border border-zinc-200 p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Aktive Richtlinien-Chunks</div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Gültige Abschnitte</div>
               <div className="mt-1 text-sm font-semibold">{report.activePolicies.length}</div>
               <div className="mt-0.5 text-[11px] text-zinc-600">{new Set(report.activePolicies.map((p) => p.docName)).size} Dokumente{report.omittedPolicies ? ` · ${report.omittedPolicies} weitere nur für L3` : ""}</div>
             </div>
             <div className="rounded-lg border border-zinc-200 p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Offene Tickets</div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-600">Offene Aufgaben</div>
               <div className="mt-1 text-sm font-semibold">{report.tickets.filter((t) => t.status !== "resolved").length} von {report.tickets.length}</div>
-              <div className="mt-0.5 text-[11px] text-zinc-600">Policy-Sync &amp; Knowledge-Gap</div>
+              <div className="mt-0.5 text-[11px] text-zinc-600">Widersprüche und offene Fragen</div>
             </div>
           </section>
 
