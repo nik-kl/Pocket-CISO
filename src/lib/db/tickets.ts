@@ -34,8 +34,8 @@ export function resolveTicket(token: string | null, ticketId: string, resolution
     const a = authorize(db, token, "L2", "resolve_ticket", ticketId);
     if (isFail(a)) return a;
     const ticket = db.tickets.find((t) => t.id === ticketId);
-    if (!ticket || !canSeeTicket(db, a.role, ticket)) return fail(404, "NOT_FOUND", "Ticket nicht gefunden.");
-    if (ticket.status === "resolved") return fail(409, "ALREADY_RESOLVED", "Das Ticket ist bereits erledigt.");
+    if (!ticket || !canSeeTicket(db, a.role, ticket)) return fail(404, "NOT_FOUND", "Aufgabe nicht gefunden.");
+    if (ticket.status === "resolved") return fail(409, "ALREADY_RESOLVED", "Die Aufgabe ist bereits erledigt.");
     const note = String(resolutionNote ?? "").trim().slice(0, 500);
     if (note.length < 3) return fail(400, "BAD_NOTE", "Lösungsnotiz erforderlich (mind. 3 Zeichen).");
 
@@ -103,8 +103,8 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     if (isFail(a)) return a;
     const diff = db.staged_diffs.find((d) => d.id === diffId && d.status === "pending");
     const conflict = diff?.conflicts.find((c) => c.id === conflictId);
-    if (!diff || !conflict) return fail(404, "NOT_FOUND", "Diff oder Konflikt nicht gefunden.");
-    if (conflict.status === "ticket") return fail(409, "ALREADY_ADDRESSED", "Für diesen Konflikt existiert bereits ein Sync-Ticket.");
+    if (!diff || !conflict) return fail(404, "NOT_FOUND", "Entwurf oder Konflikt nicht gefunden.");
+    if (conflict.status === "ticket") return fail(409, "ALREADY_ADDRESSED", "Für diesen Konflikt gibt es schon eine Aufgabe.");
     const ticket = newTicket(db, {
       type: "POLICY_SYNC", title: `Dokument anpassen: ${conflict.docName}`, targetDoc: conflict.docName, ...(conflict.minRole ? { minRole: conflict.minRole } : {}), ref: diff.id, createdBy: a.email,
       description: `${diff.docName} (Staging) widerspricht ${conflict.docName} ${conflict.section}. Bitte das Dokument an die neue Regelung anpassen.`, // no quote: tickets are shown to L2, the clause may be L3-only
@@ -122,7 +122,7 @@ export function rejectDiff(token: string | null, diffId: string, reason: string)
     const a = authorize(db, token, "L3", "reject", diffId);
     if (isFail(a)) return a;
     const diff = db.staged_diffs.find((d) => d.id === diffId && d.status === "pending");
-    if (!diff) return fail(404, "NOT_FOUND", "Pending-Diff nicht gefunden.");
+    if (!diff) return fail(404, "NOT_FOUND", "Dieser Entwurf wartet nicht mehr auf Freigabe. Bitte die Seite neu laden.");
     const note = String(reason ?? "").trim().slice(0, 500);
     if (note.length < 3) return fail(400, "BAD_REASON", "Begründung erforderlich.");
     diff.status = "rejected";

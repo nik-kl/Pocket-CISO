@@ -66,7 +66,7 @@ export function authorize(db: Db, token: string | null, need: Role, action: stri
   const a = actorFor(db, token);
   if (ROLE_RANK[a.role] >= ROLE_RANK[need]) return a;
   appendDenial(db, { actor: a.email, role: a.role, action: "ACCESS_DENIED", target: `${action}:${target}`, detail: `Erfordert ${need}` });
-  return fail(403, "FORBIDDEN", `Diese Aktion erfordert Clearance ${need}.`);
+  return fail(403, "FORBIDDEN", `Dafür ist eine Anmeldung als ${need} nötig.`);
 }
 
 const LOGIN_WINDOW_MS = 15 * 60_000;
@@ -166,6 +166,6 @@ export function checkRole(token: string | null, need: Role): Promise<R<{ authori
     const a = actorFor(db, token);
     return ROLE_RANK[a.role] >= ROLE_RANK[need]
       ? { ok: true as const, authorized: true as const }
-      : fail(403, "FORBIDDEN", `Diese Aktion erfordert Clearance ${need}.`);
+      : fail(403, "FORBIDDEN", `Dafür ist eine Anmeldung als ${need} nötig.`);
   });
 }

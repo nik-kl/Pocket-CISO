@@ -269,7 +269,7 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
             if changed:
                 VECTORS.save()
             return eid, dict(VECTORS.vecs)
-    raise ApiError(500, "EMBED_FAILED", "Embeddings konnten nicht berechnet werden.")
+    raise ApiError(500, "EMBED_FAILED", "Der Suchindex konnte nicht berechnet werden. Bitte später erneut versuchen.")
 
 
 def audit_anchor(count: int, head: str) -> str:
@@ -413,7 +413,7 @@ def authorize(db: dict[str, Any], token: str | None, need: str, action: str, tar
     a = actor_for(db, token)
     if ROLE_RANK[a["role"]] < ROLE_RANK[need]:
         append_denial(db, a["email"], a["role"], "ACCESS_DENIED", f"{action}:{target}", f"Erfordert {need}")
-        raise ApiError(403, "FORBIDDEN", f"Diese Aktion erfordert Clearance {need}.")
+        raise ApiError(403, "FORBIDDEN", f"Dafür ist eine Anmeldung als {need} nötig.")
     return a
 
 
@@ -421,7 +421,7 @@ def check_role(token: str | None, need: str) -> None:
     db = read_db()
     actor = actor_for(db, token)
     if ROLE_RANK[actor["role"]] < ROLE_RANK[need]:
-        raise ApiError(403, "FORBIDDEN", f"Diese Aktion erfordert Clearance {need}.")
+        raise ApiError(403, "FORBIDDEN", f"Dafür ist eine Anmeldung als {need} nötig.")
 
 
 _DB_CACHE: dict[str, Any] = {"key": None, "db": None}

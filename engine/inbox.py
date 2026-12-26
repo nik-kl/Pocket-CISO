@@ -70,9 +70,9 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     # a draft of this file compared with a live version that is gone: compared again; a rejected one is no longer pending and stays away
     refresh = any(stale_connector_draft(d, doc_name, db["live_chunks"]) for d in db["staged_diffs"])
     if not refresh and db["meta"].get("ingestedFiles", {}).get(name) == digest:
-        return "skipped", "unverändert seit dem letzten Sync"
+        return "skipped", "unverändert seit dem letzten Lesen"
     if not refresh and any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
-        return "skipped", "bereits in der Staging-Queue"
+        return "skipped", "wartet bereits auf Freigabe"
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
         return "failed", known["error"]  # same bytes fail the same way: not parsed again on every cycle
