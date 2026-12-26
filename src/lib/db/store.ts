@@ -56,13 +56,18 @@ export function seedDb(): Db {
     },
   ];
 
+  // as the Python engine leaves a draft: with the whole text as handed in, else it counts as one of an older version
+  const compared = (hunks: DiffHunk[]): Partial<StagedDiff> => ({
+    submitterRole: "L2", replacement: "replaces",
+    submitted: { minRole: hunks[0].minRole, partial: false, sections: hunks.map((h) => ({ id: h.id, section: h.section, content: h.newContent })) },
+  });
   const diffs: StagedDiff[] = [
     {
       id: "diff-passwort", title: "Passwort-Policy v3 (NIS-2 / BSI ORP.4)", docName: "Passwort_Policy_v3.docx",
       replacesDoc: "Passwort_Policy_v2.docx", author: "m.keller@company.at (IT-Security)", uploadedAt: ago(18),
       summary: "Mindestlänge 10 → 14 Zeichen, periodischer Wechsel entfällt, MFA verpflichtend (NIS-2 / BSI-Grundschutz ORP.4).",
       sha256: sha256(pwHunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
-      decidedAt: null, decidedBy: null, decisionNote: null, hunks: pwHunks,
+      decidedAt: null, decidedBy: null, decisionNote: null, hunks: pwHunks, ...compared(pwHunks),
       conflicts: [{
         id: "cf-pw-1", chunkId: "chk-onboard-3", docName: "Onboarding_IT_Handbuch.pdf", section: "§3 Ersteinrichtung (Seite 3)",
         quote: byId("chk-onboard-3").content,
@@ -75,7 +80,7 @@ export function seedDb(): Db {
       replacesDoc: "BCM_Notfallplan_2025.pdf", author: "s.brandt@company.at (BCM-Beauftragte)", uploadedAt: ago(4),
       summary: "Wiederanlaufzeit (RTO) für Tier-1-Systeme von 24 h auf 8 h verkürzt, Notfallübungen halbjährlich.",
       sha256: sha256(bcmHunks.map((h) => h.newContent).join("\n")), targetCollection: COLLECTION, status: "pending",
-      decidedAt: null, decidedBy: null, decisionNote: null, hunks: bcmHunks,
+      decidedAt: null, decidedBy: null, decisionNote: null, hunks: bcmHunks, ...compared(bcmHunks),
       conflicts: [{
         id: "cf-bcm-1", chunkId: "chk-ir-7-1", docName: "Incident_Response_Runbook.pdf", section: "§7.1 Wiederanlauf Tier 1",
         quote: byId("chk-ir-7-1").content,

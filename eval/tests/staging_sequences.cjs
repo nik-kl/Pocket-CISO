@@ -1,7 +1,7 @@
-// Random sequences of submit (also by the inbox folder), change, drop, rename, withdraw, decide and approve against the real Node staging code (src/lib/db/staging.ts).
-// After every approval the live text must be exactly the submitted version, and no other document may have changed.
-// With a Python interpreter, each step runs in one of the two engines at random, all on one database.
-// Usage: node staging_sequences.cjs [sequences] [seed] [python]   (called by test_production_start.py)
+// Random sequences of submit (also by the inbox folder), change, drop, rename, withdraw, decide and approve on one database: the Python
+// engine takes in and releases documents, the gateway (src/lib/db) withdraws, rejects and shows them. After every approval the live text
+// must be exactly the submitted version, no other document may have changed, and no text may have become readable for more people unsaid.
+// Usage: node staging_sequences.cjs <python> [sequences] [seed]   (called by test_production_start.py)
 const assert = require("assert"), fs = require("fs"), os = require("os"), path = require("path");
 const ROOT = path.join(__dirname, "../..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "sequences-"));
@@ -13,40 +13,32 @@ require("child_process").execFileSync(process.execPath, [path.join(ROOT, "node_m
   "--ignoreConfig", "--outDir", path.join(TMP, "js"), "--rootDir", path.join(ROOT, "src/lib"), "--module", "commonjs", "--moduleResolution", "bundler", "--target", "es2022", "--esModuleInterop", "--skipLibCheck", "--types", "node"], { cwd: ROOT, stdio: "inherit" });
 const lib = (name) => require(path.join(TMP, "js/db", `${name}.js`));
 
-let db; // memory instead of the file, and the role itself as the token; everything else is the real code
+let db; // sent to the Python engine and back with every call; here the role itself is the token. Everything else is the real code
 const store = lib("store"), auth = lib("auth");
 store.transact = async (fn) => fn(db);
 auth.authorize = auth.actorFor = (_db, role) => ({ email: `${role}@test`, role });
 lib("credentials").authSecret = () => "pocket-ciso-eval-secret-0123456789abcdef"; // as in helpers.py
-const { stageDocument, stagePolicy, approveDiff, decideReplacement, rejectDiff, baseHash } = lib("staging");
-const { syncWatchedInbox } = lib("inbox");
+const { createSyncTicket, rejectDiff } = lib("tickets");
 const { withdrawDocument } = lib("history");
 const { getSnapshot, exportReport } = lib("report");
-const { chunkDocument } = lib("chunk");
 
-let python = null; // the Python engine, same calls and results as the three functions of Node
-if (process.argv[4]) {
-  const child = require("child_process").spawn(process.argv[4], [path.join(__dirname, "staging_worker.py"), process.env.WATCHED_INBOX_DIR], { stdio: ["pipe", "pipe", "inherit"] });
-  const lines = require("readline").createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  python = async (op, role, args) => {
-    child.stdin.write(`${JSON.stringify({ db, op, role, args })}\n`);
-    const { value, done } = await lines.next();
-    if (done) throw new Error("the Python engine ended");
-    const res = JSON.parse(value);
-    db = res.db;
-    return res.out;
-  };
-  python.end = () => child.stdin.end();
-}
-const node = {
-  stage: (role, a) => stageDocument(role, { docName: a.doc_name, title: "", text: a.text, minRole: a.min_role, replaces: a.replaces }),
-  paste: (role, a) => stagePolicy(role, { title: a.title, targetDoc: a.target_doc, newText: a.new_text, minRole: a.min_role }),
-  approve: (role, a) => approveDiff(role, a.diff_id, a.override, a.override_reason),
-  decide: (role, a) => decideReplacement(role, a.diff_id, a.replaces, a.beside),
-  sync: (role) => syncWatchedInbox(role),
+const child = require("child_process").spawn(process.argv[2], [path.join(__dirname, "staging_worker.py"), process.env.WATCHED_INBOX_DIR], { stdio: ["pipe", "pipe", "inherit"] });
+const lines = require("readline").createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+const run = async (op, role, args) => {
+  child.stdin.write(`${JSON.stringify({ db, op, role, args })}\n`);
+  const { value, done } = await lines.next();
+  if (done) throw new Error("the Python engine ended");
+  const res = JSON.parse(value);
+  db = res.db;
+  return res.out;
 };
+const stageDocument = (role, a) => run("stage", role, { doc_name: a.docName, text: a.text, min_role: a.minRole });
+const approveDiff = (role, diff_id, override, override_reason = "", min_role = "") => run("approve", role, { diff_id, override, override_reason, min_role });
+const decideReplacement = (role, diff_id, replaces, beside) => run("decide", role, { diff_id, replaces, beside });
+const syncWatchedInbox = (role) => run("sync", role, {});
+const chunksOf = (text) => run("chunks", "L3", { text });
 
-const SEQUENCES = Number(process.argv[2] ?? 300), SEED = Number(process.argv[3] ?? 1);
+const SEQUENCES = Number(process.argv[3] ?? 300), SEED = Number(process.argv[4] ?? 1);
 const NAMES = ["Hausordnung.md", "Hausordnung_v2.md", "Hausordnung_v3.md", "Hausordnung_Lager.md", "Lager.md", "Zutritt_2025.md", "Zutritt_2026.md", "Policy_v1.md", "Policy_v2.md", "Passwort-Richtlinie.md", "Passwort-Handbuch.md", "ZUTRITT_2026.md", "Richtlinie_01.md", "Richtlinie_02.md", "Richtlinie_03.md", "ISO_27001.md", "ISO_27002.md"];
 const INBOX = process.env.WATCHED_INBOX_DIR;
 const TOPICS = [
@@ -71,8 +63,6 @@ async function sequence(seed, stats) {
   const pick = (xs) => xs[rnd(xs.length)];
   const text = (parts) => parts.map(([head, body], i) => `## §${i + 1} ${head}\n${body}\n`).join("\n");
   const part = () => { const [head, body] = pick(TOPICS); return [head, body.replace("#", String(5 + rnd(5) * 7))]; };
-  let engine = "";
-  const run = (op, role, args) => { engine = python && rnd(2) ? "Python" : "Node"; return engine === "Python" ? python(op, role, args) : node[op](role, args); };
   const seen = {}; // what each diff was made from
   const log = [];
   db = emptyDb();
@@ -103,22 +93,20 @@ async function sequence(seed, stats) {
       const minRole = role === "L3" ? pick(["L1", "L3"]) : pick(["L1", "L2"]);
       const mark = !rnd(8); // "Entwurf" on the first page: never replaces by itself
       const body = `${mark ? "Status: Entwurf\n\n" : ""}${text(parts)}`;
-      if (op > 11) { // a file in the folder; the other engine finds nothing left to do
+      if (op > 11) { // a file in the folder; a second look finds nothing left to do
         fs.writeFileSync(path.join(INBOX, name), body);
         const before = new Set(db.staged_diffs.map((d) => d.id));
         const { report } = await run("sync", role, {});
-        const by = engine, all = JSON.stringify(db);
-        const again = (await node.sync(role)).report;
-        if (again.staged.length || JSON.stringify(db) !== all) return { why: "a second look at the folder changed something", log };
-        if (python && ((await python("sync", role, {})).report.staged.length || JSON.stringify(db) !== all)) return { why: "a second look at the folder changed something (Python)", log };
+        const all = JSON.stringify(db);
+        if ((await syncWatchedInbox(role)).report.staged.length || JSON.stringify(db) !== all) return { why: "a second look at the folder changed something", log };
         for (const f of report.failed) stats[`inbox: ${f.error}`] = (stats[`inbox: ${f.error}`] ?? 0) + 1;
         for (const d of db.staged_diffs.filter((x) => !before.has(x.id))) {
           const content = fs.readFileSync(path.join(INBOX, d.docName), "utf8");
           stats.inbox = (stats.inbox ?? 0) + 1;
           // nobody named a role: that of the replaced sections, or the highest one of the documents like it
           const like = Object.keys(docs).filter((n) => version(n) === version(d.docName)).flatMap((n) => docs[n].map((c) => c.minRole));
-          seen[d.id] = { chunks: keys(chunkDocument(content).chunks), docs, role: d.submitterRole, draft: content.startsWith("Status"), inbox: like.includes("L3") ? "L3" : "L2" };
-          log.push(`${by}: the folder submits ${d.docName} ${JSON.stringify(content)} → ${d.id}, replaces ${d.replacesDoc}`);
+          seen[d.id] = { chunks: keys(await chunksOf(content)), docs, role: d.submitterRole, draft: content.startsWith("Status"), inbox: like.includes("L3") ? "L3" : "L2" };
+          log.push(`the folder submits ${d.docName} ${JSON.stringify(content)} → ${d.id}, replaces ${d.replacesDoc}`);
         }
         continue;
       }
@@ -128,8 +116,8 @@ async function sequence(seed, stats) {
         : await run("stage", role, { doc_name: name, text: body, min_role: minRole, replaces });
       stats[out.ok ? "staged" : out.code] = (stats[out.ok ? "staged" : out.code] ?? 0) + 1;
       if (out.ok) {
-        seen[out.diff.id] ??= { minRole, chunks: partial ? null : keys(chunkDocument(body).chunks), draft: mark && !partial, docs, role, replaces: partial ? from : replaces };
-        log.push(`${engine}: ${role} submits ${out.diff.docName} ${partial ? "(clause)" : (mark ? "Entwurf " : "") + JSON.stringify(parts.map((p) => p.join(": ")))}${replaces ? ` for ${replaces}` : ""} as ${minRole} → ${out.diff.id}, replaces ${out.diff.replacesDoc}`);
+        seen[out.diff.id] ??= { minRole, chunks: partial ? null : keys(await chunksOf(body)), draft: mark && !partial, docs, role, replaces: partial ? from : replaces };
+        log.push(`${role} submits ${out.diff.docName} ${partial ? "(clause)" : (mark ? "Entwurf " : "") + JSON.stringify(parts.map((p) => p.join(": ")))}${replaces ? ` for ${replaces}` : ""} as ${minRole} → ${out.diff.id}, replaces ${out.diff.replacesDoc}`);
       }
     } else if (op < 7 && Object.keys(docs).length) {
       const name = pick(Object.keys(docs));
@@ -141,7 +129,7 @@ async function sequence(seed, stats) {
       const decide = async (names, must) => {
         const replaces = rnd(3) && !must ? null : pick(names), ok = (await run("decide", "L3", { diff_id: id, replaces, beside: names })).ok;
         if (ok) Object.assign(seen[id], { decided: true, shown: names });
-        log.push(`${engine}: L3 decides ${id} ${replaces ? `replaces ${replaces}` : "stands beside"} ${names} → ${ok}`);
+        log.push(`L3 decides ${id} ${replaces ? `replaces ${replaces}` : "stands beside"} ${names} → ${ok}`);
       };
       if (!rnd(8) && Object.keys(docs).length) await decide(Object.keys(docs)); // unasked, any document
       const diff = structuredClone(get());
@@ -152,7 +140,7 @@ async function sequence(seed, stats) {
         if (out) Object.assign(diff, structuredClone(get()));
         out = await run("approve", "L3", { diff_id: diff.id, override: true, override_reason: "für den Test freigegeben" });
       }
-      // each engine may add conflicts once; similar documents need a decision
+      // conflicts are added once; similar documents need a decision
       const merged = !db.staged_diffs.some((d) => d.id === diff.id);
       stats[merged ? "approved" : `approve ${out.code}`] = (stats[merged ? "approved" : `approve ${out.code}`] ?? 0) + 1;
       if (!merged) {
@@ -160,7 +148,7 @@ async function sequence(seed, stats) {
         if (rnd(2)) await rejectDiff("L3", diff.id, "veraltet");
         continue;
       }
-      log.push(`${engine}: approve ${diff.id}`);
+      log.push(`approve ${diff.id}`);
       const now = liveDocs(), was = seen[diff.id], old = diff.replacesDoc;
       const update = old?.toLowerCase() === diff.docName.toLowerCase();
       const base = old ? docs[old] ?? [] : [];
@@ -341,7 +329,7 @@ async function saidToL3Only() {
   assert.deepEqual(kinds, ["Vorstand.md", "downgrade"]);
   assert.deepEqual((await getSnapshot("L2")).diffs[0].conflicts, []);
   const before = db.audit_logs.length;
-  assert.equal((await lib("tickets").createSyncTicket("L3", diff.id, conflicts.find((c) => !c.kind).id)).ok, true);
+  assert.equal((await createSyncTicket("L3", diff.id, conflicts.find((c) => !c.kind).id)).ok, true);
   assert.ok(!JSON.stringify(db.audit_logs.slice(before)).includes("Vorstand"));
   await decideReplacement("L3", diff.id, "Haus.md", []);
   assert.deepEqual(db.staged_diffs[0].conflicts.filter((c) => !c.kind).map((c) => [c.status, !!c.ticketId]), [["ticket", true]]); // same section: the ticket stays
@@ -349,61 +337,25 @@ async function saidToL3Only() {
   assert.match(db.audit_logs.at(-1).detail, new RegExp(`^${diff.id} freigegeben; `));
 }
 
-// Both engines write and check `base` in the same database: this value is also a test of the Python engine.
-function sharedHash() {
-  const n = "Prüf „Ä“.md";
-  const live_chunks = [["chk-b2", n, "§2 Größe", "L3", "Zeile 1\nZeile \"2\"\t\\ Ende\u2028\u0001\u007f \ud800 😀"], ["chk-a1", n, "§1 Übung", "L1", "Schlüssel übergeben."], ["chk-c3", "Andere.md", "§1", "L1", "x"]]
-    .map(([id, docName, section, minRole, content]) => ({ id, docName, section, minRole, content }));
-  assert.equal(baseHash({ live_chunks }, [n]), "88b0d5c9a9ab70b28a98c636ec1ee07d30cd8e6b34d08b5afd6f603d04557d19");
-}
-
-// Same cases as in test_consistency.py, there for the Python engine.
-async function asInPython() {
-  const go = async (docs) => { db = emptyDb(); for (const [docName, minRole, text] of docs) { const { diff } = await stageDocument("L3", { docName, title: "", text, minRole }); await approveDiff("L3", diff.id, true, "für den Test freigegeben"); } };
-  const send = (role, docName, text) => stageDocument(role, { docName, title: "", text, minRole: "L1" });
-  const one = "## §1 Geltung\nDie Regel gilt für alle.\n", two = "## §2 Weitergabe\nWeitergabe ist erlaubt.\n", other = "## §9 Lager\nPaletten stehen in Halle vier.\n";
-
-  await go([["Mail.md", "L1", one + two]]);
-  assert.equal((await send("L3", "Mail_Auszug.md", one)).diff.replacesDoc, null); // a similar name alone ends nothing
-  assert.equal((await send("L3", "Mail.md", one)).diff.removedChunkIds.length, 1);
-  const { diff: marked } = await send("L3", "Mail.md", `Status: Entwurf\n\n${other}`); // a draft never replaces the released one by itself
-  const go2 = () => approveDiff("L3", marked.id, true, "geprüft und gewollt");
-  assert.deepEqual([marked.replacesDoc, (await go2()).code, (await decideReplacement("L3", marked.id, null, ["Mail.md"])).code], [null, "NAME_TAKEN", "NAME_TAKEN"]);
-  assert.equal((await decideReplacement("L3", marked.id, "mail.MD", [])).diff.removedChunkIds.length, 2); // any spelling
-  assert.equal((await go2()).ok, true);
-  const archive = (years) => `## §2 Archiv\nPostfächer werden ${years} Jahre archiviert.\n`; // L3 text the author does not see
-  await go([["Mail.md", "L1", one]]);
-  db.live_chunks.push({ ...db.live_chunks[0], id: "chk-l3", section: "§2 Archiv", content: "Postfächer werden 10 Jahre archiviert.", minRole: "L3" });
-  const { diff: mail } = await send("L2", "Mail.md", one + archive(5));
-  assert.deepEqual([mail.replacesDoc, mail.conflicts], ["Mail.md", []]);
-  const release = () => approveDiff("L3", mail.id, true, "geprüft und gewollt");
-  assert.equal((await release()).code, "CONFLICTS_ADDED");
-  assert.deepEqual(db.staged_diffs.find((d) => d.id === mail.id).conflicts.map((c) => [c.chunkId, c.minRole]), [["", "L3"], ["chk-l3", "L3"]]); // the clause, and that its text is protected here
-  assert.deepEqual((await send("L2", "Mail.md", one + archive(5))).diff.conflicts, []); // handed in again: still nothing about it
-  assert.equal((await release()).ok, true); // said once
-
-  await go([["Vorstand_Reisen.md", "L3", one]]);
-  assert.equal((await stagePolicy("L2", { title: "Regel", targetDoc: "vorstand_reisen.md", newText: "Anhänge sind verboten.", minRole: "L1" })).diff.replacesDoc, null);
-
-  // a file marked as a draft waits for the decision, also when a document of that name goes live meanwhile
-  fs.mkdirSync(INBOX, { recursive: true });
-  await go([]);
-  fs.writeFileSync(path.join(INBOX, "Mail.md"), `Status: Entwurf\n\n${other}`);
-  assert.equal((await syncWatchedInbox("L3")).report.staged.length, 1);
-  const { diff } = await send("L3", "Mail.md", one);
-  await approveDiff("L3", diff.id, true, "geprüft und gewollt");
-  assert.equal((await syncWatchedInbox("L3")).report.skipped.length, 1);
-  assert.equal((await approveDiff("L3", db.staged_diffs[0].id, true, "geprüft und gewollt")).code, "NAME_TAKEN");
+// The two drafts of the demo data can be released as they are.
+async function demoDrafts() {
+  Object.assign(process.env, { POCKET_CISO_L2_PASSWORD: "eval-l2-password-xyz", POCKET_CISO_L3_PASSWORD: "eval-l3-password-xyz" });
+  db = store.seedDb();
+  for (const [id, from, to] of db.staged_diffs.map((d) => [d.id, d.replacesDoc, d.docName])) {
+    let out;
+    for (let i = 0; i < 2 && !out?.ok; i++) out = await approveDiff("L3", id, true, "für den Test freigegeben");
+    const names = db.live_chunks.map((c) => c.docName);
+    assert.deepEqual([out.ok, names.includes(from), names.includes(to)], [true, false, true], JSON.stringify(out));
+  }
 }
 
 (async () => {
-  sharedHash();
   await replacement();
   await hiddenFromL2();
-  await asInPython();
   await rolesMoveWithTheText();
   await saidToL3Only();
   await noRoleByAccident();
+  await demoDrafts();
 
   const stats = {}, kinds = {};
   let first = null, bad = 0;
@@ -415,7 +367,7 @@ async function asInPython() {
     kinds[kind] = (kinds[kind] ?? 0) + 1;
     if (!first || v.log.length < first.log.length) first = v;
   }
-  python?.end();
+  child.stdin.end();
   console.log(JSON.stringify({ sequences: SEQUENCES, violations: bad, kinds, stats, shortest: first }, null, 1));
   process.exitCode = bad ? 1 : 0;
 })();

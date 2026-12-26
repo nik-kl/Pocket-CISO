@@ -26,7 +26,7 @@ RESTORE_CHECK = Path(__file__).resolve().parent.parent / "eval" / "restore_check
 
 
 def _write_archive(path: Path) -> None:
-    with file_lock():  # both engines write under this lock: database and vectors belong together
+    with file_lock():  # engine and gateway write under this lock: database and vectors belong together
         read_db()  # raises on a lost or damaged database
         state = {p.name: p.read_bytes() for p in sorted(DATA_DIR.iterdir()) if p.is_file() and p != AUTH_SECRET_PATH and p.suffix != ".tmp"}
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # policy texts of all roles: owner-only

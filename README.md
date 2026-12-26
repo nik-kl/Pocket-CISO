@@ -8,7 +8,7 @@ The prototype is designed for a controlled enterprise demo:
 - **Pipeline A — approval (“Freigabe”):** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
 - **Zero-touch ingestion:** the `data/inbox/` folder (gitignored; sample documents in `dummy-data/comp_1_policy-samples/docs/`) acts as a SharePoint/SMB connector stand-in. Manual sync or an optional polling cycle stages changed files for CISO review.
 - **Closed-loop governance:** internal tasks and their resolution (nothing is sent to Jira or ServiceNow; demo mode shows a sample payload), hash-chained audit logs, JSON/CSV export, and a printable executive summary.
-- **Hybrid resilience:** the browser uses Python first when available and falls back to the local TypeScript engine when Python or Ollama is offline.
+- **Readable without the engine:** if Python is down, reading, search hits, tickets and export go on; new documents and approvals wait until it is back.
 
 > **Disclaimer:** Pocket CISO is an assistive prototype. It is not legal advice and does not provide legally binding approval. Answers are based only on indexed, approved policy content.
 
@@ -171,16 +171,16 @@ Browser
 Next.js /api/v1 gateway
   ├── Python FastAPI :8000 ── Ollama :11434
   │     └── BM25 + BGE-M3 (RRF), Qwen3 30B (fallback Qwen2.5 7B): one structured answer call + code guarantees, document parsing
-  └── TypeScript fallback engine
-        └── keyword search hits, local staging, audit and ticket workflows
+  └── in the gateway itself
+        └── login, tickets, reject, withdraw, export; keyword search hits while Python is down
 
-Both engines
+Shared data
   ├── data/pocket-ciso-db.json
   ├── data/.db.lock
   └── Python: data/vectors.json
 ```
 
-The gateway routes query and policy mutations to Python whenever it is up (without Ollama, Python returns search hits only). Queries fall back to the local engine (search hits only) when Python is unavailable; mutation timeouts are returned rather than replayed locally to avoid double application. Authentication, ticket resolution, audit export, and demo reset remain local gateway actions.
+The gateway routes queries, imports and approvals to Python (without Ollama, Python returns search hits only). Queries fall back to the local engine (search hits only) when Python is unavailable; importing and approving documents then answers 503 `ENGINE_OFFLINE`: there is no second write path. Authentication, ticket resolution, audit export, and demo reset remain local gateway actions.
 
 ## Backend endpoints
 

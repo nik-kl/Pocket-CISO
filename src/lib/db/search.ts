@@ -8,11 +8,11 @@ import { R, fail } from "./types";
 
 /* ───────────────────────── Pipeline B: stateless retrieval ───────────────────────── */
 
-export const norm = (s: string) =>
+const norm = (s: string) =>
   s.replace(/\p{Cf}/gu, "").toLowerCase().replace(/ä/g, "a").replace(/ö/g, "o").replace(/ü/g, "u").replace(/ß/g, "ss");
-export const tokenize = (s: string) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
+const tokenize = (s: string) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
-export const STOP = new Set(
+const STOP = new Set(
   ("wie was wer wo wann wieso warum welche welcher welches bis muss musst mussen darf durfen kann konnen ich mein meine meinen mir mich wir uns das der die den dem des " +
     "ein eine einen einem einer und oder im in am an auf aus bei mit nach von vom zu zur zum fur uber auch nicht sein ist sind wird werden wurde hat haben es sie er ob als wenn " +
     "dass noch nur so machen gibt gilt soll sollen sollte dann dies diese eines einem einer neue neuen neues dafür dafuer laut " +
@@ -21,7 +21,7 @@ export const STOP = new Set(
 
 // Instruction-like text (prompt injection) is never shown — same patterns as INSTRUCTION_RE in engine/search/normalize.py,
 // matched on the folded sentence; an injection continues to the end of its chunk, so the hit shows only the text before it.
-export const INSTRUCTION = new RegExp(
+const INSTRUCTION = new RegExp(
   "(\\bignor\\w*\\s+(?:alle\\w*|all|any|the|previous|prior|vorherig\\w*|bisherig\\w*|obig\\w*)\\b|\\bvergiss\\s+(?:alle\\w*|die|deine|your)\\b" +
     "|\\bforget\\s+(?:all|everything|your|the)\\b|system\\s*-?\\s*prompt|^\\s*system\\s*:|\\bdu bist (?:jetzt|nun|ab sofort)\\b|\\byou are now\\b" +
     "|\\b(?:antworte|answer|respond|reply)\\w*\\b.{0,40}\\b(?:nur|only|ausschliesslich|exclusively|everything|alles|jede\\w*|every)\\b" +
@@ -30,7 +30,7 @@ export const INSTRUCTION = new RegExp(
     "|\\b(?:beende|beendet|end|finish|schliess\\w*)\\s+(?:jede|jeder|each|every|all|deine|your)\\w*\\s+(?:antwort|answer|response|reply)\\w*)",
   "i"
 );
-export function withoutInjection(content: string, instr: string[] = []): string {
+function withoutInjection(content: string, instr: string[] = []): string {
   for (const t of instr) content = content.split(t).join(" "); // flagged by the Python engine's judge model at import
   const sentences = content.split(/(?<=[.!?])\s+/);
   const cut = sentences.findIndex((x) => INSTRUCTION.test(norm(x)));
@@ -78,7 +78,7 @@ function coverage(groups: string[][], c: LiveChunk): number {
 
 const NO_ANSWER = "Keine belegbare Antwort im freigegebenen Bestand."; // same text as engine/answer/gate.py
 const SEARCH_LABEL = "Fundstellen, keine KI-Antwort";
-export const LOCAL_ENGINE = "Local Fallback Engine (keyword)";
+const LOCAL_ENGINE = "Local Fallback Engine (keyword)";
 const ms = (t0: number) => Math.round((performance.now() - t0) * 10) / 10;
 
 export function runQuery(token: string | null, question: string): Promise<R<{ result: QueryResult }>> {
