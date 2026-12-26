@@ -49,6 +49,7 @@ class Split(NamedTuple):
     scans: list[int] = []  # PDF pages that are pictures: their text is missing
     struck: list[str] = []  # struck-out text that was left out
     crossed: list[str] = []  # text with a line through it that may be no strike: it was kept
+    unread: list[int] = []  # PDF pages with letters the file does not tell: "\ufffd" stands for them
 
 
 # the title is taken whole and trimmed in code: linear on long lines

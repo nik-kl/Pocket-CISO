@@ -1157,3 +1157,48 @@ class NothingGetsLost(unittest.TestCase):
         text = self.text(self.read(draw))
         self.assertIn("Besucher tragen", text)
         self.assertIn("im Lager nicht erlaubt", text)
+
+    @staticmethod
+    def nameless(data: bytes) -> bytes:
+        """The Japanese font of the page no longer says which letters its glyphs are."""
+        import re
+        data = re.sub(rb"/Registry \(\w+\)", lambda m: b"/Registry (" + b"X" * (len(m[0]) - 12) + b")", data)
+        return data.replace(b"/Encoding /UniJIS-UCS2-H", b"/Encoding /Identity-H    ")
+
+    def test_letters_the_file_does_not_tell(self) -> None:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+        pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+
+        def strange(c, x: float, y: float, text: str) -> None:
+            c.setFont("HeiseiMin-W3", 11)
+            c.drawString(x, y, text)
+            c.setFont("Helvetica", 11)
+
+        def words(c) -> None:
+            c.drawString(60, 700, "Kameras sind")
+            strange(c, 134, 700, "nie")
+            c.drawString(172, 700, "im Lager erlaubt.")
+
+        def cell(c) -> None:
+            c.grid([50, 200, 300, 550], [560, 590, 620])
+            for x, y, t in ((60, 600, "Ort"), (210, 600, "Regel"), (310, 600, "Frist"), (60, 570, "Lager"), (210, 570, "Abholung")):
+                c.drawString(x, y, t)
+            strange(c, 310, 570, "24")
+
+        def mark(c) -> None:
+            strange(c, 60, 700, "x")
+            c.drawString(80, 700, "Kameras sind im Lager verboten.")
+
+        split = self.read(words, cell, mark, lambda c: None, fix=self.nameless)
+        text = self.text(split)
+        self.assertEqual(split.unread, [1, 2])
+        self.assertNotIn("cid", text)
+        self.assertIn("Kameras sind \ufffd im Lager erlaubt.", text)
+        self.assertIn("Ort: Lager | Regel: Abholung | Frist: \ufffd", text)
+        self.assertIn("Kameras sind im Lager verboten.", text)
+        fresh_db([])
+        out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=split, min_role="L1")
+        self.assertEqual(out["diff"]["unreadablePages"], [1, 2])
+        self.assertIn("nicht lesbar: Seite 1, 2", rag.read_db()["audit_logs"][-1]["detail"])

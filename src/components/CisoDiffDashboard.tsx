@@ -193,6 +193,11 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 {scannedText(selected.scannedPages)} Was dort steht, fehlt in diesem Entwurf und nach der Freigabe auch in den Antworten. Bitte das PDF mit einer Texterkennung (OCR) behandeln und erneut einreichen, falls dort Regeln stehen.
               </Note>
             )}
+            {!!selected.unreadablePages?.length && (
+              <Note tone="warn" role="note" data-testid="unreadable" className="mt-4">
+                {unreadableText(selected.unreadablePages)} Antworten können dort unvollständig sein. Bitte das PDF neu exportieren oder mit einer Texterkennung (OCR) behandeln und erneut einreichen, falls dort Regeln stehen.
+              </Note>
+            )}
             {!!(selected.struckText || selected.crossedText) && <Note tone="warn" role="note" data-testid="struck" className="mt-4">{struckNote(selected)} Bitte mit dem Dokument vergleichen.</Note>}
 
             {canApprove && selected.status === "pending" && !sameName ? (
@@ -350,6 +355,7 @@ const struckNote = (d: StagedDiff) => [
   d.crossedText && `Durch diesen Text läuft eine Linie, er wurde übernommen: ${quoted(d.crossedText)}.`,
 ].filter(Boolean).join(" ");
 const scannedText = (pages: number[]) => (pages.length === 1 ? `Seite ${pages[0]} ist ein Bild und wurde nicht gelesen.` : `Die Seiten ${pages.join(", ")} sind Bilder und wurden nicht gelesen.`);
+const unreadableText = (pages: number[]) => `Auf ${pages.length === 1 ? `Seite ${pages[0]}` : `den Seiten ${pages.join(", ")}`} ist ein Teil der Schrift nicht lesbar. Dafür steht im Text „�“.`;
 const conflictCount = (n: number) => (n === 1 ? "1 Konflikt" : `${n} Konflikte`);
 
 function StageModal({
@@ -421,7 +427,7 @@ function StageModal({
         await new Promise((done) => setTimeout(done, 5000));
         r = await send(f);
       }
-      if (r.ok) add(f.name, [r.stats.conflicts ? conflictCount(r.stats.conflicts) : "eingereicht", r.diff.scannedPages?.length ? scannedText(r.diff.scannedPages) : "", struckNote(r.diff)].filter(Boolean).join(". "));
+      if (r.ok) add(f.name, [r.stats.conflicts ? conflictCount(r.stats.conflicts) : "eingereicht", r.diff.scannedPages?.length ? scannedText(r.diff.scannedPages) : "", r.diff.unreadablePages?.length ? unreadableText(r.diff.unreadablePages) : "", struckNote(r.diff)].filter(Boolean).join(". "));
       else add(f.name, r.error, r.code !== "STILL_RUNNING");
       if (!r.ok && STOPS_ALL.includes(r.code)) stop.current = true;
     }
@@ -562,6 +568,7 @@ function StageModal({
               <p className="[overflow-wrap:anywhere]"><strong className="font-semibold">{result.diff.docName}</strong> ist eingereicht und wartet auf die Freigabe.</p>
               <p className="text-muted">{result.stats.chunks} Abschnitte, davon {result.stats.changed} geändert oder neu und {result.stats.unchanged} unverändert.</p>
               {!!result.diff.scannedPages?.length && <Note tone="warn">{scannedText(result.diff.scannedPages)}</Note>}
+              {!!result.diff.unreadablePages?.length && <Note tone="warn">{unreadableText(result.diff.unreadablePages)}</Note>}
               {struckNote(result.diff) && <Note tone="warn">{struckNote(result.diff)}</Note>}
               <Note tone={result.stats.conflicts ? "bad" : "ok"}>
                 {result.stats.conflicts ? `${conflictCount(result.stats.conflicts)}: ${result.diff.conflicts.map((c) => c.kind ? KIND_TITLE[c.kind] : `${c.docName} ${c.section.split(" ")[0]}`).join(", ")}` : "Keine Konflikte erkannt."}

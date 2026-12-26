@@ -51,7 +51,7 @@ Gleiche Frage, gleiche Antwort: 20 Fragen in vier Durchgängen bytegleich (nur m
 - Widersprüche zwischen Dokumenten erkennt die Antwort nur bei unterschiedlichen Zahlenwerten (comp_1 16/19). Beim Import von comp_2 wird einer von vier eingebauten Widersprüchen gemeldet.
 - Das Modell bearbeitet eine Anfrage nach der anderen, weitere warten bis zu 60 s in der Schlange. Mit echtem Modell ist die Last seit deren Einbau nicht neu gemessen (vorher bei 3 gleichzeitigen Nutzern p95 21 s).
 - Der erste Import eines Dokumentbestands dauert Minuten (comp_2: 7 Minuten, 14.12.2026).
-- Eingescannte Seiten kann das System nicht lesen; es nennt ihre Nummern vor der Freigabe.
+- Eingescannte Seiten und Schriften ohne Buchstabenzuordnung kann das System nicht lesen; es nennt die Seiten vor der Freigabe.
 - JSON-Datei statt Datenbank; L2 sieht im Audit-Log auch Namen von L3-Dokumenten.
 - Die Bestandsprüfung gegen einen Anforderungskatalog ist eine Vorsortierung (11 von 15 Einstufungen richtig), kein Urteil.
 

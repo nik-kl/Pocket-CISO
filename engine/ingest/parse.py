@@ -69,12 +69,15 @@ def _check_zip_budget(data: bytes) -> None:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
-def parse_document(filename: str, data: bytes, scans: list[int] | None = None, struck: list[str] | None = None, crossed: list[str] | None = None) -> str:
+def parse_document(filename: str, data: bytes, scans: list[int] | None = None, struck: list[str] | None = None, crossed: list[str] | None = None,
+                   unread: list[int] | None = None) -> str:
     """`scans` receives the numbers of the PDF pages that are pictures: what they say is not in the text. `struck` receives struck-out
-    text, which is left out, `crossed` text with a line through it that may be no strike: it stays."""
+    text, which is left out, `crossed` text with a line through it that may be no strike: it stays. `unread` receives the numbers of the
+    PDF pages with letters nobody can tell from the file: "\ufffd" stands for them."""
     scans = [] if scans is None else scans
     struck = [] if struck is None else struck
     crossed = [] if crossed is None else crossed
+    unread = [] if unread is None else unread
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise ApiError(415, "UNSUPPORTED_TYPE", f"Dateityp {ext or '?'} nicht unterstützt (erlaubt: .pdf, .docx, .md, .txt).")
@@ -98,10 +101,10 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None, s
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed))
+                return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed, unread))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
                 texts = [_all_text(p) for p in pages]
-                struck.clear(), crossed.clear()  # nothing was left out of this text
+                struck.clear(), crossed.clear(), unread.clear()  # nothing was left out of this text
                 scans[:] = [n for n, text in enumerate(texts, start=1) if not text.strip()]
                 return PAGE_BREAK.join(texts)
         except (ApiError, MemoryError):
@@ -475,6 +478,7 @@ def _is_scan(page: Any, words: list[dict[str, Any]]) -> bool:
     return covered > 0.5 * float(page.width * page.height) and sum(len(w["text"]) for w in words) < 100
 
 
+CID = re.compile(r"\(cid:\d+\)")  # what pdfminer writes for a glyph without a letter
 RAISED = str.maketrans("0123456789+-−()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁽⁾")  # plain_text() keeps them apart from the number before them: 10⁶ is not 106
 
 
@@ -530,6 +534,25 @@ def _drop_struck(page: Any, struck: list[str], crossed: list[str]) -> bool:
     return bool(gone)
 
 
+def _mark_unread(page: Any) -> bool:
+    """Glyphs of a font that does not say which letters they are become "\ufffd", never a code or a guessed letter. True if any is left:
+    a single one at the start of a line, set apart from the text behind it, is a list mark ("•")."""
+    found = [c for c in page.chars if CID.fullmatch(c["text"]) or c["text"] == "\ufffd"]
+    for c in found:
+        c["text"] = "\ufffd"
+    marks = 0
+    if 0 < len(found) <= 500:  # shortcut: more on one page are never looked at one by one, the page is named
+        words = page.extract_words()
+        for c in found:
+            y = (c["top"] + c["bottom"]) / 2
+            line = [w for w in words if w["top"] < y < w["bottom"]]
+            right = [w["x0"] - c["x1"] for w in line if w["x0"] >= c["x1"] - 1]
+            if right and min(right) > 0.6 * c["size"] and not any(w["x0"] < c["x0"] - 1 for w in line):
+                c["text"] = "•"
+                marks += 1
+    return len(found) > marks
+
+
 def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
     """The text of the marked characters, a piece for each run of neighbours; blanks between them belong to it."""
     out, text, on = [], "", False
@@ -542,7 +565,7 @@ def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
     return [*out, text.strip()] if on else out
 
 
-def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck: list[str], crossed: list[str]) -> list[str]:
+def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck: list[str], crossed: list[str], unread: list[int]) -> list[str]:
     import pdfplumber
 
     out: list[str] = []
@@ -551,6 +574,9 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
+            unknown = _mark_unread(page)
+            if unknown:
+                unread.append(n + 1)
             marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
             tables, words = [], page.extract_words()
             if _is_scan(page, words):
@@ -566,7 +592,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                own = any(marked_up) or _has_form_text(page)  # what pypdf does not know or leaves out
+                own = unknown or any(marked_up) or _has_form_text(page)  # what pypdf does not know or leaves out
                 out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page))
                 prev = None
                 continue
@@ -593,7 +619,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 parts.append(below)
                 prev = None  # running text after the table: the next page's table is a new one
             out.append("\n".join(parts))
-    return out
+    return [re.sub("\ufffd(?: ?\ufffd)+", "\ufffd", t) for t in out]
 
 
 def _has_form_text(page: Any) -> bool:
