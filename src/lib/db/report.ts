@@ -15,11 +15,13 @@ const oldRole = (h: DiffHunk) => (h.oldMinRole === undefined && h.oldChunkId ? "
 // nobody chose the L2 of a new document from the inbox: until the CISO decides, only L3 reads it
 const undecided = (d: StagedDiff, h: DiffHunk) => d.author === CONNECTOR_AUTHOR && !h.oldMinRole && !h.oldChunkId;
 
+const byL2 = (d: StagedDiff) => /^\S+ \(L2\)/.test(d.author); // from the verified session (stage_author_label in engine/staging.py)
+
 // after a decision L2 sees the draft as it was submitted: missing sections or numbers would tell of hidden text
 function asSubmitted(d: StagedDiff, hunks: DiffHunk[]): Partial<StagedDiff> {
   if (!d.ownBeside || !d.submitted) return d.submitterRole === "L3" ? { summary: `${hunks.length} Abschnitt(e) sichtbar` } : {};
   // the text of an L3 author may stay hidden since it replaces a hidden one: then nothing of it is shown
-  const own = /^\S+ \(L2\)/.test(d.author);
+  const own = byL2(d);
   const sections = canRead("L2", d.submitted.minRole) && (own || (d.author !== CONNECTOR_AUTHOR && hunks.length === d.hunks.length)) ? d.submitted.sections : [];
   return {
     hunks: sections.map((s) => ({ id: s.id, section: s.section.startsWith("§0 Vorbemerkung") ? `§1 ${d.title.slice(0, 40)}` : s.section, minRole: d.submitted!.minRole, oldMinRole: null, oldChunkId: null, oldDocName: null, oldSection: null, oldContent: null, newContent: s.content })),
@@ -41,6 +43,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     const names = new Set(db.live_chunks.map((c) => c.docName));
     const visibleDiffs = priv
       ? db.staged_diffs
+        .filter((d) => a.role === "L3" || d.status !== "rejected" || byL2(d)) // L2 keeps its own rejected drafts, the others are L3's
         .map((d) => {
           const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, undecided(d, h) || (h.oldChunkId && !inForce.has(h.oldChunkId)) ? "L3" : oldRole(h)));
           const conflicts = d.conflicts.filter((c) => (c.kind ? !c.minRole || canRead(a.role, c.minRole) : canRead(a.role, c.minRole, inForce.get(c.chunkId) ?? "L3")))

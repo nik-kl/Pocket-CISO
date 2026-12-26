@@ -67,6 +67,8 @@ function download(filename: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const bySection = (x: { section: string }, y: { section: string }) => x.section.localeCompare(y.section, "de", { numeric: true });
+
 const person = (actor: string) => (actor === L1_SESSION.email ? "Ohne Anmeldung" : actor); // L1 has no login: its address is a placeholder
 
 const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
@@ -294,7 +296,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                           </td>
                           <td className={`${td} text-muted`}>{sections[0].approvedBy ?? "—"}</td>
                         </tr>
-                        {open && sections.map((c) => (
+                        {open && [...sections].sort(bySection).map((c) => (
                           <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}>
                             <td className={td} />
                             <td className={`${td} text-muted`}>{c.section}</td>
@@ -550,7 +552,7 @@ function OldVersions({ token }: { token: string | null }) {
                       ) : (
                         <div className="max-w-3xl space-y-3">
                           <p className="text-[11px] font-medium text-warn-fg">Nicht mehr in Kraft</p>
-                          {[...(texts[v.id].chunks ?? [])].sort((x, y) => x.section.localeCompare(y.section, "de", { numeric: true })).map((c) => (
+                          {[...(texts[v.id].chunks ?? [])].sort(bySection).map((c) => (
                             <div key={c.id}>
                               <div className="flex items-center gap-2 text-xs font-medium text-fg">{c.section} <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></div>
                               <p className="mt-0.5 whitespace-pre-line text-[13px] leading-6 text-muted">{readableChunk(c.content)}</p>
