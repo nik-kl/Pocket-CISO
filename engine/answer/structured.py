@@ -8,7 +8,7 @@ import unicodedata
 from typing import Any
 
 from .verify import answer_problems, has_value, value_dim
-from ..config import LLM_TIMEOUT
+from ..config import ANSWER_DIAG, LLM_TIMEOUT
 from ..llm import OLLAMA
 from .gate import GATE_COVERAGE
 from ..search.lexical import RoleView, coverage, key_terms
@@ -112,7 +112,7 @@ def quote_answers(asked: str, question: str, passages: list[str]) -> bool:
 
 
 def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], asked: str, view: RoleView | None = None,
-            allowed: set[int] | None = None) -> tuple[str, list[tuple[int, str]], str, str]:
+            allowed: set[int] | None = None, diag: dict[str, Any] | None = None) -> tuple[str, list[tuple[int, str]], str, str]:
     """Deterministic guarantees on one model part → (status, passages [(pack index, source sentences)], answer, problem).
     The sub-question must be copied from the asked text (`locate`), else the part is "unasked" (dropped: the user did not
     ask it). Only "answered" answers: "partial" is an open part like "not_found". A sub-question that explicitly asks
@@ -127,6 +127,8 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
     quote_answers: a verbatim quote that answers a related question must not answer for the asked one."""
     status = part.get("status") if part.get("status") in STATUSES else "not_found"
     question = str(part.get("question") or "")
+    if diag is not None:
+        diag["raw"] = part
     if not locate(question, asked):
         return "unasked", [], "", "Teilfrage nicht aus der Frage"
     if status != "answered":
@@ -137,26 +139,43 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         m = re.fullmatch(r"\s*\[?S(\d+)\]?\s*", str((q or {}).get("span", "")))
         n = int(m.group(1)) - 1 if m else -1
         text = passage(str((q or {}).get("text", "")), entries[n]) if 0 <= n < len(entries) and (allowed is None or n in allowed) else None
+        if diag is not None:
+            diag.setdefault("quotes", []).append({"span": n, "passage": text})
         if text and (n, text) not in found:
             found.append((n, text))
+
+    def rejected(why: str) -> tuple[str, list[tuple[int, str]], str, str]:
+        if diag is not None and ANSWER_DIAG >= 2 and found:  # would the check call have let it through?
+            diag["check"] = quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found])
+        return "not_found", [], "", why
+
     if not found:
         return "not_found", [], "", "kein wörtliches Zitat"
     dim = value_dim(question)  # a sub-question asking how often / how many / how long / by when
     if dim != "value" and not has_value(dim, " ".join(t for _, t in found)):
-        return "not_found", [], "", f"kein Wert der gefragten Art ({dim})"
+        return rejected(f"kein Wert der gefragten Art ({dim})")
     answer = VERDICT.sub("", str(part.get("answer") or "")).strip()
     vocab = view.vocab if view else None
     problems = answer_problems(answer, [t for _, t in found], vocab)
+    if diag is not None:
+        diag["problems"] = problems
     if any(p.startswith(("Zahl", "Rolle", "Verneinung ohne")) for p in problems):
-        return "not_found", [], "", "; ".join(problems)
+        return rejected("; ".join(problems))
     if problems:
         whole = [(n, " ".join(entries[n])) for n in dict.fromkeys(n for n, _ in found)]
         # word check kept on purpose: the check call alone let a whole off-topic span through (v3 step A: D2-30, PP-K-10)
-        if view and coverage(key_terms(question, view), frozenset(analyze(" ".join(t for _, t in whole), vocab))) < GATE_COVERAGE:
-            return "not_found", [], "", "Formulierung verworfen, Stelle ohne die Begriffe der Teilfrage"
+        cov = coverage(key_terms(question, view), frozenset(analyze(" ".join(t for _, t in whole), vocab))) if view else None
+        if diag is not None:
+            diag["coverage"] = cov
+        if cov is not None and cov < GATE_COVERAGE:
+            found = whole
+            return rejected("Formulierung verworfen, Stelle ohne die Begriffe der Teilfrage")
         found, answer, why = whole, "", "Formulierung verworfen: " + "; ".join(problems)
     else:
         answer, why = answer[:1].upper() + answer[1:], ""
-    if not quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found]):
+    ok = quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found])
+    if diag is not None:
+        diag["check"] = ok
+    if not ok:
         return "not_found", [], "", "Zitat beantwortet eine andere Frage"
     return status, found, answer, why

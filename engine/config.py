@@ -35,6 +35,11 @@ LLM_QUEUE_WAIT = float(os.getenv("LLM_QUEUE_WAIT", "60"))  # seconds a question 
 # keeps the model far below its 32k default; keep_alive 30m avoids the cold start between queries
 LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
+# measurement runs only (eval.py calls the engine in-process): 1 = per answer part the model's raw output, the located
+# passages, every finding of the checks and the check call's verdict in the trace; 2 = also ask the check call for parts an
+# earlier check had already rejected (one more model call each: latencies of such a run do not count). It copies document
+# text into the trace, so the HTTP layer never returns it (api.query drops it for every caller)
+ANSWER_DIAG = int(os.getenv("ANSWER_DIAG", "0") or 0)
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024

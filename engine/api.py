@@ -143,6 +143,8 @@ def query(body: QueryBody, authorization: str | None = Header(default=None)) -> 
     """Pipeline B — stateless: only the question is accepted, there is no session/history parameter."""
     QUEUE.take_refused()  # server threads are reused
     out = rag.run_query(bearer(authorization), body.question)
+    for p in out["result"]["trace"].get("answerParts") or []:
+        p.pop("diag", None)  # ANSWER_DIAG is for in-process measurement runs: it never leaves the engine
     if QUEUE.take_refused():  # "no confirmed answer" would sound like a statement about the documents
         out["result"]["trace"]["overloaded"] = True
         out["result"]["segments"].append({"type": "note", "text": OVERLOADED})
