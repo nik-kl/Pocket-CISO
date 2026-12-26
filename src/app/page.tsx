@@ -83,6 +83,7 @@ export default function Page() {
     if (token) await callApi("logout", {}, token);
     applySession(L1_SESSION);
     sessionRef.current = L1_SESSION;
+    setMenu(false);
     await refresh();
     notify("Abgemeldet.", "info");
   }, [applySession, notify, refresh]);
@@ -103,6 +104,7 @@ export default function Page() {
     applySession(next);
     sessionRef.current = next;
     setElevate(null);
+    setMenu(false);
     await refresh();
     notify(`Angemeldet als ${ROLE_META[next.role].label}.`, "ok");
     return null;
@@ -129,7 +131,7 @@ export default function Page() {
   ];
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-fg antialiased selection:bg-brand/30">
+    <div className="flex h-dvh w-screen overflow-hidden bg-canvas text-fg antialiased selection:bg-brand/30">
       {menu && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setMenu(false)} aria-hidden />}
       <aside className={`${menu ? "fixed inset-y-0 left-0 z-40 flex" : "hidden"} w-64 shrink-0 flex-col justify-between gap-4 overflow-y-auto border-r border-line bg-surface p-4 md:static md:flex`}>
         <div className="space-y-6">
