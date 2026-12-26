@@ -652,7 +652,7 @@ def _docx_text(p: Any) -> str:
     run, link, odd = f"{W}r", f"{W}hyperlink", {f"{W}{t}" for t in ("ins", "sdt", "moveTo", "moveFrom")}
     if any(x.tag in odd or (x.tag == link and any(y.tag in odd for y in x)) for x in p):
         hidden = {f"{W}moveFrom", f"{W}txbxContent"}
-        runs = [r for r in p.iter(run) if not any(a.tag in hidden for a in r.iterancestors())]
+        runs = [r for r in p.iter(run) if not any(a.tag in hidden for a in itertools.takewhile(lambda a: a is not p, r.iterancestors()))]
         return "".join("\t" if e.tag == f"{W}tab" else "\n" if e.tag == f"{W}br" else e.text or "" for r in runs for e in r if e.tag in (f"{W}t", f"{W}tab", f"{W}br"))
     parts = {f"{W}{t}" for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
     runs = (r for x in p for r in ((x,) if x.tag == run else x if x.tag == link else ()) if r.tag == run)
@@ -952,6 +952,30 @@ def _docx_place_notes(doc: Any, body: Any, styles: _DocxStyles, budget: TextBudg
     return below
 
 
+def _docx_boxes(doc: Any, block: Any, budget: TextBudget) -> list[str]:
+    """Text boxes anchored in a paragraph or table ("Wichtig: …"): a line of their own each below it, as they stand beside the text.
+    Never a heading, whatever they begin with. Word stores a box twice, for old versions too (mc:Fallback)."""
+    from docx.table import Table
+
+    out = []
+    for box in block.iter(f"{W}txbxContent"):
+        above = list(itertools.takewhile(lambda a: a is not block, box.iterancestors()))
+        copy = any(a.tag.endswith("}Fallback") and any(x.tag.endswith("}Choice") and next(x.iter(f"{W}txbxContent"), None) is not None for x in a.itersiblings(preceding=True)) for a in above)
+        if copy or any(a.tag in (f"{W}del", f"{W}moveFrom", f"{W}txbxContent") for a in above):
+            continue
+        parts = []
+        for x in _docx_blocks(box):
+            if x.tag == f"{W}p":
+                parts.append(_docx_text(x))
+            elif x.tag == f"{W}tbl":
+                parts += ["; ".join(dict.fromkeys(t for t, _ in r if t)) + "." for r in _docx_rows(Table(x, doc), budget)]
+        text = " ".join(" ".join(parts).split())
+        budget.take(len(text))
+        if text:
+            out += ["", f"Textfeld: {text}", ""]
+    return out
+
+
 def _docx_to_text(data: bytes) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
@@ -968,8 +992,9 @@ def _docx_to_text(data: bytes) -> str:
     for child in _docx_blocks(body):
         if child.tag.endswith("}p"):
             lines.append(_docx_paragraph_line(child, styles, numbers))
-            lines += notes.get(child, [])
+            lines += notes.get(child, []) + _docx_boxes(doc, child, budget)
         elif child.tag.endswith("}tbl"):
             lines.extend(_docx_table_lines(Table(child, doc), styles, budget))
             lines += ["", *notes.get(child, [])] if child in notes else []
+            lines += _docx_boxes(doc, child, budget)
     return "\n".join(lines)

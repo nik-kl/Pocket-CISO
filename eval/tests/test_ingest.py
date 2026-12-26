@@ -73,6 +73,22 @@ class DocxLimits(unittest.TestCase):
                 dst.writestr(n, src.read(n).replace(b"<w:body>", b"<w:body>" + body.encode()) if n == "word/document.xml" else src.read(n))
         return out.getvalue()
 
+    def test_text_boxes_are_read_once(self) -> None:
+        p = lambda t: f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"  # noqa: E731
+        ns = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+        old = lambda t: f"<w:pict {ns}><v:textbox><w:txbxContent>{t}</w:txbxContent></v:textbox></w:pict>"  # noqa: E731
+        new = lambda t: f"<mc:AlternateContent {ns}><mc:Choice Requires='wps'><w:drawing><wps:txbx><w:txbxContent>{t}</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback>{old(t)}</mc:Fallback></mc:AlternateContent>"  # noqa: E731
+        held = lambda b: f"<w:p><w:r><w:t>Tor zu.</w:t></w:r><w:r>{b}</w:r></w:p>"  # noqa: E731
+        read = lambda body: [ln for ln in parse_document("a.docx", self.docx(body)).split("\n") if ln.strip()]  # noqa: E731
+        inserted = '<w:p><w:ins w:id="1" w:author="x"><w:r><w:t>3 Hunde</w:t></w:r></w:ins></w:p>'
+        self.assertEqual(read(held(new(inserted + p("sind verboten."))) + p("Ende.")), ["Tor zu.", "Textfeld: 3 Hunde sind verboten.", "Ende."])
+        self.assertEqual(read(held(old(p("Alt.")))), ["Tor zu.", "Textfeld: Alt."])
+        self.assertEqual(read(held(old(held(old(p("innen.")))))), ["Tor zu.", "Textfeld: Tor zu."])  # shortcut: a box inside a box is not read
+        cell = lambda b: f"<w:tbl><w:tr><w:tc>{b}</w:tc></w:tr></w:tbl>"  # noqa: E731
+        self.assertEqual(read(cell(held(new(p("Achtung."))))), ["| Tor zu. |", "Textfeld: Achtung."])
+        self.assertIn("Textfeld: 5 Jahre.", read(held(new(cell(p("5 Jahre"))))))
+        self.assertEqual(read(f'<w:p><w:del w:id="2" w:author="x"><w:r>{new(p("weg"))}</w:r></w:del><w:r><w:t>da</w:t></w:r></w:p>'), ["da"])
+
     def test_merged_cells_repeat_their_text(self) -> None:
         cell = lambda prop, text: f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
         rows = [cell('<w:gridSpan w:val="400000000"/>', "breit"), cell('<w:vMerge w:val="restart"/>', "oben") + cell("", "b")]
