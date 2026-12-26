@@ -156,6 +156,19 @@ class StructuredAnswer(unittest.TestCase):
         self.assertNotEqual(res["result"]["kind"], "answer")
         self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat beantwortet eine andere Frage")
 
+    def test_measurement_switch_records_passages_findings_and_check_verdict(self) -> None:
+        flipped = [part("Dürfen sie privat ins Ausland?", "Private Auslandsfahrten sind erlaubt.", "Private Fahrten ins Ausland sind nicht erlaubt")]
+        self.assertNotIn("diag", ask_v2(flipped)["result"]["trace"]["answerParts"][0])  # off: no document text in the trace
+        wrong = [part("Wie werden Dienstwagen reserviert", "Nach 5 Tagen.", "Dienstwagen werden über das Buchungsportal reserviert")]
+        for level, check in ((1, None), (2, True)):
+            with mock.patch("engine.answer.pipeline.ANSWER_DIAG", level), mock.patch("engine.answer.structured.ANSWER_DIAG", level):
+                d = ask_v2(flipped)["result"]["trace"]["answerParts"][0]["diag"]
+                self.assertEqual((d["quotes"], d["check"], d["raw"]["answer"]), ([{"span": 0, "passage": "Private Fahrten ins Ausland sind nicht erlaubt."}], True, "Private Auslandsfahrten sind erlaubt."))
+                self.assertIn("Verneinung fehlt", d["problems"])  # what dropped the phrasing
+                early = ask_v2(wrong, question="Wie werden Dienstwagen reserviert?")["result"]["trace"]["answerParts"][0]
+                self.assertTrue(early["reason"].startswith("Zahl"))
+                self.assertEqual(early["diag"].get("check"), check)  # level 2 asks the check call although the part is already rejected
+
     def test_document_named_in_the_question_is_the_only_source(self) -> None:
         fresh_db(DOC + [("Reiseordnung.md", "§1 Dienstwagen", "L2", "Dienstwagen werden über das Sekretariat reserviert.")])
         lexical._LEX_CACHE = None

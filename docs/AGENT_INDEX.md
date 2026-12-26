@@ -35,6 +35,7 @@ First-time setup: `npm run setup` (packages, build, `.env` with random secrets; 
 | `CONFLICT_SIM` (0.68), `ALIGN_SIM` (0.60) | Python | Staging conflict / series alignment thresholds (query gate values are constants in `engine/answer/gate.py`, see Pipelines) |
 | `LLM_QUEUE_WAIT` (60 s), `LLM_PARALLEL` (1) | both, Python | Queue in front of the model: longest wait of a question; calls at once |
 | `LLM_TIMEOUT` (14 s), `EMBED_TIMEOUT` (20 s per 16 texts), `CONFLICT_LLM_TIMEOUT` | Python | Timeouts; the conflict scan stops after 55 s |
+| `ANSWER_DIAG` (0) | Python | Measurement runs only, ignored in production mode: `1` adds `trace.answerParts[].diag` (the model's raw part, the passage each quote was located in, every finding of the answer checks, the key-term coverage where it decided, the check call's verdict); `2` also asks the check call for parts an earlier check rejected (one more model call each, so latencies of such a run do not count). The trace then holds document text of the caller's role view |
 | `AUTO_SYNC=1`, `AUTO_SYNC_SECONDS` (30) | Python | Background inbox scan |
 | `MAX_UPLOAD_MB` (10), `CORS_ORIGINS`, `HOST`, `PORT` | Python | |
 

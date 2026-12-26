@@ -18,7 +18,7 @@ from .gate import (
 )
 from .keysentence import key_sentence, question_kind
 from .structured import ask, checked
-from ..config import ApiError, ROLE_RANK
+from ..config import ANSWER_DIAG, ApiError, ROLE_RANK
 from ..llm import OLLAMA, engine_label, require_models
 from ..search.dense import dense_scores, diversify, fuse
 from ..search.facts import values_in
@@ -235,12 +235,17 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
     # a document the question names ("laut BIA", "according to the playbook"; generic words aside) is the only source
     named = {w for m in DOC_REF.finditer(fold(asked)) for w in m.group(1).split("-")} - GENERIC_WORDS
     in_named = {n for n, e in enumerate(pack) if named & set(re.findall(r"[a-z0-9]+", fold(doc_title(idx.chunks[e.chunk]["docName"]))))}
-    results = [(mp, *checked(mp, [entry_sentences(idx, e) for e in pack], [entry_path(idx, e) for e in pack], asked, view, in_named or None)) for mp in model or []]
+    diags: list[dict[str, Any] | None] = [{} if ANSWER_DIAG else None for _ in model or []]
+    results = [(mp, *checked(mp, [entry_sentences(idx, e) for e in pack], [entry_path(idx, e) for e in pack], asked, view, in_named or None, d))
+               for mp, d in zip(model or [], diags)]
     lat["generation"] = int((time.perf_counter() - t) * 1000)
     trace["pack"] = [{"span": f"S{n + 1}", "chunkId": idx.chunks[e.chunk]["id"], "docName": idx.chunks[e.chunk]["docName"]} for n, e in enumerate(pack)]
     trace["answerParts"] = [{"question": str(mp.get("question") or ""), "status": mp.get("status"), "type": mp.get("type"), "checked": st, "reason": why,
                              "modelAnswer": str(mp.get("answer") or "")}
                             for mp, st, _, _, why in results]
+    for row, d in zip(trace["answerParts"], diags):
+        if d is not None:
+            row["diag"] = d
     # detail card "Verifier je Satz": rejected model phrasings with their reason, then every shown sentence
     trace["sentences"] = [{"text": str(mp.get("answer")), "source": "llm", "verified": False, "problems": [why]} for mp, _, _, _, why in results if why and mp.get("answer")]
     if pack and model is None:
