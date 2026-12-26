@@ -5,6 +5,6 @@ export { ensureDb } from "./store";
 export { DbDamaged } from "./types";
 export { authenticate, checkRole, logout } from "./auth";
 export { runQuery } from "./search";
-export { resolveTicket, createTicket, createSyncTicket, rejectDiff } from "./tickets";
+export { resolveTicket, createTicket, ticketReplies, createSyncTicket, rejectDiff } from "./tickets";
 export { history, reviewDocument, withdrawDocument } from "./history";
 export { getSnapshot, exportReport, resetDemo } from "./report";

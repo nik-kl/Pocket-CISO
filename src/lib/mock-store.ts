@@ -160,7 +160,18 @@ export interface Ticket {
   slaDue?: string;
   resolvedAt?: string | null;
   resolvedBy?: string | null;
-  resolutionNote?: string | null;
+  resolutionNote?: string | null; // internal, also in the audit log
+  receipts?: string[]; // SHA-256 of the receipts handed out with this ticket: who holds one may read status and reply
+  reply?: string | null; // for the person who asked, written on purpose; readable without login
+}
+
+/** What the holder of a receipt sees. Never the internal note, the sources or who worked on it. */
+export interface TicketReply {
+  receipts: string[]; // of those sent, the ones that belong to this ticket
+  id: string;
+  title: string;
+  status: Ticket["status"];
+  reply: string | null;
 }
 
 /* ───────────────────────── API payloads ───────────────────────── */

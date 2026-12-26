@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import {
   QUICK_ACTIONS, ROLE_RANK, callApi, citationLabel, formatTime,
-  type FastHit, type FastResult, type QueryResult, type Role, type Session, type Snapshot, type Ticket,
+  type FastHit, type FastResult, type QueryResult, type Role, type Session, type Snapshot, type Ticket, type TicketReply,
 } from "@/lib/mock-store";
 import { Badge, Button, SidePanel } from "./ui-primitives";
 import { plainText, readableChunk } from "@/lib/plain-text";
@@ -33,7 +33,7 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   const [loading, setLoading] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [openChunkId, setOpenChunkId] = useState<string | null>(null);
-  const [ticket, setTicket] = useState<{ nonce: number; data: Ticket } | null>(null);
+  const [ticket, setTicket] = useState<{ nonce: number; data: Ticket; receipt: string } | null>(null);
   const [ticketBusy, setTicketBusy] = useState(false);
 
   // Re-runs when the question, the identity or the live DB version changes (e.g. after a CISO merge).
@@ -82,10 +82,11 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
     setTicketBusy(true);
     const wrong = result && (result.kind === "answer" || result.trace.contradiction);
     const sources = result?.segments.flatMap((x) => (x.type === "cite" ? [x.chunkId] : []));
-    const r = await callApi<{ ticket: Ticket }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : wrong ? "WRONG_ANSWER" : "LOW_CONFIDENCE", ...(wrong ? { sources } : {}) }, session.token);
+    const r = await callApi<{ ticket: Ticket; receipt: string }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : wrong ? "WRONG_ANSWER" : "LOW_CONFIDENCE", ...(wrong ? { sources } : {}) }, session.token);
     setTicketBusy(false);
     if (r.ok) {
-      setTicket({ nonce: submitted.nonce, data: r.ticket });
+      setTicket({ nonce: submitted.nonce, data: r.ticket, receipt: r.receipt });
+      saveReceipts([...receipts(), r.receipt]);
       notify(`${wrong ? "Antwort" : "Frage"} als ${r.ticket.id} an das CISO-Office gemeldet.`, "ok");
     } else notify(r.error, "bad");
   };
@@ -94,7 +95,7 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   const chunk = openChunkId ? citations[openChunkId] ?? null : null;
   const score = chunk ? result?.scores?.[chunk.id] ?? fast?.hits.find((h) => h.chunkId === chunk.id)?.dense ?? undefined : undefined;
   const local = (result?.trace.engineMode ?? "").startsWith("Local");
-  const activeTicket = ticket && submitted && ticket.nonce === submitted.nonce ? ticket.data : null;
+  const activeTicket = ticket && submitted && ticket.nonce === submitted.nonce ? ticket : null;
 
   return (
     <div className="flex h-full flex-col">
@@ -188,6 +189,63 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   );
 }
 
+// Receipts of own questions, in this browser only: L1 has no login, so nothing else ties a question to a person.
+const RECEIPTS_KEY = "pocket-ciso-receipts";
+function receipts(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(RECEIPTS_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function saveReceipts(all: string[]) {
+  try {
+    localStorage.setItem(RECEIPTS_KEY, JSON.stringify([...new Set(all)].slice(-20)));
+  } catch {} // blocked storage: the question is reported anyway, only the reply does not show here
+}
+
+function Remembered({ receipt }: { receipt: string }) {
+  const [kept, setKept] = useState(() => receipts().includes(receipt));
+  if (!kept) return null;
+  return (
+    <p className="text-[11px] text-faint">
+      Was daraus wird, steht in diesem Browser unter „Fragen“.{" "}
+      <button className="underline hover:text-fg" onClick={() => { saveReceipts(receipts().filter((r) => r !== receipt)); setKept(false); }}>Gemeinsam genutztes Gerät? Nicht merken</button>
+    </p>
+  );
+}
+
+function MyQuestions() {
+  const [list, setList] = useState<TicketReply[]>([]);
+  useEffect(() => {
+    const mine = receipts();
+    if (!mine.length) return;
+    let off = false;
+    void callApi<{ replies: TicketReply[] }>("ticket_replies", { receipts: mine }).then((r) => !off && r.ok && setList(r.replies.reverse()));
+    return () => { off = true; };
+  }, []);
+  if (!list.length) return null;
+  return (
+    <section aria-label="Ihre Meldungen" className="mb-8 space-y-2">
+      <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Ihre Meldungen an das CISO-Office</h2>
+      <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+        {list.map((t) => (
+          <li key={t.id} className="flex items-start gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1 text-sm">
+              <div className="break-words text-fg">{t.title}</div>
+              {t.reply && <p className="mt-1 whitespace-pre-line break-words leading-6 text-muted">{t.reply}</p>}
+            </div>
+            <Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "erledigt" : "offen"}</Badge>
+            <button aria-label={`${t.id} hier nicht mehr anzeigen`} title="Hier nicht mehr anzeigen" className="text-faint hover:text-fg"
+              onClick={() => { saveReceipts(receipts().filter((r) => !t.receipts.includes(r))); setList((l) => l.filter((x) => x !== t)); }}><X size={14} /></button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPick: (q: string) => void }) {
   const docs = new Set(snap?.chunks.map((c) => c.docName)).size;
   return (
@@ -203,6 +261,7 @@ function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPic
           </p>
         )}
       </div>
+      <MyQuestions />
       {snap?.demo && <div className="grid gap-3 sm:grid-cols-2">
         {QUICK_ACTIONS.map((q) => {
           const locked = ROLE_RANK[role] < ROLE_RANK[q.minRole];
@@ -250,7 +309,7 @@ interface ResultProps {
   onToggleTelemetry: () => void;
   onCite: (id: string) => void;
   onReset: () => void;
-  ticket: Ticket | null;
+  ticket: { data: Ticket; receipt: string } | null;
   ticketBusy: boolean;
   onCreateTicket: () => void;
   onElevate: (r: Role) => void;
@@ -448,9 +507,12 @@ function Details(p: ResultProps) {
 function TicketControl({ ticket, ticketBusy, onCreateTicket, label, role }: ResultProps & { label: string }) {
   if (ticket)
     return (
-      <div className="flex items-center gap-2 text-sm text-ok-fg">
-        <Check size={15} />
-        <span>Als <span className="font-mono">{ticket.id}</span> an das {ticket.queue} gemeldet{role === "L1" ? "" : ", sichtbar unter „Bestand & Audit“"}.</span>
+      <div className="space-y-1">
+        <div className="flex items-center gap-2 text-sm text-ok-fg">
+          <Check size={15} />
+          <span>Als <span className="font-mono">{ticket.data.id}</span> an das {ticket.data.queue} gemeldet{role === "L1" ? "" : ", sichtbar unter „Bestand & Audit“"}.</span>
+        </div>
+        <Remembered receipt={ticket.receipt} />
       </div>
     );
   return (

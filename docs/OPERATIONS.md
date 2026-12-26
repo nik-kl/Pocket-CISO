@@ -111,7 +111,8 @@ Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env;
 2. Die Richtlinien nach `data/inbox/` kopieren und in der Oberfläche unter „Freigabe“ auf *Eingangsordner lesen* klicken.
    Oder als L2 bzw. L3 unter „Dokument einreichen“ mehrere Dateien auf einmal auswählen; die gewählte Leserolle gilt für alle.
 3. Als CISO jedes Dokument prüfen, die Leserolle wählen und freigeben. Der Eingangsordner schlägt L2 vor; was alle lesen sollen, auf L1 stellen.
-4. Als L1 (ohne Anmeldung) eine Frage stellen. Danach die tägliche Sicherung einrichten (Abschnitt 8).
+4. Als L1 (ohne Anmeldung) eine Frage stellen. Gibt man sie an das CISO-Office weiter, erscheint die Rückmeldung in demselben Browser unter „Fragen“; auf gemeinsam genutzten
+   Geräten „Nicht merken“ wählen. Danach die tägliche Sicherung einrichten (Abschnitt 8).
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
 
