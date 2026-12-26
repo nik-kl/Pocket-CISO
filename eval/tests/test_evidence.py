@@ -3,6 +3,7 @@ with its guarantees (mocked LLM replies; invented examples)."""
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from unittest import mock
 
@@ -156,19 +157,6 @@ class StructuredAnswer(unittest.TestCase):
         self.assertNotEqual(res["result"]["kind"], "answer")
         self.assertEqual(res["result"]["trace"]["answerParts"][0]["reason"], "Zitat beantwortet eine andere Frage")
 
-    def test_measurement_switch_records_passages_findings_and_check_verdict(self) -> None:
-        flipped = [part("Dürfen sie privat ins Ausland?", "Private Auslandsfahrten sind erlaubt.", "Private Fahrten ins Ausland sind nicht erlaubt")]
-        self.assertNotIn("diag", ask_v2(flipped)["result"]["trace"]["answerParts"][0])  # off: no document text in the trace
-        wrong = [part("Wie werden Dienstwagen reserviert", "Nach 5 Tagen.", "Dienstwagen werden über das Buchungsportal reserviert")]
-        for level, check in ((1, None), (2, True)):
-            with mock.patch("engine.answer.pipeline.ANSWER_DIAG", level), mock.patch("engine.answer.structured.ANSWER_DIAG", level):
-                d = ask_v2(flipped)["result"]["trace"]["answerParts"][0]["diag"]
-                self.assertEqual((d["quotes"], d["check"], d["raw"]["answer"]), ([{"span": 0, "passage": "Private Fahrten ins Ausland sind nicht erlaubt."}], True, "Private Auslandsfahrten sind erlaubt."))
-                self.assertIn("Verneinung fehlt", d["problems"])  # what dropped the phrasing
-                early = ask_v2(wrong, question="Wie werden Dienstwagen reserviert?")["result"]["trace"]["answerParts"][0]
-                self.assertTrue(early["reason"].startswith("Zahl"))
-                self.assertEqual(early["diag"].get("check"), check)  # level 2 asks the check call although the part is already rejected
-
     def test_document_named_in_the_question_is_the_only_source(self) -> None:
         fresh_db(DOC + [("Reiseordnung.md", "§1 Dienstwagen", "L2", "Dienstwagen werden über das Sekretariat reserviert.")])
         lexical._LEX_CACHE = None
@@ -207,6 +195,69 @@ class StructuredAnswer(unittest.TestCase):
         self.assertTrue(answer_problems("Das Team kann die Meldung abgeben.", ["Das Team muss die Meldung abgeben."]))  # modality added
         self.assertTrue(answer_problems("Der CISO gibt frei.", ["Die Teamleitung gibt frei."]))  # role not in the quote
         self.assertTrue(answer_problems("Rückgabe erlaubt.", ["Rückgabe nicht erlaubt.", "Abholung erlaubt."]))  # best match decides
+
+
+def diag_on(level: int):
+    return mock.patch.multiple("engine.answer.pipeline", ANSWER_DIAG=level), mock.patch.multiple("engine.answer.structured", ANSWER_DIAG=level)
+
+
+class MeasurementSwitch(unittest.TestCase):
+    """ANSWER_DIAG: what a measurement run writes down, and that it changes no answer and never leaves the engine."""
+    RESERVE = part("Wie werden Dienstwagen reserviert", "Über das Buchungsportal.", "Dienstwagen werden über das Buchungsportal reserviert")
+    FLIPPED = part("Dürfen sie privat ins Ausland?", "Private Auslandsfahrten sind erlaubt.", "Private Fahrten ins Ausland sind nicht erlaubt")
+    NUMBER = part("Wie werden Dienstwagen reserviert", "Nach 5 Tagen.", "Dienstwagen werden über das Buchungsportal reserviert")
+
+    def test_records_passages_findings_and_the_check_verdict(self) -> None:
+        self.assertNotIn("diag", ask_v2([self.FLIPPED])["result"]["trace"]["answerParts"][0])  # off: no document text in the trace
+        for level, check in ((1, None), (2, True)):
+            a, b = diag_on(level)
+            with a, b:
+                d = ask_v2([self.FLIPPED])["result"]["trace"]["answerParts"][0]["diag"]
+                self.assertEqual((d["quotes"], d["check"], d["raw"]["answer"]),
+                                 ([{"span": 0, "passage": "Private Fahrten ins Ausland sind nicht erlaubt."}], True, "Private Auslandsfahrten sind erlaubt."))
+                self.assertIn("Verneinung fehlt", d["problems"])  # what dropped the phrasing
+                early = ask_v2([self.NUMBER], question="Wie werden Dienstwagen reserviert?")["result"]["trace"]["answerParts"][0]
+                self.assertTrue(early["reason"].startswith("Zahl"))
+                self.assertEqual(early["diag"].get("check"), check)  # level 2 asks the check call although the part is already rejected
+
+    def test_changes_no_answer(self) -> None:
+        def plain(res: dict) -> str:
+            res = json.loads(json.dumps({k: v for k, v in res.items() if k != "sent"}))
+            res["telemetry"].pop("latencyMs")
+            res["result"]["trace"].pop("latencyMs")
+            for p in res["result"]["trace"]["answerParts"]:
+                p.pop("diag", None)
+            return re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "T", json.dumps(res, sort_keys=True, ensure_ascii=False))  # fresh_db stamps the documents anew
+
+        cases = ([self.RESERVE], [self.RESERVE, self.FLIPPED], [self.NUMBER], [part("Wie?", "Über die Hotline.", "Dienstwagen werden über die Hotline reserviert")],
+                 [part("Wie werden Dienstwagen reserviert", "Über das Portal.", "Dienstwagen werden über das Buchungsportal reserviert", status="partial")], None, "{")
+        for same in (True, False):  # the check call says yes / no
+            for case in cases:
+                off = plain(ask_v2(case, same=same))
+                for level in (1, 2):
+                    a, b = diag_on(level)
+                    with a, b:
+                        self.assertEqual(plain(ask_v2(case, same=same)), off, (case, level, same))
+
+    def test_never_leaves_the_engine_and_shows_only_the_callers_role_view(self) -> None:
+        from fastapi.testclient import TestClient
+        from engine.api import app
+        docs = [("Fuhrpark.md", "§2 Dienstwagen", "L1", "Dienstwagen werden über das Buchungsportal reserviert."),
+                ("Vorstand.md", "§1 Dienstwagen", "L3", "Dienstwagen des Vorstands reserviert das Sekretariat direkt.")]
+        reply = json.dumps({"parts": [self.RESERVE]})
+        a, b = diag_on(2)
+        for role in ("L1", "L2", "L3"):
+            fresh_db(docs)
+            lexical._LEX_CACHE = None
+            rag.reset_query_caches()
+            with a, b, mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", return_value=reply), subject_ok():
+                inside = run_query(token(role), "Wie werden Dienstwagen reserviert?")
+                r = TestClient(app).post("/query", json={"question": "Wie werden Dienstwagen reserviert?"}, headers={"Authorization": f"Bearer {token(role)}"} if token(role) else {})
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn("diag", r.text)  # over HTTP: never, whatever the role and the mode
+            self.assertIn("diag", inside["result"]["trace"]["answerParts"][0])  # in-process (eval.py): there
+            if role != "L3":
+                self.assertNotIn("Sekretariat", json.dumps(inside, ensure_ascii=False))  # nothing above the caller's clearance
 
 
 if __name__ == "__main__":
