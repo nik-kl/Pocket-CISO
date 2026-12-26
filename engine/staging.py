@@ -17,7 +17,7 @@ from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
-from .search.normalize import INSTRUCTION_RE, fold, numbers_of, split_sentences
+from .search.normalize import INSTRUCTION_RE, MONTH_ABBREV, MONTHS, content_stems, fold, split_sentences
 from .store import VECTORS, _atomic_write, actor_for, append_audit, authorize, ensure_vectors, file_lock, live_hash, locked_db, read_db, recorded_live_hash, write_db
 
 
@@ -236,6 +236,34 @@ def _json_from(text: str | None) -> dict[str, Any] | None:
     return None
 
 
+# A number without a unit says what it counts by the word beside it, at most one word away: "TLS 1.2", "Stufe 2", "3 aktive Sitzungen", "12-stellig".
+# Not a date, a year, a list marker, a leading zero or a part of a document number.
+COUNT_RE = re.compile(r"(?<![\w.,/§(])(?<!§ )(?!0\d|(?:19|20)\d\d\b)\d{1,5}(?:[.,]\d+)?(?![\w/)]|[.,]\d)")
+WORDS_BEFORE = re.compile(r"(?:([^\W\d_]+) )?(?<![\w-])([^\W\d_]+)(?::? |-| v)$")
+WORDS_AFTER = re.compile(r"[ -]([^\W\d_]+)(?: ([^\W\d_]+))?")
+MONTH_AFTER = re.compile(rf"\.? ?(?:{MONTHS}|(?:{'|'.join(MONTH_ABBREV)})\b)", re.I)
+# Two documents always differ in these, and it says nothing about the rule.
+REFERENCE_WORDS = ("version stand seite kapitel abschnitt absatz artikel ziffer punkt nummer anhang anlage tabelle abbildung teil schritt revision ausgabe auflage "
+                   "iso iec din norm page chapter section article paragraph number annex appendix table figure part step edition")
+REFERENCE_BEFORE = re.compile(rf"\b(?:(?:{'|'.join(REFERENCE_WORDS.split())})\w{{0,2}}|(?:nr|no|abs|art|kap|rev|ver|vers|v|s|p)\.?):? ?$", re.I)
+DOC_CODE = re.compile(r"\w-$(?<!AES-)(?<!RSA-)(?<!SHA-)(?<!TLS-)(?<![a-zäöüß]{3}-)")  # "RL-12", but not "AES-128" or "Stufe-2"
+
+
+def _named_numbers(text: str) -> dict[str, tuple[tuple[int, str], set[str]]]:
+    """Word stem → ((how well it names the number, the word as written), the numbers beside it)."""
+    out: dict[str, tuple[tuple[int, str], set[str]]] = {}
+    for m in COUNT_RE.finditer(text):
+        lead = text[max(0, m.start() - 80):m.start()]
+        after, before = WORDS_AFTER.match(text, m.end()), WORDS_BEFORE.search(lead)
+        # a value with a unit is compared as such
+        if REFERENCE_BEFORE.search(lead) or DOC_CODE.search(lead) or MONTH_AFTER.match(text, m.end()) or quantities(text[m.start():after.end(1) if after else m.end() + 2]):
+            continue
+        for w, beside in (*zip(after.groups() if after else (), (1, 0)), *zip(before.groups() if before else (), (0, 1))):
+            for key in content_stems(w or ""):
+                out.setdefault(key, ((2 * w[0].isupper() + beside, w), set()))[1].add(m[0].replace(",", "."))
+    return out
+
+
 def _rule_conflict(a: str, b: str) -> dict[str, Any]:
     """Deterministic evidence: same topic + same unit with different values (e.g. 12 Stunden ↔ 24 Stunden)."""
     overlap = topical_overlap(a, b)
@@ -244,10 +272,17 @@ def _rule_conflict(a: str, b: str) -> dict[str, Any]:
     if overlap >= 0.25 and diffs:
         text = "; ".join(f"neu {', '.join(sorted(x))} {UNIT_LABEL.get(u, u)} ↔ bestehend {', '.join(sorted(y))} {UNIT_LABEL.get(u, u)}" for u, x, y in diffs)
         return {"has_conflict": True, "severity": "High" if overlap >= 0.5 else "Medium", "explanation": f"Abweichende Werte: {text}.", "conflicting_quote": b}
-    if overlap >= 0.34 and not qa and not qb:  # no units on either side: generic number mismatch
-        na, nb = numbers_of(a), numbers_of(b)
-        if na - nb and nb - na:
-            return {"has_conflict": True, "severity": "Medium", "explanation": f"Abweichende Werte: neu {', '.join(sorted(na - nb))} ↔ bestehend {', '.join(sorted(nb - na))}.", "conflicting_quote": b}
+    if overlap >= 0.34:  # numbers without a unit: the word beside them says what is compared
+        na, nb = _named_numbers(a), _named_numbers(b)
+        found: dict[tuple[str, str], tuple[int, str]] = {}  # one number has up to four words beside it: name it once
+        for w in na.keys() & nb.keys():
+            x, y = na[w][1] - nb[w][1], nb[w][1] - na[w][1]
+            if x and y:
+                key = (", ".join(sorted(x)), ", ".join(sorted(y)))
+                found[key] = max(found.get(key, (0, "")), na[w][0])
+        text = "; ".join(f"neu {x} ↔ bestehend {y} ({w})" for (x, y), (_, w) in sorted(found.items()))
+        if text:
+            return {"has_conflict": True, "severity": "Medium", "explanation": f"Abweichende Werte: {text}.", "conflicting_quote": b}
     return {"has_conflict": False, "severity": "Medium", "explanation": "", "conflicting_quote": ""}
 
 
