@@ -592,7 +592,7 @@ class PdfRuledTables(unittest.TestCase):
         text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
         self.assertIn("Rolle: Tierpfleger | Aufgabe: Füttern.", text)
         self.assertIn("Rolle: Kasse | Aufgabe: Karten verkaufen.", text)
-        self.assertIn("Rolle: Alle melden Unfälle sofort.", text)  # nothing from the row above beside it
+        self.assertIn("]: Alle melden Unfälle sofort.", text)  # it stands below both labels; nothing from the row above beside it
 
     def test_text_beside_a_ruled_label_column_is_kept(self) -> None:
         def story(st):
@@ -669,6 +669,128 @@ class PdfRuledTables(unittest.TestCase):
             return [_grid(rows, [150, 150, 150], repeat=2, spans=[((1, 0), (2, 0)), ((0, 0), (0, 1))])]
         self.assertEqual(self.rows(ruled_pdf(story)), [{"Artikel": "Brezel", "Preis netto": "1 EUR", "Preis brutto": "1,07 EUR"},
                                                        {"Artikel": "Semmel", "Preis netto": "2 EUR", "Preis brutto": "2,14 EUR"}])
+
+    # ── each value has the label that stands above it, or none (cells drawn one by one: x from, x to, text) ──
+    @staticmethod
+    def drawn(*pages: list[tuple[float, list[tuple[float, float, str]]]], bold: bool = True) -> bytes:
+        """Pages of rows (height, cells); "^" in a cell: turned text; a cell may be higher than its row: (x, x, text, height).
+        bold: the first row of the first page; a row whose height is negative is bold on every page."""
+        import io
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=(595, 842))
+        for n, rows in enumerate(pages):
+            y = 760.0
+            for i, (height, cells) in enumerate(rows):
+                strong, height = height < 0 or bold and n == i == 0, abs(height)
+                for x0, x1, text, *more in cells:
+                    high = more[0] if more else height
+                    c.rect(x0, y - high, x1 - x0, high)
+                    c.setFont("Helvetica-Bold" if strong else "Helvetica", 9)
+                    if text.startswith("^"):
+                        c.saveState()
+                        c.translate((x0 + x1) / 2 + 3, y - high + 3)
+                        c.rotate(90)
+                        c.drawString(0, 0, text[1:])
+                        c.restoreState()
+                    else:
+                        c.drawString(x0 + 3, y - 11, text)
+                y -= height
+            c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    def said(self, *pages, **how) -> tuple[str, list[int]]:
+        split = rag.parse_upload("Test.pdf", self.drawn(*pages, **how))
+        return " ".join(c["content"] for c in split.chunks), getattr(split, "unsure", [])
+
+    def test_turned_heads_with_more_lines_than_the_rows(self) -> None:
+        """Each line of a turned head in a cell of its own, with padding beside it; the rows below have three plain columns."""
+        head = [(60, 200, "Gefahr"), (200, 206, ""), (206, 218, "^Vertrau-"), (218, 230, "^lichkeit"), (230, 236, ""), (236, 254, "^Echtheit"), (254, 260, ""),
+                (260, 266, ""), (266, 278, "^Verfueg-"), (278, 290, "^barkeit"), (290, 296, "")]
+        row = lambda a, b, c, d: (18, [(60, 200, a), (200, 233, b), (233, 260, c), (260, 296, d)])  # noqa: E731
+        text, unsure = self.said([(60, head), row("Feuer", "", "x", "x"), row("Abhoeren", "x", "", ""), row("Ausfall", "", "", "x"), row("Sabotage", "x", "x", "x")])
+        for line in ("Gefahr: Feuer | Echtheit: x | Verfuegbarkeit: x.", "Gefahr: Abhoeren | Vertraulichkeit: x.", "Gefahr: Ausfall | Verfuegbarkeit: x.",
+                     "Gefahr: Sabotage | Vertraulichkeit: x | Echtheit: x | Verfuegbarkeit: x."):
+            self.assertIn(line, text)
+        self.assertEqual(unsure, [])
+
+    def test_a_label_between_two_columns_is_nobodys(self) -> None:
+        text, unsure = self.said([(18, [(60, 200, "Vorfall"), (200, 330, "Meldefrist"), (330, 460, "Loeschfrist")]),
+                                  *((18, [(60, 200, a), (200, 270, b), (270, 460, c)]) for a, b, c in (("Verlust", "24 Stunden", "3 Jahre"), ("Diebstahl", "sofort", "5 Jahre")))])
+        self.assertIn("Vorfall: Verlust | Meldefrist: 24 Stunden | 3 Jahre.", text)
+        self.assertIn("]: Vorfall; Meldefrist; Loeschfrist.", text)  # no label gets lost
+        self.assertEqual(unsure, [1])
+
+    def test_an_empty_column_keeps_its_label_to_itself(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Raum"), (160, 260, "Ausnahme"), (260, 360, "Frist")]),
+                                  *((18, [(60, 160, a), (160, 260, ""), (260, 360, b)]) for a, b in (("Lager", "2 Tage"), ("Buero", "4 Tage")))])
+        self.assertIn("Raum: Lager | Frist: 2 Tage.", text)
+        self.assertIn("Raum: Buero | Frist: 4 Tage.", text)
+        self.assertIn("]: Raum; Ausnahme; Frist.", text)
+        self.assertEqual(unsure, [])
+
+    def test_values_that_never_stand_side_by_side_are_two_columns(self) -> None:
+        head = [(60, 160, "Schaden"), (160, 240, ""), (240, 320, "hoch"), (320, 400, "")]
+        text, _ = self.said([(18, head), (18, [(60, 160, "Brand"), (160, 240, ""), (240, 320, "x"), (320, 400, "")]),
+                             (18, [(60, 160, "Kratzer"), (160, 240, "x"), (240, 320, ""), (320, 400, "")]), (18, [(60, 160, "Wasser"), (160, 240, ""), (240, 320, ""), (320, 400, "x")])])
+        self.assertIn("Schaden: Brand | hoch: x.", text)
+        self.assertIn("Schaden: Kratzer | x.", text)
+        self.assertIn("Schaden: Wasser | x.", text)
+
+    def test_merged_cells_in_head_and_rows(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Bereich"), (160, 360, "Frist")]), (18, [(60, 160, "Hof"), (160, 260, "2 Tage"), (260, 360, "4 Tage")]),
+                                  (18, [(60, 160, "Tor", 36), (160, 360, "sofort")]), (18, [(160, 260, "1 Tag"), (260, 360, "3 Tage")])])
+        for line in ("Bereich: Hof | Frist: 2 Tage | Frist: 4 Tage.", "Bereich: Tor | Frist: sofort.", "Bereich: Tor | Frist: 1 Tag | Frist: 3 Tage."):
+            self.assertIn(line, text)
+        self.assertEqual(unsure, [])
+        text, _ = self.said([(18, [(60, 160, "Bereich"), (160, 260, "Meldung"), (260, 360, "Loeschung")]), (18, [(60, 160, "Hof"), (160, 260, "2 Tage"), (260, 360, "4 Tage")]),
+                             (18, [(60, 160, "Tor"), (160, 360, "sofort")])])
+        self.assertIn("Bereich: Hof | Meldung: 2 Tage | Loeschung: 4 Tage.", text)
+        self.assertIn("Bereich: Tor | sofort.", text)  # it counts for both, so neither label alone is right
+
+    def test_rest_of_a_table_on_the_next_page(self) -> None:
+        full = [(60, 160, "Raum"), (160, 260, "Reinigung"), (260, 360, "Kontrolle")]
+        slim = [(60, 160, "Raum"), (160, 166, ""), (166, 254, "Reinigung"), (254, 260, ""), (260, 360, "Kontrolle")]
+        row = lambda a, b, c: (18, [(60, 160, a), (160, 260, b), (260, 360, c)])  # noqa: E731
+        first = [row("Lager", "2 Tage", "Team A"), row("Buero", "3 Tage", "Team B")]
+        for head in (full, slim):
+            for again in ([], [(-18, head)]):
+                text, unsure = self.said([(18, head), *first], [*again, row("Kueche", "1 Tag", "Team C"), row("Flur", "9 Tage", "Team D")])
+                for line in ("Raum: Buero | Reinigung: 3 Tage | Kontrolle: Team B.", "Raum: Kueche | Reinigung: 1 Tag | Kontrolle: Team C.", "Raum: Flur | Reinigung: 9 Tage | Kontrolle: Team D."):
+                    self.assertIn(line, text, (len(head), len(again)))
+                self.assertEqual((text.count("Reinigung: Reinigung"), unsure), (0, []))
+        # a footer below the table is no text after it
+        note = lambda n: (18, [(60, 60, f"Hausordnung Seite {n}")])  # noqa: E731
+        gap = lambda rows: (760 - 40 - sum(h for h, _ in rows), [])  # noqa: E731
+        two = [row("Kueche", "1 Tag", "Team C"), row("Flur", "9 Tage", "Team D")]
+        text, _ = self.said([(18, full), *first, gap([(18, 0), *first]), note(1)], [*two, gap(two), note(2)])
+        self.assertIn("Raum: Kueche | Reinigung: 1 Tag | Kontrolle: Team C.", text)
+        text, _ = self.said([(18, full), *first, (30, []), note(1)], [*two, gap(two), note(2)])  # text right below it: the next table is a new one
+        self.assertNotIn("Raum: Kueche", text)
+        # a new table with a head of its own in the same columns
+        text, _ = self.said([(18, full), *first], [(-18, [(60, 160, "Geraet"), (160, 260, "Frist"), (260, 360, "Leitung")]), row("Laptop", "5 Jahre", "Team E"), row("Telefon", "2 Jahre", "Team F")])
+        self.assertIn("Geraet: Laptop | Frist: 5 Jahre | Leitung: Team E.", text)
+        # other columns, no head: nobody knows
+        text, unsure = self.said([(18, full), *first], [(18, [(60, 120, "Kueche"), (120, 200, "1 Tag"), (200, 360, "Team C")]), (18, [(60, 120, "Flur"), (120, 200, "9 Tage"), (200, 360, "Team D")])])
+        self.assertIn("Flur | 9 Tage | Team D.", text)
+        self.assertEqual(unsure, [2])
+
+    def test_a_form_or_a_numbered_list_has_no_head(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Fassung"), (160, 360, "3.1")]), (18, [(60, 160, "Frist"), (160, 360, "24 Stunden")])], bold=False)
+        self.assertIn("Frist: 24 Stunden", text)
+        text, unsure = self.said([(18, [(60, 90, f"{n}."), (90, 200, a), (200, 360, b)]) for n, a, b in ((1, "Entwurf", "Die Leitung schreibt."), (2, "Pruefung", "Der Rat liest."), (3, "Start", "Es gilt."))])
+        self.assertIn("2. | Pruefung | Der Rat liest.", text)
+        self.assertIn("1. | Entwurf | Die Leitung schreibt.", text)
+        self.assertEqual(unsure, [])
+
+    def test_the_draft_names_the_page(self) -> None:
+        fresh_db([])
+        pdf = self.drawn([(18, [(60, 200, "Vorfall"), (200, 330, "Meldefrist"), (330, 460, "Loeschfrist")]), (18, [(60, 200, "Verlust"), (200, 270, "24 Stunden"), (270, 460, "3 Jahre")])])
+        out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=rag.parse_upload("Haus.pdf", pdf), min_role="L1")
+        self.assertEqual(out["diff"]["unsureTablePages"], [1])
+        self.assertIn("Tabelle nicht eindeutig: Seite 1", rag.read_db()["audit_logs"][-1]["detail"])
 
 
 class TextExports(unittest.TestCase):

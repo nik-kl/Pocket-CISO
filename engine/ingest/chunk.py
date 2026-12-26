@@ -50,6 +50,7 @@ class Split(NamedTuple):
     struck: list[str] = []  # struck-out text that was left out
     crossed: list[str] = []  # text with a line through it that may be no strike: it was kept
     unread: list[int] = []  # PDF pages with letters the file does not tell: "\ufffd" stands for them
+    unsure: list[int] = []  # PDF pages with a table in which some values have no label because it is not clear which one is theirs
 
 
 # the title is taken whole and trimmed in code: linear on long lines

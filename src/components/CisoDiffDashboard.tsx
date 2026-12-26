@@ -198,6 +198,9 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 {unreadableText(selected.unreadablePages)} Antworten können dort unvollständig sein. Bitte das PDF neu exportieren oder mit einer Texterkennung (OCR) behandeln und erneut einreichen, falls dort Regeln stehen.
               </Note>
             )}
+            {!!selected.unsureTablePages?.length && (
+              <Note tone="warn" role="note" data-testid="unsure-table" className="mt-4">{unsureTableText(selected.unsureTablePages)} Bitte mit dem Dokument vergleichen.</Note>
+            )}
             {!!(selected.struckText || selected.crossedText) && <Note tone="warn" role="note" data-testid="struck" className="mt-4">{struckNote(selected)} Bitte mit dem Dokument vergleichen.</Note>}
 
             {canApprove && selected.status === "pending" && !sameName ? (
@@ -356,6 +359,7 @@ const struckNote = (d: StagedDiff) => [
 ].filter(Boolean).join(" ");
 const scannedText = (pages: number[]) => (pages.length === 1 ? `Seite ${pages[0]} ist ein Bild und wurde nicht gelesen.` : `Die Seiten ${pages.join(", ")} sind Bilder und wurden nicht gelesen.`);
 const unreadableText = (pages: number[]) => `Auf ${pages.length === 1 ? `Seite ${pages[0]}` : `den Seiten ${pages.join(", ")}`} ist ein Teil der Schrift nicht lesbar. Dafür steht im Text „�“.`;
+const unsureTableText = (pages: number[]) => `In einer Tabelle auf ${pages.length === 1 ? `Seite ${pages[0]}` : `den Seiten ${pages.join(", ")}`} ist nicht eindeutig, zu welcher Überschrift manche Werte gehören. Diese Werte stehen hier ohne Überschrift.`;
 const conflictCount = (n: number) => (n === 1 ? "1 Konflikt" : `${n} Konflikte`);
 
 function StageModal({
@@ -569,6 +573,7 @@ function StageModal({
               <p className="text-muted">{result.stats.chunks} Abschnitte, davon {result.stats.changed} geändert oder neu und {result.stats.unchanged} unverändert.</p>
               {!!result.diff.scannedPages?.length && <Note tone="warn">{scannedText(result.diff.scannedPages)}</Note>}
               {!!result.diff.unreadablePages?.length && <Note tone="warn">{unreadableText(result.diff.unreadablePages)}</Note>}
+              {!!result.diff.unsureTablePages?.length && <Note tone="warn">{unsureTableText(result.diff.unsureTablePages)}</Note>}
               {struckNote(result.diff) && <Note tone="warn">{struckNote(result.diff)}</Note>}
               <Note tone={result.stats.conflicts ? "bad" : "ok"}>
                 {result.stats.conflicts ? `${conflictCount(result.stats.conflicts)}: ${result.diff.conflicts.map((c) => c.kind ? KIND_TITLE[c.kind] : `${c.docName} ${c.section.split(" ")[0]}`).join(", ")}` : "Keine Konflikte erkannt."}
