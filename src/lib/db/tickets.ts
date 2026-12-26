@@ -59,7 +59,7 @@ const MAX_RECEIPTS = 50; // per ticket: one for everybody who asked the same
 const MAX_OPEN_L1_TICKETS = 100; // L1 has no login by design, so open tickets from it are capped instead
 
 // `sources`: the sections a reported answer cites. The text of the answer is not kept: it comes from the client and may quote what L2 must not read.
-export function createTicket(token: string | null, question: string, reason: string, sources: unknown = []): Promise<R<{ ticket: Ticket; receipt: string }>> {
+export function createTicket(token: string | null, question: string, reason: string, sources: unknown = []): Promise<R<{ ticket: Ticket; receipt?: string }>> {
   return transact((db) => {
     const q = typeof question === "string" ? question.trim().slice(0, 500) : "";
     if (q.length < 3) return fail(400, "BAD_QUESTION", "Frage fehlt.");
@@ -68,15 +68,16 @@ export function createTicket(token: string | null, question: string, reason: str
     const cited = wrong && Array.isArray(sources) ? db.live_chunks.filter((c) => sources.includes(c.id) && canRead(a.role, c.minRole)).slice(0, 10) : [];
     const title = `${wrong ? "Antwort prüfen" : "Richtlinien-Anfrage"}: ${q.slice(0, 80)}`;
     const duplicate = db.tickets.find((t) => t.type === "KNOWLEDGE_GAP" && t.title === title && t.status === "open" && t.createdBy === a.email && t.description.endsWith(`„${q}“`));
-    const receipt = crypto.randomUUID();
+    // only without login: L2 and L3 find their question under "Bestand & Audit", and a receipt would show it in this browser after they logged out
+    const receipt = a.role === "L1" ? crypto.randomUUID() : undefined;
     if (duplicate) {
-      duplicate.receipts = [...(duplicate.receipts ?? []), sha256(receipt)].slice(-MAX_RECEIPTS);
+      if (receipt) duplicate.receipts = [...(duplicate.receipts ?? []), sha256(receipt)].slice(-MAX_RECEIPTS);
       return { ok: true as const, ticket: duplicate, receipt };
     }
     if (a.role === "L1" && db.tickets.filter((t) => t.status === "open" && t.createdBy === a.email).length >= MAX_OPEN_L1_TICKETS)
       return fail(429, "TICKET_LIMIT", "Zu viele offene Anfragen. Bitte das CISO-Office kontaktieren.");
     const ticket = newTicket(db, {
-      type: "KNOWLEDGE_GAP", title, targetDoc: null, ref: null, createdBy: a.email, receipts: [sha256(receipt)],
+      type: "KNOWLEDGE_GAP", title, targetDoc: null, ref: null, createdBy: a.email, ...(receipt ? { receipts: [sha256(receipt)] } : {}),
       ...(cited.length ? { minRole: cited.reduce<Role>((r, c) => (canRead(r, c.minRole) ? r : c.minRole), "L1") } : {}),
       description: `${wrong ? `Als falsch gemeldete Antwort. Quellen: ${cited.map((c) => `${c.docName} ${c.section}`).join("; ") || "keine"}.` : reason === "RBAC" ? "Für die Leserolle gesperrt." : "Keine bestätigte Antwort gefunden."} Frage: „${q}“`,
     });

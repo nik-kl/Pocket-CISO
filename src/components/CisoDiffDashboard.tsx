@@ -305,7 +305,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                     />
                     <span>
                       Trotz Konflikt freigeben
-                      <span className="block text-[11px] text-faint">Konflikt und Begründung stehen danach im Audit-Log.</span>
+                      <span className="block text-[11px] text-faint">Konflikt und Begründung stehen danach im Audit-Log, lesbar ab L2.</span>
                     </span>
                   </label>
                 )}
@@ -313,7 +313,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                   <textarea
                     value={overrideReason}
                     onChange={(e) => setOverrideReasons((r) => ({ ...r, [selected.id]: e.target.value }))}
-                    placeholder="Begründung (mind. 10 Zeichen, steht im Audit-Log)"
+                    placeholder="Begründung (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)"
                     maxLength={500}
                     rows={2}
                     className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-fg outline-none focus:border-brand"
@@ -334,8 +334,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 )}
                 {canApprove && mayGiveReason && (
                   <textarea aria-label="Begründung für die niedrigere Leserolle" value={roleReason} onChange={(e) => setRoleReasons((x) => ({ ...x, [selected.id]: e.target.value }))} rows={2} maxLength={500} className={inputCls}
-                    placeholder={needsReason ? `Ein ähnliches oder zurückgezogenes Dokument war stärker geschützt: Begründung für ${readRole} (mind. 10 Zeichen, steht im Audit-Log)`
-                      : `Eingereicht als ${stagedRole}: Begründung für ${readRole} (steht im Audit-Log; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
+                    placeholder={needsReason ? `Ein ähnliches oder zurückgezogenes Dokument war stärker geschützt: Begründung für ${readRole} (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)`
+                      : `Eingereicht als ${stagedRole}: Begründung für ${readRole} (steht im Audit-Log, lesbar ab L2; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
                 )}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs">
@@ -389,7 +389,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
           </>
         }
       >
-        <label className="block text-xs text-faint" htmlFor="reject-reason">Begründung (steht im Audit-Log)</label>
+        <label className="block text-xs text-faint" htmlFor="reject-reason">Begründung (steht im Audit-Log, lesbar ab L2)</label>
         <textarea id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={4} className={inputCls} placeholder="z. B. Widerspricht dem Handbuch, bitte zuerst dort anpassen." />
       </Modal>
 

@@ -33,7 +33,7 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   const [loading, setLoading] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [openChunkId, setOpenChunkId] = useState<string | null>(null);
-  const [ticket, setTicket] = useState<{ nonce: number; data: Ticket; receipt: string } | null>(null);
+  const [ticket, setTicket] = useState<{ nonce: number; data: Ticket; receipt?: string } | null>(null);
   const [ticketBusy, setTicketBusy] = useState(false);
 
   // Re-runs when the question, the identity or the live DB version changes (e.g. after a CISO merge).
@@ -82,11 +82,11 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
     setTicketBusy(true);
     const wrong = result && (result.kind === "answer" || result.trace.contradiction);
     const sources = result?.segments.flatMap((x) => (x.type === "cite" ? [x.chunkId] : []));
-    const r = await callApi<{ ticket: Ticket; receipt: string }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : wrong ? "WRONG_ANSWER" : "LOW_CONFIDENCE", ...(wrong ? { sources } : {}) }, session.token);
+    const r = await callApi<{ ticket: Ticket; receipt?: string }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : wrong ? "WRONG_ANSWER" : "LOW_CONFIDENCE", ...(wrong ? { sources } : {}) }, session.token);
     setTicketBusy(false);
     if (r.ok) {
       setTicket({ nonce: submitted.nonce, data: r.ticket, receipt: r.receipt });
-      saveReceipts([...receipts(), r.receipt]);
+      if (r.receipt) saveReceipts([...receipts(), r.receipt]);
       notify(`${wrong ? "Antwort" : "Frage"} als ${r.ticket.id} an das CISO-Office gemeldet.`, "ok");
     } else notify(r.error, "bad");
   };
@@ -309,7 +309,7 @@ interface ResultProps {
   onToggleTelemetry: () => void;
   onCite: (id: string) => void;
   onReset: () => void;
-  ticket: { data: Ticket; receipt: string } | null;
+  ticket: { data: Ticket; receipt?: string } | null;
   ticketBusy: boolean;
   onCreateTicket: () => void;
   onElevate: (r: Role) => void;
@@ -512,7 +512,7 @@ function TicketControl({ ticket, ticketBusy, onCreateTicket, label, role }: Resu
           <Check size={15} />
           <span>Als <span className="font-mono">{ticket.data.id}</span> an das {ticket.data.queue} gemeldet{role === "L1" ? "" : ", sichtbar unter „Bestand & Audit“"}.</span>
         </div>
-        <Remembered receipt={ticket.receipt} />
+        {ticket.receipt && <Remembered receipt={ticket.receipt} />}
       </div>
     );
   return (

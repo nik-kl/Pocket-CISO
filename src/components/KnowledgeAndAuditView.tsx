@@ -94,6 +94,13 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const isCiso = session.role === "L3";
   const shown: Tab = tab === "history" && !isCiso ? "chunks" : tab; // after a role change
   const privileged = ROLE_RANK[session.role] >= ROLE_RANK.L2;
+  // Questions arrive from other people, also while this view is open.
+  useEffect(() => {
+    if (!privileged) return;
+    void refresh();
+    const t = setInterval(() => void refresh(), 15_000);
+    return () => clearInterval(t);
+  }, [privileged, refresh]);
   const documents = useMemo(() => {
     const q = query.trim().toLowerCase();
     const all = [...(snap?.chunks ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -282,7 +289,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                           </td>
                           <td className={`${td} whitespace-nowrap text-muted`}>
                             {formatTime(sections[0].updatedAt)}
-                            {last && last > sections[0].updatedAt && !query.trim() && <div className="text-faint">geprüft {formatTime(last)}</div>}
+                            {last && last > sections[0].updatedAt && formatTime(last) !== formatTime(sections[0].updatedAt) && !query.trim() && <div className="text-faint">geprüft {formatTime(last)}</div>}
                             {reviewDue(last) && <div className="mt-1"><Badge tone="warn">Prüfung fällig</Badge></div>}
                           </td>
                           <td className={`${td} text-muted`}>{sections[0].approvedBy ?? "—"}</td>
@@ -439,7 +446,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           <span className="break-all font-mono text-fg">{withdraw}</span> gilt danach nicht mehr und kommt in keiner Antwort mehr vor, mit allen Abschnitten.
           Der Text bleibt unter „Alte Fassungen“ für L3 lesbar. Wieder in Kraft setzen heißt: neu einreichen und freigeben.
         </p>
-        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit-Log)</label>
+        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)</label>
         <textarea id="withdraw-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} className={inputCls} placeholder="z. B. Ersetzt durch die Konzernrichtlinie vom 1. Januar." />
       </Modal>
 
@@ -585,7 +592,7 @@ function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onR
           </div>
         ) : (
           <div className="space-y-2">
-            <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log)</label>
+            <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log, lesbar ab L2)</label>
             <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} maxLength={500} placeholder={t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"} className={inputCls} />
             {t.receipts && (
               <>
