@@ -128,12 +128,12 @@ export function ThemeSwitcher() {
   }, [choice]);
 
   const opts: { v: ThemeChoice; label: string; Icon: typeof Sun }[] = [
-    { v: "light", label: "Light", Icon: Sun },
-    { v: "dark", label: "Dark", Icon: Moon },
+    { v: "light", label: "Hell", Icon: Sun },
+    { v: "dark", label: "Dunkel", Icon: Moon },
     { v: "system", label: "System", Icon: Monitor },
   ];
   return (
-    <div role="radiogroup" aria-label="Theme" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
+    <div role="radiogroup" aria-label="Darstellung" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
       {opts.map(({ v, label, Icon }) => (
         <button
           key={v}
@@ -172,7 +172,7 @@ export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () =>
   const Icon = toast.tone === "ok" ? CheckCircle2 : toast.tone === "bad" ? XCircle : ShieldAlert;
   const color = toast.tone === "ok" ? "text-ok-fg" : toast.tone === "bad" ? "text-bad-fg" : "text-brand-fg";
   return (
-    <div role="status" className="animate-fade-in fixed bottom-5 right-5 z-[60] flex max-w-sm items-start gap-2.5 rounded-xl border border-line bg-canvas px-4 py-3 text-[13px] text-fg shadow-pop">
+    <div role="status" className="animate-fade-in fixed right-5 top-16 z-[60] flex max-w-sm items-start gap-2.5 rounded-xl border border-line bg-canvas px-4 py-3 text-[13px] text-fg shadow-pop">
       <Icon size={16} className={`mt-0.5 shrink-0 ${color}`} />
       <span className="leading-5">{toast.text}</span>
     </div>
@@ -184,8 +184,8 @@ export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () =>
 const DEMO_HINT: Record<string, string> = { L2: "admin2026", L3: "ciso2026" };
 
 export function ElevationModal({
-  role, personal, onClose, onSubmit,
-}: { role: Role | null; personal: boolean; onClose: () => void; onSubmit: (login: { password: string; email: string; newPassword: string }) => Promise<{ code: string; error: string } | null> }) {
+  role, personal, demo, onClose, onSubmit,
+}: { demo: boolean; role: Role | null; personal: boolean; onClose: () => void; onSubmit: (login: { password: string; email: string; newPassword: string }) => Promise<{ code: string; error: string } | null> }) {
   const [email, setEmail] = useState("");
   const [change, setChange] = useState(false); // own password: mandatory after an initial one, otherwise on request
   const [next, setNext] = useState(["", ""]);
@@ -226,13 +226,13 @@ export function ElevationModal({
   return (
     <Modal
       open
-      title="RBAC Elevation"
+      title="Anmelden"
       onClose={onClose}
       footer={
         <>
           <Button variant="ghost" type="button" onClick={onClose}>Abbrechen</Button>
           <Button type="submit" form="elevation-form" disabled={!pw || (personal && (!email || (change && !next[0]))) || busy}>
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />} Entsperren
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />} Anmelden
           </Button>
         </>
       }
@@ -243,8 +243,8 @@ export function ElevationModal({
             <Lock size={16} className="text-brand-fg" />
           </div>
           <div>
-            <p className="text-sm font-medium text-fg">Zugriff auf {ROLE_META[role].id} entsperren</p>
-            <p className="text-xs text-faint">Passwort erforderlich. Der Versuch wird im Audit Log protokolliert.</p>
+            <p className="text-sm font-medium text-fg">Anmelden als {ROLE_META[role].label}</p>
+            <p className="text-xs text-faint">Der Versuch wird im Audit-Log festgehalten.</p>
           </div>
         </div>
         {personal && (
@@ -271,9 +271,9 @@ export function ElevationModal({
             <XCircle size={13} /> {error}
           </p>
         )}
-        {!personal && <div>
+        {demo && !personal && <div>
           <button type="button" onClick={() => setHint((h) => !h)} aria-expanded={hint} className="flex items-center gap-1 text-xs text-faint hover:text-fg">
-            {hint ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Demo Credentials Hint
+            {hint ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Demo-Passwörter
           </button>
           {hint && (
             <p className="mt-1.5 rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-muted">

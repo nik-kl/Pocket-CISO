@@ -242,6 +242,7 @@ export function transact<T>(fn: (db: Db) => T): Promise<T> {
       const before = JSON.stringify(db, null, 2);
       const out = fn(db);
       if (JSON.stringify(db, null, 2) !== before) await persist(db);
+      checkedFile = await fileKey(); // still under the lock
       return out;
     } finally {
       await release();
@@ -253,5 +254,11 @@ export function transact<T>(fn: (db: Db) => T): Promise<T> {
   return next;
 }
 
-// Makes sure the DB file exists (seeds it) so the Python backend can read users/secret/chunks.
-export const ensureDb = (): Promise<void> => transact(() => undefined);
+const fileKey = () => fs.stat(DB_PATH).then((s) => `${s.ino}:${s.mtimeMs}:${s.size}`, () => null);
+let checkedFile: string | null = null; // the file as this process last loaded or wrote it
+
+// Makes sure the DB file exists (seeds it) so the Python backend can read users/secret/chunks. Runs before every question:
+// a file this process has already checked is not parsed again.
+export async function ensureDb(): Promise<void> {
+  if (checkedFile === null || (await fileKey()) !== checkedFile) await transact(() => undefined);
+}

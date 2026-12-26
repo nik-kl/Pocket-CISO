@@ -29,6 +29,8 @@ LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:30b-a3b-instruct-2507-q4_K_M")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL") or LLM_MODEL
 EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "14"))
+LLM_PARALLEL = max(1, int(os.getenv("LLM_PARALLEL", "1")))  # model calls at once; more than 1 only for a server that batches (vLLM)
+LLM_QUEUE_WAIT = float(os.getenv("LLM_QUEUE_WAIT", "60"))  # seconds a question waits for the model; read by the gateway too (route.ts)
 # chat context and residency: the structured answer prompt stays below 2k tokens (pack ≤ ~1.4k on dev), so 4096 is enough and
 # keeps the model far below its 32k default; keep_alive 30m avoids the cold start between queries
 LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))

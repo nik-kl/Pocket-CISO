@@ -4,10 +4,10 @@ Pocket CISO is an on-premise compliance and policy assistant for DACH organizati
 
 The prototype is designed for a controlled enterprise demo:
 
-- **Pipeline B — Ask Pocket CISO:** stateless, RBAC-filtered retrieval with German and English query support, grounded answers, citations, telemetry, and a hard fallback when evidence is insufficient.
-- **Pipeline A — Policy Diff & Sign-Off:** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
+- **Pipeline B — questions (“Fragen”):** stateless, RBAC-filtered retrieval with German and English query support, grounded answers, citations, telemetry, and a hard fallback when evidence is insufficient.
+- **Pipeline A — approval (“Freigabe”):** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
 - **Zero-touch ingestion:** the `data/inbox/` folder (gitignored; sample documents in `dummy-data/comp_1_policy-samples/docs/`) acts as a SharePoint/SMB connector stand-in. Manual sync or an optional polling cycle stages changed files for CISO review.
-- **Closed-loop governance:** Jira/ServiceNow-style webhook payload previews, ticket resolution, hash-chained audit logs, JSON/CSV export, and a printable executive summary.
+- **Closed-loop governance:** internal tasks and their resolution (nothing is sent to Jira or ServiceNow; demo mode shows a sample payload), hash-chained audit logs, JSON/CSV export, and a printable executive summary.
 - **Hybrid resilience:** the browser uses Python first when available and falls back to the local TypeScript engine when Python or Ollama is offline.
 
 > **Disclaimer:** Pocket CISO is an assistive prototype. It is not legal advice and does not provide legally binding approval. Answers are based only on indexed, approved policy content.
@@ -63,7 +63,7 @@ These credentials are available only when an explicit demo flag is set. `POCKET_
 
 ### 3. Optional watched-inbox polling
 
-The UI’s **Sync Inbox** action is always available. To also poll the inbox every 30 seconds:
+The UI’s **Eingangsordner lesen** action is always available. To also poll the inbox every 30 seconds:
 
 ```bash
 POCKET_CISO_DEMO=1 AUTO_SYNC=1 npm run engine
@@ -91,7 +91,7 @@ npm run dev                 # Terminal 2: UI auf http://localhost:3000
 ```
 
 Login: L1 ohne Passwort; L2 mit dem Wert von `POCKET_CISO_L2_PASSWORD`, L3 mit dem Wert von `POCKET_CISO_L3_PASSWORD` aus der `.env`. Persönliche Konten statt gemeinsamer Passwörter: [Betriebsanleitung, Abschnitt 6](./docs/OPERATIONS.md#6-start).
-Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder `data/inbox/` (Beispiele: `cp dummy-data/comp_1_policy-samples/docs/* data/inbox/`, dann *Sync Inbox*).
+Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder `data/inbox/` (Beispiele: `cp dummy-data/comp_1_policy-samples/docs/* data/inbox/`, dann *Eingangsordner lesen*).
 
 ## Production configuration
 
@@ -125,23 +125,23 @@ In demo mode (`POCKET_CISO_DEMO=1`) a local `data/.auth-secret` is generated wit
 ### Ask a policy question
 
 1. Select an RBAC role in the sidebar.
-2. Ask a question in **Ask Pocket CISO**.
+2. Ask a question in **Fragen**.
 3. Review the question parts, RBAC filter, retrieval score, lexical support, verification (span verifier, or "nicht verifiziert" for search hits), engine mode, and latency in **Under the Hood**. The retrieval score is a raw similarity, not a probability.
 4. Open a citation to inspect the exact source chunk, SHA-256, approval metadata, and similarity.
 5. Results are one of three kinds: a verified **answer**, labelled **search hits** (sources found but not confirmed as an answer, including "Mögliche Widersprüche" between documents), or a **fallback** ("Keine belegbare Antwort im freigegebenen Bestand.") with a CISO-office ticket.
 
 ### Stage and approve a policy update
 
-1. Open **Policy Diff & Sign-Off**.
-2. Click **+ Stage Policy Update** to upload a PDF/DOCX/Markdown/TXT file or paste policy text.
+1. Open **Freigabe**.
+2. Click **Dokument einreichen** to upload a PDF/DOCX/Markdown/TXT file or paste policy text.
 3. Choose the minimum clearance and optional replacement document.
 4. Review semantic red/green hunks and cross-document conflict alerts.
-5. Create a Sync-Ticket per conflict and resolve it (Knowledge DB & Audit Log), or tick the CISO override and give a reason (≥ 10 characters; audited with the conflict ids).
+5. Create a task per conflict (**Aufgabe anlegen**) and resolve it under **Bestand & Audit**, or tick **Trotz Konflikt freigeben** and give a reason (≥ 10 characters; audited with the conflict ids).
 6. Approve and merge: changed clauses replace their predecessors, clauses that no longer exist are removed, and the document series is renamed to the new version. A stale base (live data changed since staging) is rejected.
 
 ### Sync the watched inbox
 
-Use **Sync Inbox** beside the staging button, or enable `AUTO_SYNC=1`. The connector:
+Use **Eingangsordner lesen** beside the staging button, or enable `AUTO_SYNC=1`. The connector:
 
 - scans supported files without following symlinks or dotfiles;
 - compares file SHA-256 values with `meta.ingestedFiles`;
@@ -151,9 +151,9 @@ Use **Sync Inbox** beside the staging button, or enable `AUTO_SYNC=1`. The conne
 
 ### Resolve tickets and export evidence
 
-In **Knowledge DB & Audit Log**:
+In **Bestand & Audit**:
 
-- expand a ticket to inspect its Jira/ServiceNow-style webhook payload;
+- expand a task to resolve it; as CISO, withdraw a document and read old versions (**Alte Fassungen**);
 - resolve tickets as an L2/L3 user with a resolution note;
 - export the NIS-2 audit report as JSON or CSV;
 - open **Print / PDF Summary** to print the governance summary.

@@ -19,7 +19,7 @@ function newTicket(db: Db, t: Omit<Ticket, "id" | "createdAt" | "status" | "syst
   const id = `CISO-${db.meta.nextTicket++}`;
   const createdAt = nowIso();
   const ticket: Ticket = {
-    ...t, id, system: "Jira", queue: "CISO-Office", createdAt, status: "open",
+    ...t, id, system: "intern", queue: "CISO-Office", createdAt, status: "open",
     sha256: sha256([id, t.type, t.title, t.description, t.targetDoc ?? "", createdAt].join("|")),
     slaDue: new Date(Date.now() + SLA_DAYS[t.type] * 86_400_000).toISOString(),
   };
@@ -86,7 +86,7 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     });
     conflict.status = "ticket";
     conflict.ticketId = ticket.id;
-    appendAudit(db, { actor: a.email, role: a.role, action: "SYNC_TICKET_CREATED", target: conflict.docName, status: "SUCCESS", detail: `${ticket.id} für Konflikt mit ${diff.docName}` });
+    appendAudit(db, { actor: a.email, role: a.role, action: "SYNC_TICKET_CREATED", target: ticket.id, status: "SUCCESS", detail: `Konflikt mit dem Entwurf ${diff.docName}` }); // L2 reads the log and may not know the other document
     return { ok: true as const, ticket };
   });
 }

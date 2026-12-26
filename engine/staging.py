@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
+from .history import archive, withdrawn
 from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
 from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
@@ -141,6 +142,8 @@ def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
         return True  # of an older version, which chose the document by its name
     now = {c["id"]: c for c in live}
     if any(h.get("oldChunkId") and now.get(h["oldChunkId"], {}).get("content") != h.get("oldContent") for h in diff["hunks"]):
+        return True
+    if diff.get("replacesDoc") and not any(c["docName"] == diff["replacesDoc"] for c in live):  # withdrawn: the draft does not list the unchanged sections, alone it is a fragment
         return True
     return any(i not in now for i in diff.get("removedChunkIds", []))
 
@@ -810,9 +813,20 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             # the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
             if ROLE_RANK[min_role] < ROLE_RANK[staged_role] and not (diff["author"] == CONNECTOR_AUTHOR and staged_role == "L2") and len(override_note) < 10:
                 raise ApiError(400, "ROLE_REASON_REQUIRED", f"Eingereicht als {staged_role}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
+
+        # a withdrawn document (or one named like it) comes back under the role it had: below it, the CISO says why
+        lowest = min_role or min((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__, default="L3")
+        live_ids = {c["id"] for c in db["live_chunks"]}
+        if not live_ids & ({h.get("oldChunkId") for h in diff["hunks"]} | set(diff.get("removedChunkIds", []))):
+            floor = max((r for n, r in withdrawn(db["audit_logs"]) if same_series(n, diff["docName"])), key=ROLE_RANK.__getitem__, default="L1")
+            if ROLE_RANK[lowest] < ROLE_RANK[floor]:
+                if len(override_note) < 10:
+                    raise ApiError(400, "ROLE_REASON_REQUIRED", f"Ein zurückgezogenes Dokument dieses Namens war bis {floor} geschützt: Leserolle {floor} wählen oder die niedrigere begründen (mind. 10 Zeichen).")
+                role_note += f"; Leserolle {lowest} trotz zurückgezogener Fassung bis {floor} (Begründung: {override_note})"
+        if min_role and min_role != staged_role:  # only now: a refused approval must not change the diff
             for h in diff["hunks"]:
                 h["minRole"] = min_role
-            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
         unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0
@@ -820,6 +834,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         with VECTORS.lock:
             VECTORS.reload()
             removed_ids = set(diff.get("removedChunkIds", []))
+            ending = removed_ids | {h["oldChunkId"] for h in diff["hunks"]}
+            old_version = archive(db["live_chunks"], {c["docName"] for c in db["live_chunks"] if c["id"] in ending} | {diff.get("replacesDoc")}, actor["email"], diff["docName"])
             for h in diff["hunks"]:
                 if h["oldChunkId"]:
                     before = len(db["live_chunks"])
@@ -865,6 +881,6 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
                      (f"{diff_id} freigegeben; {resolution}{role_note}" if "ownBeside" in diff  # L2 reads the audit: numbers would tell of sections above its role
                       else f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
-                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else ""))
+                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else "")) + old_version
                      + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

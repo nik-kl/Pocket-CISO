@@ -5,8 +5,9 @@ import crypto from "crypto";
 import { type Role, type SyncReport } from "../mock-store";
 import { appendAudit } from "./audit";
 import { authorize } from "./auth";
+import { withdrawn } from "./history";
 import { LOCAL_ENGINE } from "./search";
-import { safeDocName, sameSeries, sameWords, stageInTx } from "./staging";
+import { isStale, safeDocName, sameSeries, stageInTx } from "./staging";
 import { transact } from "./store";
 import { CONNECTOR_AUTHOR, Actor, Db, R, isFail, DATA_DIR } from "./types";
 
@@ -34,37 +35,44 @@ function failedOnce(db: Db, file: string, digest: string, error: string): Ingest
   const known = db.meta.failedFiles?.[file];
   if (known?.sha256 === digest) return { kind: "failed", file, error: known.error };
   (db.meta.failedFiles ??= {})[file] = { sha256: digest, error };
+  delete db.meta.ingestedFiles[file];
   appendAudit(db, { actor: CONNECTOR.email, role: "SYSTEM", action: "INBOX_FAILED", target: file, status: "FAILED", detail: error });
   return { kind: "failed", file, error };
 }
 
-// L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role
+// L3 when the file name belongs to an L3 document (live, pending or withdrawn): its new version keeps that role
 // (mirrors _inbox_role in engine/inbox.py).
 function inboxRole(db: Db, docName: string): Role {
-  const l3 = [...db.live_chunks.filter((c) => c.minRole === "L3"), ...db.staged_diffs.filter((d) => d.status === "pending" && d.hunks.some((h) => h.minRole === "L3"))];
-  return l3.some((x) => sameSeries(x.docName, docName) || sameWords(x.docName, docName)) ? "L3" : CONNECTOR.role;
+  const l3 = [...db.live_chunks.filter((c) => c.minRole === "L3"), ...db.staged_diffs.filter((d) => d.status === "pending" && d.hunks.some((h) => h.minRole === "L3")), ...withdrawn(db).filter((w) => w.role === "L3")];
+  return l3.some((x) => sameSeries(x.docName, docName)) ? "L3" : CONNECTOR.role;
 }
 
 // One transaction per file: dedupe by hash / pending diff → stage → remember hash → audit.
 function ingestInTx(db: Db, file: string, digest: string, text: string, trigger: string): IngestOutcome {
   const docName = safeDocName(file);
-  if (db.meta.ingestedFiles[file] === digest) return { kind: "skipped", file, reason: "unverändert seit dem letzten Sync" };
-  if (db.staged_diffs.some((d) => d.status === "pending" && d.docName === docName)) return { kind: "skipped", file, reason: "bereits in der Staging-Queue" };
+  // a draft from this folder that can no longer be approved is compared again; a rejected one does not come back by itself
+  const waiting = db.staged_diffs.filter((d) => d.status === "pending" && d.docName === docName);
+  const outdated = waiting.filter((d) => d.author === CONNECTOR_AUTHOR && isStale(db, d));
+  if (!outdated.length && db.meta.ingestedFiles[file] === digest) return { kind: "skipped", file, reason: "unverändert seit dem letzten Sync" };
+  if (!outdated.length && waiting.length) return { kind: "skipped", file, reason: "bereits in der Staging-Queue" };
   const known = db.meta.failedFiles?.[file];
   if (known?.sha256 === digest) return { kind: "failed", file, error: known.error }; // same bytes fail the same way: not staged again
 
   const role = inboxRole(db, docName);
+  db.staged_diffs = db.staged_diffs.filter((d) => !outdated.includes(d)); // drafts of people stay
+  for (const d of outdated)
+    appendAudit(db, { actor: CONNECTOR.email, role: "SYSTEM", action: "STAGING_REFRESHED", target: docName, status: "INFO", detail: `Veralteter Entwurf ${d.id} aus dem Eingangsordner verworfen` });
   const out = stageInTx(db, { ...CONNECTOR, role }, { docName, title: "", text, minRole: role, author: CONNECTOR_AUTHOR, trustedAuthor: true });
   if (isFail(out) && out.code === "NO_CHANGES") {
     db.meta.ingestedFiles[file] = digest;
     return { kind: "skipped", file, reason: "identisch mit der Live-Version" };
   }
-  if (isFail(out)) return out.status === 409 ? { kind: "failed", file, error: out.error } : failedOnce(db, file, digest, out.error); // a 409 may pass
+  if (isFail(out)) return failedOnce(db, file, digest, out.error);
 
   db.meta.ingestedFiles[file] = digest;
   appendAudit(db, {
     actor: CONNECTOR.email, role: "SYSTEM", action: "AUTO_CONNECTOR_SYNC", target: docName, status: "SUCCESS",
-    detail: `${file} → ${out.diff.id} (SHA-256 ${digest.slice(0, 12)}…, ${out.diff.hunks.length} Chunk(s), ${out.diff.conflicts.length} Konflikt(e)) · Trigger: ${trigger}`,
+    detail: `${file} → ${out.diff.id} (SHA-256 ${digest.slice(0, 12)}…, ${out.diff.hunks.length} Abschnitt(e), ${out.diff.conflicts.length} Konflikt(e)) · Trigger: ${trigger}`,
   });
   const truncated = out.diff.conflicts.find((c) => c.kind === "truncated")?.quote;
   return { kind: "staged", file, diffId: out.diff.id, conflicts: out.diff.conflicts.length, ...(truncated ? { truncated } : {}) };

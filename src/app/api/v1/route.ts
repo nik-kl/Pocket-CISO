@@ -15,7 +15,8 @@ export const runtime = "nodejs";
 
 const PY = (process.env.PYTHON_BACKEND_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 const HEALTH_TIMEOUT_MS = 3000;
-const QUERY_TIMEOUT_MS = 25_000;
+// a question may wait LLM_QUEUE_WAIT seconds for the model (engine/config.py) and then needs up to 25 s of its own
+const QUERY_TIMEOUT_MS = 25_000 + (Number(process.env.LLM_QUEUE_WAIT) || 60) * 1000;
 const FAST_TIMEOUT_MS = 5_000;
 // Upload and inbox sync: measured 377 s for 14 documents (248 chunks, injection stage 2, 30B, empty verdict cache);
 // default 900 s, POCKET_CISO_IMPORT_TIMEOUT_S overrides. A retry is idempotent (duplicate pending diffs are returned).
@@ -315,6 +316,8 @@ export async function POST(req: NextRequest) {
       case "create_sync_ticket": return reply(await db.createSyncTicket(token, s("diffId"), s("conflictId")));
       case "resolve_ticket": return reply(await db.resolveTicket(token, s("ticketId"), s("resolutionNote")));
       case "reject": return reply(await db.rejectDiff(token, s("diffId"), s("reason")));
+      case "withdraw": return reply(await db.withdrawDocument(token, s("docName"), s("reason")));
+      case "history": return reply(await db.history(token, s("id")));
       case "reset_demo": return reply(await db.resetDemo(token));
       case "export_report": return reply(await db.exportReport(token));
 
@@ -345,6 +348,12 @@ export async function POST(req: NextRequest) {
           (await viaPython(`/approve/${encodeURIComponent(s("diffId"))}`, jsonInit(token, { override: body.override === true, overrideReason: s("overrideReason"), minRole: s("minRole") }), APPROVE_TIMEOUT_MS, false)) ??
           reply(await db.approveDiff(token, s("diffId"), body.override === true, s("overrideReason"), s("minRole")))
         );
+
+      case "decide_replacement": {
+        const beside = Array.isArray(body.beside) ? body.beside.filter((x): x is string => typeof x === "string") : [];
+        const payload = { replaces: s("replaces"), beside };
+        return (await viaPython(`/decide-replacement/${encodeURIComponent(s("diffId"))}`, jsonInit(token, payload), APPROVE_TIMEOUT_MS, false)) ?? reply(await db.decideReplacement(token, s("diffId"), payload.replaces, beside));
+      }
 
       default: return reply({ ok: false, status: 400, code: "UNKNOWN_ACTION", error: "Unbekannte Aktion." });
     }
