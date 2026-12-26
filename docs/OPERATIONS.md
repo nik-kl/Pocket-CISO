@@ -325,7 +325,7 @@ Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check
 Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
 die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
 ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
-danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
+danach 200 („unverändert seit dem letzten Lesen“); auch dann genau ein Diff und ein Import. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;

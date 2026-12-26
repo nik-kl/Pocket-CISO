@@ -428,7 +428,7 @@ def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
 
 def _downgrade(doc_name: str, n: int, was: str, now: str) -> dict[str, Any]:
     return {"id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {now}", "minRole": was,
-            "message": f"Leserolle wird herabgestuft: {n} Abschnitt(e) bisher ab {was}, künftig ab {now} lesbar. Freigabe nur per Override mit Begründung.",
+            "message": f"Leserolle wird herabgestuft: {n} Abschnitt(e) bisher ab {was}, künftig ab {now} lesbar. Freigabe nur mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
 
 
@@ -544,14 +544,14 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
-            "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Freigabe nur per Override mit Begründung.",
+            "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Freigabe nur mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     if cut:  # never cut silently: shown first among the conflicts, released only by an override with a reason
         conflict_list.insert(0, {
             "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
             "quote": cut,
             "message": f"Dokument zu lang: nur die ersten {cut} sind im Diff; der Rest fehlt "
-                       "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur per Override mit Begründung.",
+                       "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     lat["conflictScan"] = int((time.perf_counter() - t) * 1000)
 
@@ -595,9 +595,9 @@ def stage_document(
         with locked_db() as db:  # cheap authorization (+ persisted ACCESS_DENIED audit)
             actor = authorize(db, token, "L2", "stage_file", doc_name)
     if min_role not in ROLE_RANK:
-        raise ApiError(400, "BAD_ROLE", "Ungültige Min-Role.")
+        raise ApiError(400, "BAD_ROLE", "Unbekannte Leserolle.")
     if ROLE_RANK[min_role] > ROLE_RANK[actor["role"]]:
-        raise ApiError(403, "FORBIDDEN", f"Min-Role {min_role} übersteigt Ihre Clearance ({actor['role']}).")
+        raise ApiError(403, "FORBIDDEN", f"Mit der Rolle {actor['role']} lässt sich kein Dokument für {min_role} einreichen.")
     require_models()  # never import without the configured judge (conflict scan, injection stage 2) or embedding model
 
     t = time.perf_counter()
@@ -618,7 +618,7 @@ def stage_document(
     # A document marked as not released never replaces one by itself.
     old_doc = _live_name(replaces or doc_name, visible) if replaces or not draft else None
     if replaces and not old_doc:
-        raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
+        raise ApiError(404, "REPLACES_NOT_FOUND", f"„{replaces}“ ist kein gültiges Dokument.")
     if replaces and _name_taken(doc_name, [old_doc], visible):  # a hidden document of that name is reported to L3 only
         raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(doc_name))
 
@@ -629,7 +629,7 @@ def stage_document(
         eid, vecs = ensure_vectors(db, force_hash=True)
         new_vecs = EMBEDDER.embed([c["content"] for c in chunks], "document", eid)
     if new_vecs is None:
-        raise ApiError(503, "EMBED_FAILED", "Embeddings konnten nicht berechnet werden.")
+        raise ApiError(503, "EMBED_FAILED", "Der Suchindex konnte nicht berechnet werden. Bitte später erneut versuchen.")
     lat["embedding"] = int((time.perf_counter() - t) * 1000)
     sections = [{"id": f"h-{uuid.uuid4().hex[:8]}", "section": c["section"], "content": c["content"]} for c in chunks]
     stg = {s["id"]: v for s, v in zip(sections, new_vecs)}
@@ -649,7 +649,7 @@ def stage_document(
         diff["submitted"]["minRole"] = max([min_role, *(c["minRole"] for c in live if c["docName"] in near)], key=ROLE_RANK.__getitem__)
     unchanged = compare(diff, old_doc, visible, live, eid, {**vecs, **{f"stg:{i}": v for i, v in stg.items()}}, draft, cut, lat)
     if old_doc and not diff["hunks"] and not diff["removedChunkIds"]:
-        raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der Live-Version erkannt.")
+        raise ApiError(409, "NO_CHANGES", "Keine Änderungen gegenüber der gültigen Fassung.")
 
     lat["total"] = int((time.perf_counter() - t_all) * 1000)
     label = engine_label(eid)
@@ -663,7 +663,7 @@ def stage_document(
                 "engineMode": label, "latencyMs": lat}}
         now = db["live_chunks"]
         if _base(now, diff["baseDocs"]) != diff["base"] or (not old_doc and not draft and _live_name(doc_name, [c for c in now if ROLE_RANK[c["minRole"]] <= ROLE_RANK[actor["role"]]])):
-            raise ApiError(409, "STALE_BASE", "Die Live-Version hat sich während der Analyse geändert. Bitte erneut einreichen.")
+            raise ApiError(409, "STALE_BASE", "Das gültige Dokument hat sich während der Prüfung geändert. Bitte erneut einreichen.")
         _keep_vectors(eid, stg)
         diff["similarDocs"] = similar_docs(diff, now)
         if connector:
@@ -711,7 +711,7 @@ def decide_replacement(token: str | None, diff_id: str, replaces: str | None = N
     def pending(db: dict[str, Any]) -> dict[str, Any]:
         diff = next((d for d in db["staged_diffs"] if d["id"] == diff_id and d["status"] == "pending"), None)
         if diff is None:
-            raise ApiError(404, "NOT_FOUND", "Pending-Diff nicht gefunden.")
+            raise ApiError(404, "NOT_FOUND", "Dieser Entwurf wartet nicht mehr auf Freigabe. Bitte die Seite neu laden.")
         return diff
 
     with locked_db() as db:
@@ -720,7 +720,7 @@ def decide_replacement(token: str | None, diff_id: str, replaces: str | None = N
     live = db["live_chunks"]
     target = _live_name(replaces, live) if replaces else None
     if replaces and not target:
-        raise ApiError(404, "REPLACES_NOT_FOUND", f"Zieldokument „{replaces}“ ist nicht in der Live-DB.")
+        raise ApiError(404, "REPLACES_NOT_FOUND", f"„{replaces}“ ist kein gültiges Dokument.")
     if _name_taken(diff["docName"], [target] if target else [], live):
         raise ApiError(409, "NAME_TAKEN", NAME_TAKEN.format(diff["docName"]))
     if "submitted" not in diff and diff.get("replacesDoc"):  # an older draft: its unchanged sections are not known
@@ -740,7 +740,7 @@ def decide_replacement(token: str | None, diff_id: str, replaces: str | None = N
         idx = db["staged_diffs"].index(pending(db))
         live = db["live_chunks"]
         if json.dumps(db["staged_diffs"][idx], sort_keys=True) != seen or _base(live, diff["baseDocs"]) != diff["base"] or _name_taken(diff["docName"], diff["baseDocs"], live):
-            raise ApiError(409, "STALE_BASE", "Die Live-Version oder der Entwurf hat sich während der Analyse geändert. Bitte erneut entscheiden.")
+            raise ApiError(409, "STALE_BASE", "Das gültige Dokument oder der Entwurf hat sich während der Prüfung geändert. Bitte erneut entscheiden.")
         diff["ownBeside"] = sorted({c["docName"] for c in live} & set(beside or []) - {target})
         diff["similarDocs"] = similar_docs(diff, live)
         db["staged_diffs"][idx] = diff
@@ -816,15 +816,15 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
     with locked_db() as db:
         actor = authorize(db, token, "L3", "approve", diff_id)
         if min_role and min_role not in ROLE_RANK:
-            raise ApiError(400, "BAD_ROLE", "Ungültige Min-Role.")
+            raise ApiError(400, "BAD_ROLE", "Unbekannte Leserolle.")
         idx = next((i for i, d in enumerate(db["staged_diffs"]) if d["id"] == diff_id and d["status"] == "pending"), -1)
         if idx < 0:
-            raise ApiError(404, "NOT_FOUND", "Pending-Diff nicht gefunden.")
+            raise ApiError(404, "NOT_FOUND", "Dieser Entwurf wartet nicht mehr auf Freigabe. Bitte die Seite neu laden.")
         diff = db["staged_diffs"][idx]
         blocked = lambda why: append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", why)  # noqa: E731
         if is_stale(diff, db["live_chunks"]):
             blocked("Staging-Basis ist nicht mehr aktuell")
-            raise ApiError(409, "STALE_DIFF", "Die Live-Version hat sich seit dem Staging geändert. Bitte erneut diffen.")
+            raise ApiError(409, "STALE_DIFF", "Das gültige Dokument hat sich seit dem Einreichen geändert. Bitte erneut einreichen.")
         diff["similarDocs"] = similar_docs(diff, db["live_chunks"])
         if _name_taken(diff["docName"], [diff["replacesDoc"]] if diff.get("replacesDoc") else [], db["live_chunks"]):
             blocked("Vor der Freigabe fehlt eine Entscheidung")  # not which one: L2 reads the audit
@@ -848,10 +848,10 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         if open_conflicts and not override:
             ids = ", ".join(c["id"] for c in open_conflicts)
             append_audit(db, actor["email"], actor["role"], "MERGE_BLOCKED", diff["docName"], "DENIED", f"{len(open_conflicts)} ungelöste(r) Konflikt(e): {ids}")
-            raise ApiError(409, "CONFLICT_UNRESOLVED", "Ungelöste Konflikte: Sync-Ticket erstellen und erledigen oder Override mit Begründung bestätigen.")
+            raise ApiError(409, "CONFLICT_UNRESOLVED", "Es gibt offene Konflikte. Bitte je Konflikt eine Aufgabe anlegen und erledigen oder mit Begründung trotzdem freigeben.")
         override_note = (override_reason or "").strip()[:500]
         if open_conflicts and len(override_note) < 10:
-            raise ApiError(400, "OVERRIDE_REASON_REQUIRED", "Für einen Override ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+            raise ApiError(400, "OVERRIDE_REASON_REQUIRED", "Um trotz Konflikten freizugeben, ist eine Begründung (mind. 10 Zeichen) erforderlich.")
 
         role_note = ""
         if diff.get("replacement") == "own":  # a document of its own, readable by more people than the ones it resembles

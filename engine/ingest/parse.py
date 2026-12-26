@@ -58,13 +58,13 @@ def _check_zip_budget(data: bytes) -> None:
         archive = zipfile.ZipFile(io.BytesIO(data))
         infos = archive.infolist()
     except zipfile.BadZipFile:
-        raise ApiError(422, "DOCX_UNREADABLE", "DOCX konnte nicht gelesen werden: BadZipFile")
+        raise ApiError(422, "DOCX_UNREADABLE", "Die Datei ist beschädigt oder kein echtes DOCX. Bitte neu exportieren. (BadZipFile)")
     if len(infos) > 2000 or sum(i.file_size for i in infos) > MAX_UNZIPPED_BYTES:
-        raise ApiError(413, "DOCX_TOO_LARGE", "DOCX entpackt zu groß (möglicher Zip-Bomb).")
+        raise ApiError(413, "DOCX_TOO_LARGE", "Die Datei ist entpackt zu groß. Bitte Bilder verkleinern oder das Dokument teilen.")
     try:
         tags = sum(archive.read(i).count(b"<") for i in infos)  # a part may have any name
     except Exception as e:  # noqa: BLE001 — wrong checksum or size, encrypted entry
-        raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
+        raise ApiError(422, "DOCX_UNREADABLE", f"Die Datei ist beschädigt oder kein echtes DOCX. Bitte neu exportieren. ({type(e).__name__})")
     if tags > MAX_DOCX_TAGS:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
@@ -90,7 +90,7 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -
 
             reader = PdfReader(io.BytesIO(data))
             if reader.is_encrypted:
-                raise ApiError(422, "PDF_ENCRYPTED", "Verschlüsselte PDFs werden nicht unterstützt.")
+                raise ApiError(422, "PDF_ENCRYPTED", "Das PDF ist verschlüsselt. Bitte ohne Kennwortschutz speichern und erneut einreichen.")
             if len(reader.pages) > MAX_PDF_PAGES:  # refused, never cut: the rest would be missing without notice
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
@@ -103,14 +103,14 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -
         except (ApiError, MemoryError):
             raise
         except Exception as e:  # noqa: BLE001
-            raise ApiError(422, "PDF_UNREADABLE", f"PDF konnte nicht gelesen werden: {type(e).__name__}")
+            raise ApiError(422, "PDF_UNREADABLE", f"Die Datei ist beschädigt oder kein echtes PDF. Bitte neu exportieren. ({type(e).__name__})")
     _check_zip_budget(data)
     try:
         return _docx_to_text(data)
     except (ApiError, MemoryError):
         raise
     except Exception as e:  # noqa: BLE001
-        raise ApiError(422, "DOCX_UNREADABLE", f"DOCX konnte nicht gelesen werden: {type(e).__name__}")
+        raise ApiError(422, "DOCX_UNREADABLE", f"Die Datei ist beschädigt oder kein echtes DOCX. Bitte neu exportieren. ({type(e).__name__})")
 
 
 # ── plain text / Markdown: export remnants and text tables ──
