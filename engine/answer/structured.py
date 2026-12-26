@@ -8,7 +8,7 @@ import unicodedata
 from typing import Any
 
 from .verify import answer_problems, has_value, value_dim
-from ..config import LLM_TIMEOUT
+from ..config import LLM_TIMEOUT, QUOTES_FIRST
 from ..llm import OLLAMA
 from .gate import GATE_COVERAGE
 from ..search.lexical import RoleView, coverage, key_terms
@@ -17,17 +17,20 @@ from ..search.normalize import analyze
 STATUSES = ("answered", "partial", "not_found")
 TYPES = ("value", "role", "norm", "definition", "list", "yesno", "other")
 MAX_PARTS = 4
-# Ollama emits the keys in alphabetical order (answer, question, quotes, status, type), whatever the order here
+# Ollama emits the keys in alphabetical order, whatever the order here: "answer" comes first, so the model phrases its answer
+# before it has copied the question, chosen quotes and set the status. QUOTES_FIRST names that key so that it sorts after
+# "status" on any server: question, quotes, status, the_answer, type. ask() hands it back as "answer".
+ANSWER_KEY = "the_answer" if QUOTES_FIRST else "answer"
 SCHEMA = {
     "type": "object", "required": ["parts"],
     "properties": {"parts": {"type": "array", "maxItems": MAX_PARTS, "items": {
-        "type": "object", "required": ["question", "quotes", "status", "answer", "type"],
+        "type": "object", "required": ["question", "quotes", "status", ANSWER_KEY, "type"],
         "properties": {
             "question": {"type": "string"},
             "quotes": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["span", "text"],
                                                                  "properties": {"span": {"type": "string"}, "text": {"type": "string"}}}},
             "status": {"type": "string", "enum": list(STATUSES)},
-            "answer": {"type": "string"},
+            ANSWER_KEY: {"type": "string"},
             "type": {"type": "string", "enum": list(TYPES)},
         }}}},
 }
@@ -50,6 +53,9 @@ SYSTEM = (
     'Form: {"parts": [{"question": "…", "quotes": [{"span": "S2", "text": "…"}], "status": "answered", "answer": "…", '
     '"type": "value"}]}'  # without the shape the model fills quotes with [] under the schema
 )
+if QUOTES_FIRST:  # the same instruction, the answer under its other name
+    SYSTEM = SYSTEM.replace("; answer = ", f"; {ANSWER_KEY} = ").replace("quotes und answer leer", f"quotes und {ANSWER_KEY} leer").replace('"answer": ', f'"{ANSWER_KEY}": ')
+    assert SYSTEM.count(ANSWER_KEY) == 3
 VERDICT = re.compile(r"^\s*(?:ja|nein|yes|no)\b[\s,.;:!-]*", re.I)
 WORD = re.compile(r"\w+")
 
@@ -98,7 +104,11 @@ def ask(question: str, context: list[str], pack: str) -> list[dict[str, Any]] | 
         parts = json.loads(out or "")["parts"]
     except (ValueError, KeyError, TypeError):
         return None
-    return [p for p in parts if isinstance(p, dict)][:MAX_PARTS] or None
+    parts = [p for p in parts if isinstance(p, dict)][:MAX_PARTS]
+    for p in parts if QUOTES_FIRST else ():
+        if ANSWER_KEY in p:
+            p["answer"] = p.pop(ANSWER_KEY)
+    return parts or None
 
 
 def quote_answers(asked: str, question: str, passages: list[str]) -> bool:

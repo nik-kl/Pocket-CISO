@@ -35,6 +35,8 @@ LLM_QUEUE_WAIT = float(os.getenv("LLM_QUEUE_WAIT", "60"))  # seconds a question 
 # keeps the model far below its 32k default; keep_alive 30m avoids the cold start between queries
 LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
+# the model writes question, quotes and status before its answer (eval/prereg/I-quotes-first.md); off until measured
+QUOTES_FIRST = os.getenv("QUOTES_FIRST", "0") == "1"
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
