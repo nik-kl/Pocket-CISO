@@ -94,18 +94,46 @@ Vergleichswerte vom Entwicklungsrechner (MacBook M3 Pro, 36 GB, am Netzteil, Gre
 
 ## 6. Start
 
-In beiden Terminals zuerst die Konfiguration laden, beide Prozesse brauchen dieselben Werte:
-
 ```bash
-set -a; source .env; set +a
-export POCKET_CISO_ENV=production
-npm run engine                    # Terminal 1: Engine auf http://127.0.0.1:8000
-npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http://localhost:3000
+npm run build    # einmal, und nach jeder Aktualisierung
+npm run serve    # Engine und Gateway zusammen, Werte aus .env, Produktionsmodus
 ```
+
+Danach steht im Terminal, unter welcher Adresse das System läuft und ob das Sprachmodell da ist. Strg-C beendet beide Prozesse.
+Endet einer von selbst, wird auch der andere gestoppt. Ist ein Port belegt, startet nichts; andere Ports setzen `PORT` (Gateway,
+Standard 3000) und `ENGINE_PORT` (Engine, Standard 8000) in der `.env`. Eine andere Datei als `.env`: `POCKET_CISO_ENV_FILE`.
+
+Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env; set +a; export POCKET_CISO_ENV=production`, dann
+`npm run engine` und `npm run start`.
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
 
 Ein neues Rollenpasswort gilt nach dem Neustart des Gateways und beendet alle laufenden Sitzungen dieser Rolle.
+
+### Autostart (macOS)
+
+Vorlage, noch nicht auf einem Mac erprobt. Erst `npm run serve` von Hand prüfen, dann als
+`~/Library/LaunchAgents/local.pocket-ciso.plist` speichern und die drei Pfade anpassen (`which node` nennt den Ordner für `PATH`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.pocket-ciso</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/PFAD/Pocket-CISO/scripts/serve.sh</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/PFAD/pocket-ciso.log</string>
+  <key>StandardErrorPath</key><string>/PFAD/pocket-ciso.log</string>
+</dict></plist>
+```
+
+- Einschalten: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.pocket-ciso.plist`
+- Ausschalten: `launchctl bootout gui/$(id -u)/local.pocket-ciso`. Ein `kill` reicht nicht, `KeepAlive` startet neu.
+- Der Dienst startet, wenn sich der Benutzer anmeldet, nicht schon beim Einschalten des Rechners.
+- Keine Passwörter in die plist schreiben, sie bleiben in der `.env` (`chmod 600 .env`).
+- Die Logdatei wächst unbegrenzt, gelegentlich leeren.
 
 ### Zugriff aus dem Firmennetz
 

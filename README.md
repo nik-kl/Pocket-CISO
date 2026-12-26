@@ -95,19 +95,14 @@ Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder 
 
 ## Production configuration
 
-Never run a deployment with the seeded demo credentials. Start **both** processes with the same values:
+Never run a deployment with the seeded demo credentials. Put the secret and the passwords into `.env` (template: `.env.example`), then start engine and gateway with one command:
 
 ```bash
-export POCKET_CISO_ENV=production
-export POCKET_CISO_SECRET='replace-with-at-least-32-random-characters'
-export POCKET_CISO_L2_PASSWORD='at-least-14-characters'
-export POCKET_CISO_L3_PASSWORD='at-least-14-characters'
-
-# terminal 1
-npm run engine
-# terminal 2
-npm run build && npm run start
+npm run build       # once, and after every update
+npm run serve       # both processes in production mode; Ctrl-C stops both
 ```
+
+It names a port that is in use, a missing model or an unreachable model server. If one process ends, the other is stopped too. Autostart: [operations manual, section 6](./docs/OPERATIONS.md#autostart-macos).
 
 In production mode:
 

@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -277,6 +278,25 @@ class ProductionStart(unittest.TestCase):
             for secret in (first, again, own, "my-secret-password"):
                 self.assertNotIn(secret, text)
             self.assertNotIn("nobody@firma.at", text)
+
+    def test_one_command_starts_and_stops_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            front, behind = ev.free_port(), ev.free_port()
+            env = {**ev.base_env(Path(tmp), "python"), "PORT": str(front), "ENGINE_PORT": str(behind), "POCKET_CISO_ENV_FILE": "/dev/null"}
+            start = lambda: subprocess.Popen(["sh", str(ev.ROOT / "scripts/serve.sh")], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # noqa: E731
+            p = start()
+            self.assertIn("Pocket CISO läuft auf", next(line for line in p.stdout if "Pocket CISO" in line or "nicht bereit" in line))
+            with urllib.request.urlopen(f"http://127.0.0.1:{front}/api/v1") as r:
+                self.assertEqual(json.load(r)["backend"]["mode"], "python")
+            second = start()
+            self.assertIn(f"Port {front} und {behind}", second.communicate(timeout=30)[0])
+            self.assertEqual(second.returncode, 1)
+            p.terminate()
+            p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 0)
+            for port in (front, behind):
+                with socket.socket() as s:
+                    self.assertNotEqual(s.connect_ex(("127.0.0.1", port)), 0)
 
     def test_without_the_engine_documents_are_read_only(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True, POCKET_CISO_DATA_DIR=(keep := tempfile.mkdtemp())) as (post, _):
