@@ -127,6 +127,7 @@ export interface StagedDiff {
   removedLines?: number; // see StageStats
   scannedPages?: number[]; // PDF pages that are pictures: what they say is not in this draft
   unreadablePages?: number[]; // PDF pages with letters the file does not tell: "�" stands for them in this draft
+  unsureTablePages?: number[]; // PDF pages with a table in which some values have no label because it is not clear which one is theirs
   struckText?: string[]; // struck-out text that was left out, shown to its author and L3
   crossedText?: string[]; // text with a line through it that may be no strike: it is part of the draft
 }
