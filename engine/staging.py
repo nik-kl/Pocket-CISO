@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import numpy as np
 import re
@@ -719,22 +720,37 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]], min_rol
     with VECTORS.lock:
         VECTORS.reload()
         vecs = VECTORS.vecs
+        others = unseen + [c for c in live if c["docName"] not in own and c["id"] not in known]
+        with_vec, without = [c for c in others if c["id"] in vecs], [c for c in others if c["id"] not in vecs]
+        theirs = np.stack([vecs[c["id"]] for c in with_vec]) if with_vec else None
+        least = params_for(VECTORS.engine or "")["conflict_sim"]
+        ranked: list[tuple[dict[str, Any], list[tuple[float, dict[str, Any]]], list[dict[str, Any]]]] = []
         for h in diff["hunks"]:
-            others = unseen + [c for c in live if c["docName"] not in own and c["id"] not in known]
             mine = vecs.get(f"stg:{h['id']}")
-            scored = [(float(np.dot(mine, vecs[c["id"]])) if mine is not None and c["id"] in vecs else None, c) for c in others]
-            near = sorted((x for x in scored if x[0] is not None), key=lambda x: -x[0])[:3]  # same pre-selection as at staging
-            near = [x for x in near if x[0] >= params_for(VECTORS.engine or "")["conflict_sim"]] + [x for x in scored if x[0] is None]
-            for sim, c in near:
-                verdict = _rule_conflict(h["newContent"], c["content"])
-                shown = round(topical_overlap(h["newContent"], c["content"]) if sim is None else sim, 2)
-                if not verdict["has_conflict"] or (c["id"] in out and out[c["id"]]["similarity"] >= shown):
-                    continue
-                out[c["id"]] = {
-                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "quote": c["content"],
-                    "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
-                    "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
-                }
+            sims = theirs @ mine if theirs is not None and mine is not None else None
+            near = [(float(sims[i]), with_vec[i]) for i in np.argsort(-sims, kind="stable") if sims[i] >= least] if sims is not None else []
+            ranked.append((h, near, without if mine is not None else others))
+        verdicts: dict[tuple[str, str], dict[str, Any]] = {}
+        new: dict[str, dict[str, Any]] = {"": {}}
+        while new:  # the three nearest, as at staging; a conflict found makes room for the next one, so that L3 sees all of them at once
+            new = {}
+            for h, near, blind in ranked:
+                free = ((s, c) for s, c in near if c["id"] not in out)
+                for sim, c in [*itertools.islice(free, 3), *((None, c) for c in blind if c["id"] not in out)]:
+                    if (h["id"], c["id"]) not in verdicts:
+                        verdicts[h["id"], c["id"]] = _rule_conflict(h["newContent"], c["content"])
+                    verdict = verdicts[h["id"], c["id"]]
+                    if not verdict["has_conflict"]:
+                        continue
+                    shown = round(topical_overlap(h["newContent"], c["content"]) if sim is None else sim, 2)
+                    if c["id"] in new and new[c["id"]]["similarity"] >= shown:
+                        continue
+                    new[c["id"]] = {
+                        "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "quote": c["content"],
+                        "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
+                        "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
+                    }
+            out |= new
     # Text that only a stricter role reads today, in this document or another: neither the comparison nor the submitter need have seen it
     mine, ours = [c for c in live if c["docName"] in own], {c["id"]: c for c in live}
     known_text = protected_text(live, own | set(diff["similarDocs"]))

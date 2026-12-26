@@ -200,6 +200,24 @@ class FirstImport(unittest.TestCase):
         rag.approve_diff(token("L3"), b, override=True, override_reason="Gilt bis zur Überarbeitung")
         rag.approve_diff(token("L3"), c)  # unrelated: no conflict
 
+    def test_all_new_conflicts_come_at_once(self) -> None:
+        b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n\n## §5 Admins\nPasswörter von Admins müssen mindestens 13 Zeichen lang sein.\n")
+        for n, x in enumerate("ABCDEFG"):  # more than the three nearest that are looked at per section
+            werk = self.stage(f"Werk {x}.md", f"## §1 Länge\nPasswörter müssen mindestens {15 + n} Zeichen lang sein.\n")
+            for _ in range(2):  # the drafts of the other works contradict each other too
+                try:
+                    decide(werk) if rag.read_db()["live_chunks"] else None
+                    rag.approve_diff(token("L3"), werk, override=True, override_reason="Gilt je Werk anders")
+                    break
+                except rag.ApiError as e:
+                    self.assertEqual(e.code, "CONFLICTS_ADDED")
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.approve_diff(token("L3"), b, override=True, override_reason="Blind bestätigt ohne Ansicht")
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        found = [c["docName"] for c in next(d for d in rag.read_db()["staged_diffs"] if d["id"] == b)["conflicts"]]
+        self.assertEqual(sorted(found), [f"Werk {x}.md" for x in "ABCDEFG"])  # each once
+        rag.approve_diff(token("L3"), b, override=True, override_reason="Gilt bis zur Überarbeitung")
+
     def test_l3_clause_is_compared_and_marked_as_l3(self) -> None:  # the snapshot hides such a conflict from L2
         a = self.stage("Kennwortregel.md", "## §1 Länge\nPasswörter müssen mindestens 15 Zeichen lang sein.\n", "L3")
         b = self.stage("Endgeraete.md", "## §4 Konten\nPasswörter müssen mindestens 12 Zeichen lang sein.\n")
