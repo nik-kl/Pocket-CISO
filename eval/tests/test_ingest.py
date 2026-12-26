@@ -1085,3 +1085,75 @@ class LongLines(unittest.TestCase):
         toc = "Inhalt\n" + "".join(f"{n}. {t} {'.' * 290} {n + 1}\n" for n, t in enumerate(("Zweck", "Haftung", "Schluss"), start=1))
         self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Haftung", "§3 Schluss"])
         clean_lines("\n\f\n".join(["Nr. " + "7" * 5_000] * 3))
+
+
+class NothingGetsLost(unittest.TestCase):
+    """What a page shows is in the sections, or the draft names the page."""
+    RULE = ("1 Zutritt", "Besucher tragen im gesamten Betrieb einen Ausweis und werden begleitet.")
+
+    def read(self, *pages, fix=lambda data: data) -> rag.Split:
+        """pages: functions that draw on a canvas, below a heading and a rule."""
+        import io
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=A4, pageCompression=0)
+        for draw in pages:
+            c.setFont("Helvetica", 11)
+            for n, line in enumerate(self.RULE):
+                c.drawString(60, 760 - 20 * n, line)
+            draw(c)
+            c.showPage()
+        c.save()
+        return rag.parse_upload("Haus.pdf", fix(buf.getvalue()))
+
+    @staticmethod
+    def text(split: rag.Split) -> str:
+        return "\n".join(f"{c['section']}: {c['content']}" for c in split.chunks)
+
+    @staticmethod
+    def form(c, name: str, *lines: tuple[float, float, str], inner: str = "") -> None:
+        c.beginForm(name)
+        c.setFont("Helvetica", 11)
+        for x, y, line in lines:
+            c.drawString(x, y, line)
+        if inner:
+            c.doForm(inner)
+        c.endForm()
+
+    def test_text_in_form_objects(self) -> None:
+        """Layout programs put footers, drawings and placed pages into form objects."""
+        def draw(c) -> None:
+            self.form(c, "inner", (60, 640, "Private Kameras sind im Lager nicht erlaubt."))
+            self.form(c, "outer", (60, 660, "Fotos macht nur die Betriebsleitung."), inner="inner")
+            c.doForm("outer")
+
+        text = self.text(self.read(draw))
+        for part in ("Besucher tragen", "nur die Betriebsleitung", "im Lager nicht erlaubt"):
+            self.assertIn(part, text)
+
+    def test_a_footer_in_a_form_object_stays_once(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                if n == 1:
+                    self.form(c, "foot", (60, 30, "Stand: April 2031"))
+                c.doForm("foot")
+                c.drawString(480, 30, f"Seite {n} von 4")
+                c.drawString(60, 700, f"Regel {'ABCD'[n - 1]} gilt im ganzen Haus.")
+            return draw
+
+        text = self.text(self.read(*(page(n) for n in range(1, 5))))
+        self.assertEqual(text.count("Stand: April 2031"), 1)
+        self.assertNotIn("Seite", text)
+        self.assertIn("Regel D gilt", text)
+
+    def test_a_form_object_that_draws_itself(self) -> None:
+        def draw(c) -> None:
+            self.form(c, "loop", (60, 640, "Private Kameras sind im Lager nicht erlaubt."), inner="other")
+            self.form(c, "other", (60, 620, "Fotos macht nur die Betriebsleitung."), inner="loop")
+            c.doForm("loop")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Besucher tragen", text)
+        self.assertIn("im Lager nicht erlaubt", text)

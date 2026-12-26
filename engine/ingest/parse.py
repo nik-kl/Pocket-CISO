@@ -100,7 +100,7 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None, s
             try:
                 return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
-                texts = [_pdf_page_text(p) for p in pages]
+                texts = [_all_text(p) for p in pages]
                 struck.clear(), crossed.clear()  # nothing was left out of this text
                 scans[:] = [n for n, text in enumerate(texts, start=1) if not text.strip()]
                 return PAGE_BREAK.join(texts)
@@ -566,7 +566,8 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if any(marked_up) else _whole_words(pypdf_pages[n], page))
+                own = any(marked_up) or _has_form_text(page)  # what pypdf does not know or leaves out
+                out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page))
                 prev = None
                 continue
             parts: list[str] = []
@@ -593,6 +594,30 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 prev = None  # running text after the table: the next page's table is a new one
             out.append("\n".join(parts))
     return out
+
+
+def _has_form_text(page: Any) -> bool:
+    """Is there text in a form object (footers, drawings, placed pages)? pypdf's layout mode skips those without notice."""
+    from pdfminer.layout import LTChar, LTFigure
+
+    todo = [o for o in page.layout if isinstance(o, LTFigure)]
+    while todo:
+        for o in todo.pop():
+            if isinstance(o, LTFigure):
+                todo.append(o)
+            elif isinstance(o, LTChar) and o.get_text().strip():
+                return True
+    return False
+
+
+def _all_text(pypdf_page: Any) -> str:
+    """Page without pdfplumber: the layout text, but plain text when the page has form objects (see _has_form_text)."""
+    try:
+        objects = pypdf_page["/Resources"]["/XObject"]
+        forms = any(objects[k]["/Subtype"] == "/Form" for k in objects)
+    except KeyError:
+        forms = False
+    return (pypdf_page.extract_text() or "") if forms else _pdf_page_text(pypdf_page)
 
 
 def _whole_words(pypdf_page: Any, page: Any) -> str:
