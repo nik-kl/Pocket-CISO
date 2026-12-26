@@ -5,9 +5,11 @@ import html
 import io
 import itertools
 import logging
+import math
 import re
 import unicodedata
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -69,12 +71,15 @@ def _check_zip_budget(data: bytes) -> None:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
-def parse_document(filename: str, data: bytes, scans: list[int] | None = None, struck: list[str] | None = None, crossed: list[str] | None = None) -> str:
+def parse_document(filename: str, data: bytes, scans: list[int] | None = None, struck: list[str] | None = None, crossed: list[str] | None = None,
+                   unread: list[int] | None = None) -> str:
     """`scans` receives the numbers of the PDF pages that are pictures: what they say is not in the text. `struck` receives struck-out
-    text, which is left out, `crossed` text with a line through it that may be no strike: it stays."""
+    text, which is left out, `crossed` text with a line through it that may be no strike: it stays. `unread` receives the numbers of the
+    PDF pages with letters nobody can tell from the file: "\ufffd" stands for them."""
     scans = [] if scans is None else scans
     struck = [] if struck is None else struck
     crossed = [] if crossed is None else crossed
+    unread = [] if unread is None else unread
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise ApiError(415, "UNSUPPORTED_TYPE", f"Dateityp {ext or '?'} nicht unterstützt (erlaubt: .pdf, .docx, .md, .txt).")
@@ -98,10 +103,10 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None, s
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed))
+                return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed, unread))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
-                texts = [_pdf_page_text(p) for p in pages]
-                struck.clear(), crossed.clear()  # nothing was left out of this text
+                texts = [_all_text(p) for p in pages]
+                struck.clear(), crossed.clear(), unread.clear()  # nothing was left out of this text
                 scans[:] = [n for n, text in enumerate(texts, start=1) if not text.strip()]
                 return PAGE_BREAK.join(texts)
         except (ApiError, MemoryError):
@@ -475,6 +480,9 @@ def _is_scan(page: Any, words: list[dict[str, Any]]) -> bool:
     return covered > 0.5 * float(page.width * page.height) and sum(len(w["text"]) for w in words) < 100
 
 
+Grid = tuple[tuple[float, float, float, float], list[tuple[Any, list[Any]]]]  # a table: its box and for each row the box and the cells
+CID = re.compile(r"\(cid:\d+\)")  # what pdfminer writes for a glyph without a letter
+SYMBOL_FONT = re.compile(r"symbol|dingbats|wingdings|webdings", re.I)
 RAISED = str.maketrans("0123456789+-−()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁽⁾")  # plain_text() keeps them apart from the number before them: 10⁶ is not 106
 
 
@@ -530,6 +538,165 @@ def _drop_struck(page: Any, struck: list[str], crossed: list[str]) -> bool:
     return bool(gone)
 
 
+def _mark_unread(page: Any, tables: list[Any]) -> bool:
+    """Glyphs of a font that does not say which letters they are become "\ufffd", never a code or a guessed letter. True if any is left.
+    Only the mark of a list becomes "•": the one such glyph of a symbol font on this page, more than once, always first in its line
+    with a gap behind it, and in no table (there it may be a tick)."""
+    fonts: dict[str, list[dict[str, Any]]] = {}
+    for c in page.chars:
+        if CID.fullmatch(c["text"]) or c["text"] == "\ufffd":
+            fonts.setdefault(c["fontname"], []).append(c)
+    marks = [f for f, cs in fonts.items() if SYMBOL_FONT.search(f) and 1 < len(cs) <= 200 and len({c["text"] for c in cs}) == 1]
+    grids = [t.bbox for t in tables if len(t.cells) > 1]
+    words = page.extract_words() if marks else []
+
+    def leads(c: dict[str, Any]) -> bool:
+        x, y = (c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2
+        line = [w for w in words if w["top"] < y < w["bottom"]]
+        right = [w["x0"] - c["x1"] for w in line if w["x0"] >= c["x1"] - 1]
+        return bool(right) and min(right) > 0.6 * c["size"] and not any(w["x0"] < c["x0"] - 1 for w in line) and \
+            not any(b[0] < x < b[2] and b[1] < y < b[3] for b in grids)
+
+    left = False
+    for f, cs in fonts.items():
+        mark = f in marks and all(leads(c) for c in cs)
+        for c in cs:
+            c["text"] = "•" if mark else "\ufffd"
+        left = left or not mark
+    return left
+
+
+def _mirrored(c: dict[str, Any]) -> bool:
+    a, b, cc, d, _, _ = c["matrix"]
+    return a * d - b * cc < 0
+
+
+def _angle(c: dict[str, Any]) -> int:
+    """Direction the text runs in, in degrees against the clock (a negative font size turns it round). 0 too for a slightly crooked scan."""
+    a = round(math.degrees(math.atan2(c["matrix"][1], c["matrix"][0])) + (180 if c["adv"] < 0 else 0)) % 360
+    near = round(a / 90) * 90
+    return near % 360 if abs(a - near) <= 10 else a
+
+
+def _set_upright(page: Any, angle: int) -> Any:
+    from pdfplumber.page import Page
+
+    obj = page.page_obj
+    obj.rotate = (page.rotation + angle) % 360
+    obj.attrs = {**obj.attrs, "Rotate": obj.rotate}
+    return Page(page.pdf, obj, page.page_number, page.initial_doctop)
+
+
+def _take_turned(page: Any, grids: list[Grid]) -> tuple[list[dict[str, Any]], bool]:
+    """Takes turned text out of the page → its lines in reading order: text, centre (x, y), angle, position along (start, end) and
+    across the reading direction, size. True: letters that each stand at an angle of their own (text on a curve) have no order that
+    is certain, "\ufffd" stands for them."""
+    groups: dict[int, list[tuple[float, float, float, dict[str, Any]]]] = {}
+    for c in page.chars:
+        if angle := _angle(c):
+            a, b, _, _, e, f = c["matrix"] if c["adv"] >= 0 else [-v for v in c["matrix"][:4]] + list(c["matrix"][4:])
+            scale = math.hypot(a, b) or 1.0
+            start, wide = (e * a + f * b) / scale, abs(c["adv"]) * scale
+            cos, sin = abs(a) / scale, abs(b) / scale  # the box of a turned letter → its font size
+            c["size"] = (c["width"] - wide * cos) / sin if sin > cos else (c["height"] - wide * sin) / cos
+            groups.setdefault(angle, []).append(((f * a - e * b) / scale * (-1 if _mirrored(c) else 1), start, start + wide, c))
+    for c in page.chars:
+        c["upright"] = True  # those that stay: pdfminer takes rounding errors in the matrix for turned text
+    if not groups:
+        return [], False
+    page.objects["char"] = [c for c in page.chars if not _angle(c)]
+    lines: list[dict[str, Any]] = []
+    single: list[dict[str, Any]] = []
+    for angle, chars in groups.items():
+        rows: list[list[tuple[float, float, float, dict[str, Any]]]] = []
+        for x in sorted(chars, key=lambda x: -x[0]):
+            if rows and rows[-1][-1][0] - x[0] <= 0.3 * x[3]["size"]:
+                rows[-1].append(x)
+            else:
+                rows.append([x])
+        for row in rows:
+            row.sort(key=lambda x: x[1])
+            pieces: list[list[tuple[float, float, float, dict[str, Any]]]] = []
+            for x in row:
+                gap = x[1] - pieces[-1][-1][2] if pieces else 0.0
+                if not x[3]["text"].strip():
+                    continue
+                if pieces and (gap <= 0.1 * x[3]["size"] or gap <= 1.5 * x[3]["size"] and _cell_of(grids, x[3]) == _cell_of(grids, pieces[-1][-1][3])):
+                    pieces[-1].append(x)
+                else:
+                    pieces.append([x])
+            for piece in pieces:
+                text, end = "", piece[0][1]
+                for _, start, stop, c in piece:
+                    text += (" " if start - end > 0.2 * c["size"] else "") + ("\ufffd" if CID.fullmatch(c["text"]) else c["text"])
+                    end = stop
+                if not (text := " ".join(text.split())):
+                    continue
+                cs = [x[3] for x in piece]
+                box = {"x0": min(c["x0"] for c in cs), "x1": max(c["x1"] for c in cs), "top": min(c["top"] for c in cs), "bottom": max(c["bottom"] for c in cs)}
+                line = {"text": text, "cell": _cell_of(grids, box), "x": round(box["x0"]), "y": round(box["top"]), "angle": angle, "across": piece[0][0],
+                        "start": piece[0][1], "end": end, "size": cs[0]["size"]}
+                (single if angle % 90 and len(text) == 1 else lines).append(line)
+    if len(single) > 2:
+        lines.append({**single[0], "text": "\ufffd"})
+        return lines, True
+    return lines + single, False
+
+
+def _grid(table: Any) -> Grid:
+    return table.bbox, [(row.bbox, row.cells) for row in table.rows]
+
+
+def _cell_of(grids: list[Grid], box: dict[str, Any]) -> tuple[int, int, int] | None:
+    """(table, row, column) the middle of the box stands in."""
+    x, y = (box["x0"] + box["x1"]) / 2, (box["top"] + box["bottom"]) / 2
+    for n, ((x0, top, x1, bottom), rows) in enumerate(grids):
+        if x0 <= x <= x1 and top <= y <= bottom:
+            for i, (edge, cells) in enumerate(rows):
+                if edge[1] <= y <= edge[3]:
+                    for k, c in enumerate(cells):
+                        if c and c[0] <= x <= c[2] and c[1] <= y <= c[3]:
+                            return n, i, k
+    return None
+
+
+def _place(ln: dict[str, Any]) -> tuple[Any, ...]:
+    return ln["text"], ln["angle"], ln["x"] // 4, ln["y"] // 4
+
+
+def _with_turned(pages: list[str], turned: list[list[dict[str, Any]]]) -> list[str]:
+    """Page texts with their turned lines outside of tables. Lines close to each other are one paragraph, written as a list item: a
+    margin tab ("7 Entsorgung") is no heading of the text beside it. They go between two paragraphs near the middle of the page: at
+    its edges clean.py looks for running lines and for text that goes on over the page break. A line at the same place of ≥ 3 and ≥
+    half of the pages stays once, as in clean.py."""
+    count = Counter(p for lines in turned for p in {_place(ln) for ln in lines})
+    seen: set[tuple[Any, ...]] = set()
+    out: list[str] = []
+    for text, all_lines in zip(pages, turned):
+        add: list[str] = []
+        last: dict[str, Any] | None = None
+        for ln in all_lines:
+            place = _place(ln)
+            if place in seen and count[place] >= max(3, len(pages) / 2):
+                continue
+            seen.add(place)
+            if last and ln["angle"] == last["angle"] and 0 < last["across"] - ln["across"] < 1.8 * ln["size"] and \
+                    ln["start"] < last["end"] and last["start"] < ln["end"]:
+                add[-1] = _join_cell(add[-1], ln["text"])
+            else:
+                add += ["", f"- {ln['text']}"]
+            last = ln
+        if add:
+            lines = text.split("\n")
+            full = [i for i, ln in enumerate(lines) if ln.strip()]
+            inner = range(full[0] + 1, full[-1] + 1) if full else range(0)
+            gaps = [i for i in inner if not lines[i].strip()] or [i for i in inner if lines[i - 1].rstrip().endswith((".", "!", "?", ":"))]
+            at = min(gaps, key=lambda i: abs(i - len(lines) / 2), default=len(lines))
+            text = "\n".join([*lines[:at], *add, "", *lines[at:]])
+        out.append(text)
+    return out
+
+
 def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
     """The text of the marked characters, a piece for each run of neighbours; blanks between them belong to it."""
     out, text, on = [], "", False
@@ -542,31 +709,53 @@ def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
     return [*out, text.strip()] if on else out
 
 
-def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck: list[str], crossed: list[str]) -> list[str]:
+def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck: list[str], crossed: list[str], unread: list[int]) -> list[str]:
     import pdfplumber
 
     out: list[str] = []
+    aside: list[list[dict[str, Any]]] = []  # turned lines outside of tables, for each page
     prev: dict[str, Any] | None = None  # last table of the previous page: header + column x positions
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
-            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
-            tables, words = [], page.extract_words()
-            if _is_scan(page, words):
+            letters = [c for c in page.chars if c["text"].strip()]
+            angles = Counter(_angle(c) for c in letters if not _mirrored(c))
+            most = max(angles, key=angles.__getitem__, default=0)
+            if most in (90, 180, 270) and angles[most] > len(letters) / 2:  # the page lies on its side: read it from there
+                page.close()
+                page = pdf.pages[n] = _set_upright(page, most)
+            else:
+                most = 0
+            if _is_scan(page, page.extract_words()):
                 scans.append(n + 1)
-            for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
+            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
+            found = sorted(page.find_tables(LINES), key=lambda t: t.bbox[1])
+            turned, unsafe = _take_turned(page, [_grid(t) for t in found])
+            unknown = _mark_unread(page, found) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
+            if unknown:
+                unread.append(n + 1)
+            tables, words = [], page.extract_words()
+            for t in found:
                 raw = t.extract()
+                here = [ln for ln in turned if ln["cell"] and found[ln["cell"][0]] is t]
+                for ln in here:
+                    _, i, k = ln["cell"]
+                    raw[i][k] = f"{raw[i][k] or ''}\n{ln['text']}".strip()
                 rows = _table_rows(raw, _spans_down(t))
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
                 if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
                     continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
+                turned = [ln for ln in turned if ln not in here]
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if any(marked_up) else _whole_words(pypdf_pages[n], page))
+                own = unknown or any(marked_up) or most or _has_form_text(page) or len(letters) > angles[0] or any(c["adv"] < 0 for c in letters)  # what pypdf does not know or leaves out
+                text = _columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page, bool(own))
+                out.append(text)
+                aside.append(turned)
                 prev = None
                 continue
             parts: list[str] = []
@@ -592,13 +781,40 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 parts.append(below)
                 prev = None  # running text after the table: the next page's table is a new one
             out.append("\n".join(parts))
-    return out
+            aside.append(turned)
+    return [re.sub("\ufffd(?: ?\ufffd)+", "\ufffd", t) for t in _with_turned(out, aside)]
 
 
-def _whole_words(pypdf_page: Any, page: Any) -> str:
+def _has_form_text(page: Any) -> bool:
+    """Is there text in a form object (footers, drawings, placed pages)? pypdf's layout mode skips those without notice.
+    shortcut: text cut off by the box of its form is read too; pdfminer gives that box wrong, and no visible text may get lost."""
+    from pdfminer.layout import LTChar, LTFigure
+
+    todo = [o for o in page.layout if isinstance(o, LTFigure)]
+    while todo:
+        for o in todo.pop():
+            if isinstance(o, LTFigure):
+                todo.append(o)
+            elif isinstance(o, LTChar) and o.get_text().strip():
+                return True
+    return False
+
+
+def _all_text(pypdf_page: Any) -> str:
+    """Page without pdfplumber: the layout text, below it the lines only the plain text has (form objects, see _has_form_text)."""
+    text = _pdf_page_text(pypdf_page)
+    have = re.sub(r"\W+", "", text)
+    more = [ln for ln in (pypdf_page.extract_text() or "").splitlines() if any(w not in have for w in re.findall(r"[^\W_]+", ln))]
+    return "\n".join([text, "", *more]) if more else text
+
+
+def _whole_words(pypdf_page: Any, page: Any, own: bool) -> str:
     """Page without tables or columns: pypdf's layout text can tear words apart ("Betriebsst örung"), pdfplumber's words can
-    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf."""
-    plain = set(re.findall(r"[^\W_]{2,}", pypdf_page.extract_text() or ""))
+    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf.
+    own: pypdf lacks something of this page, its layout text is out."""
+    plain = set(re.findall(r"[^\W_]+", pypdf_page.extract_text() or ""))
+    if own:
+        return _band_text(page, 0, page.height, known=plain)
     texts = [_pdf_page_text(pypdf_page), _band_text(page, 0, page.height)]
     return min((t for t in texts if t.strip()), default="", key=lambda t: sum(w not in plain for w in re.findall(r"[^\W_]{2,}", t)))
 
@@ -683,7 +899,26 @@ def _columns_text(page: Any, runs: list[tuple[float, float, float]]) -> str:
     return "\n\n".join(parts)
 
 
-def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None) -> str:
+def _small_gaps(lines: list[list[dict[str, Any]]], band: Any, known: set[str]) -> list[list[dict[str, Any]]]:
+    """Files without blank characters: in small print a word gap is below the usual 3 pt, in spaced print the gap of letters above it.
+    Each line takes the words at gaps from 0.15 × font size on if fewer of them are not `known`."""
+    fine: dict[int, list[dict[str, Any]]] = {}
+    for w in band.extract_words(x_tolerance_ratio=0.15):
+        fine.setdefault(round(w["top"]), []).append(w)
+
+    def strange(ws: list[dict[str, Any]]) -> int:
+        return sum(p not in known for w in ws for p in re.findall(r"[^\W_]+", w["text"]))
+
+    letters = lambda ws: sorted("".join(w["text"] for w in ws))  # noqa: E731
+    out = []
+    for ln in lines:
+        rows = {round(w["top"]) for w in ln}
+        other = [w for k in range(min(rows) - 1, max(rows) + 2) for w in fine.get(k, ())]
+        out.append(other if letters(other) == letters(ln) and strange(other) < strange(ln) else ln)
+    return out
+
+
+def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None, known: set[str] | None = None) -> str:
     """Text of a horizontal band as layout text for _layout_md: words placed at column x / median character width (a gap
     below 0.6 × font height is one space), lines by word top (± 3 pt), a blank line where the gap exceeds 1.5 × the usual
     line pitch (paragraph break), as in pypdf's layout mode."""
@@ -696,6 +931,8 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     widths = sorted((c["x1"] - c["x0"]) for c in page.chars if c.get("text", " ").strip()) or [5.0]
     xd = max(widths[len(widths) // 2], 1.0)
     lines = _lines(words)
+    if known is not None:
+        lines = _small_gaps(lines, band, known)
     tops = [ln[0]["top"] for ln in lines]
     gaps = sorted(b - a for a, b in zip(tops, tops[1:]) if b - a > 0)
     pitch = gaps[len(gaps) // 2] if gaps else 12.0

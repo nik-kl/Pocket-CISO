@@ -335,6 +335,7 @@ mit echtem Modell sind diese Zeiten seither nicht neu gemessen.
 
 Eingescannte Seiten kann das System nicht lesen. Sind nur einzelne Seiten eines PDFs Bilder, nennt der Entwurf ihre Nummern vor der
 Freigabe und im Audit-Log; ein ganz eingescanntes PDF wird abgelehnt. Abhilfe: das PDF vorher mit einer Texterkennung (OCR) behandeln.
+Manche PDFs verraten nicht, welche Buchstaben ihre Schrift zeigt. Dafür steht im Text „�“, und der Entwurf nennt die Seiten ebenso.
 Bilder in Word-Dateien meldet das System nicht.
 
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten, zu groß), wird einmal
