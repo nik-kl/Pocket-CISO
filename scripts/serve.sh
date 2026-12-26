@@ -4,6 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 set -a
 POCKET_CISO_ENV=production
+NEXT_TELEMETRY_DISABLED=1  # also in package.json; this script starts next directly
 PORT="${PORT:-3000}"
 ENGINE_PORT="${ENGINE_PORT:-8000}"
 PYTHON_BACKEND_URL="http://127.0.0.1:$ENGINE_PORT"

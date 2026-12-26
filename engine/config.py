@@ -36,7 +36,6 @@ LLM_QUEUE_WAIT = float(os.getenv("LLM_QUEUE_WAIT", "60"))  # seconds a question 
 LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
-EMBED_TOTAL_BUDGET = float(os.getenv("EMBED_TOTAL_BUDGET", "100"))  # whole embed() call (the gateway waits POCKET_CISO_IMPORT_TIMEOUT_S, default 900 s)
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 MAX_CHUNK_CHARS = 600

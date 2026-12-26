@@ -53,7 +53,7 @@ class Split(NamedTuple):
 
 # the title is taken whole and trimmed in code: linear on long lines
 HEAD_MD = re.compile(r"^\s{0,3}(#{1,6})\s+(.+)$", re.S)
-HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*)\.?\s+(.+)$", re.S)
+HEAD_PARA = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*[a-z]?)\.?\s+(.+)$", re.S)
 # "§ 6 Abs. 1 des …" at the start of a wrapped line is a citation; "§ 2" alone has its title on the next line
 PARA_CITE = re.compile(r"^(?:(?:Abs|Absatz|Absätze|Satz|S|Nr|Nrn|Nummer|Buchst|Buchstabe|lit|Ziff|Ziffer|Var|Alt)\b|[a-zäöüß,;)])")
 PARA_ONLY = re.compile(r"^\s*§\s*(\d+(?:\.\d+)*[a-z]?)\.?\s*$")
@@ -66,7 +66,7 @@ def is_quantity_heading(number: str, title: str) -> bool:
     return bool(re.fullmatch(r"\d{1,3}(\.\d{3})+", number)) or bool(QUANTITY_TITLE.match(title.strip()))
 
 
-NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*)\.?\s*[:–-]?\s*(.*)$")
+NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*(?:[a-z](?![\w.]))?)\.?\s*[:–-]?\s*(.*)$")  # "§ 3a": a section added between § 3 and § 4
 BULLET = re.compile(r"^\s*(?:[-*•◦▪■●○‣➢➔\uf000-\uf0ff]|[xo](?=\s)|\d+[.)])\s+")  # U+F0xx: symbol-font bullets of Word PDFs
 MONTH_TITLE = re.compile("^" + MONTHS + r"(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
 

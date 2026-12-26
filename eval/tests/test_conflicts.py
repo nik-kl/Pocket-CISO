@@ -60,6 +60,20 @@ class ModelCalls(unittest.TestCase):
         for args in ((a, b), (a, a, None), (a, b, None, None)):  # judged; the same text; no model at all
             self.assertNotIn(self.NOTE, self.staged(*args)[0]["summary"])
 
+    def test_the_model_is_only_asked_where_its_verdict_counts(self) -> None:
+        """Little in common and no shared unit: a yes of the model would be dropped, so the call is spared; the draft stays the same."""
+        yes = '{"has_conflict": true, "severity": "High", "explanation": "x", "conflicting_quote": "x"}'
+        near = "Schlüssel für Archiv, Labor und Lager verwahrt {} im Tresor."
+        for live, new, calls in ((near.format("die Pforte"), near.format("der Empfang"), 1),
+                                 ("Archiv, Labor und Lager reinigt die Pforte wöchentlich.", "Schlüssel für Archiv und Lager verwahrt der Empfang.", 0)):
+            overlap = staging.topical_overlap(new, live)
+            self.assertEqual(overlap >= 0.7, bool(calls), overlap)
+            self.assertGreaterEqual(overlap, 0.25)  # the scan does compare them
+            verdicts = []
+            with mock.patch.object(rag.OLLAMA, "llm_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=lambda *_, **__: verdicts.append(1) or yes):
+                out, _ = staging.check_conflict({"doc": "A", "section": "§1", "text": new}, {"doc": "B", "section": "§1", "text": live})
+            self.assertEqual((len(verdicts), out["has_conflict"]), (calls, bool(calls)))
+
 
 if __name__ == "__main__":
     unittest.main()

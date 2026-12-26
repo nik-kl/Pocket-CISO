@@ -190,6 +190,16 @@ def locked_db() -> Iterator[dict[str, Any]]:
             write_db(db)
 
 
+def _packed(vecs: dict[str, np.ndarray]) -> dict[str, str]:
+    """float32 as base64: a tenth of the time and half the size of written-out numbers. An approval writes this file while everybody waits."""
+    return {k: base64.b64encode(np.asarray(v, dtype="<f4").tobytes()).decode("ascii") for k, v in vecs.items()}
+
+
+def _unpacked(raw: dict[str, Any]) -> dict[str, np.ndarray]:
+    """Also of a file from before: lists of numbers."""
+    return {k: np.frombuffer(base64.b64decode(v), dtype="<f4") if isinstance(v, str) else np.asarray(v, dtype=np.float32) for k, v in raw.items()}
+
+
 class VectorStore:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -210,8 +220,8 @@ class VectorStore:
         try:
             raw = json.loads(VEC_PATH.read_text(encoding="utf-8"))
             self.engine = raw.get("engine")
-            self.vecs = {k: np.asarray(v, dtype=np.float32) for k, v in raw.get("vectors", {}).items()}
-            self.stash = {e: {k: np.asarray(v, dtype=np.float32) for k, v in vs.items()} for e, vs in raw.get("stash", {}).items()}
+            self.vecs = _unpacked(raw.get("vectors", {}))
+            self.stash = {e: _unpacked(vs) for e, vs in raw.get("stash", {}).items()}
             self.lexical = raw.get("lexical")
         except Exception:
             self.engine, self.vecs, self.lexical = None, {}, None
@@ -223,20 +233,25 @@ class VectorStore:
             "engine": self.engine,
             "dim": int(next(iter(self.vecs.values())).shape[0]) if self.vecs else 0,
             "updatedAt": now_iso(),
-            "vectors": {k: [round(float(x), 6) for x in v] for k, v in self.vecs.items()},
-            "stash": {e: {k: [round(float(x), 6) for x in v] for k, v in vs.items()} for e, vs in self.stash.items()},
+            "vectors": _packed(self.vecs),
+            "stash": {e: _packed(vs) for e, vs in self.stash.items()},
             "lexical": self.lexical,
         }
         _atomic_write(VEC_PATH, json.dumps(payload))
         self._mtime = VEC_PATH.stat().st_mtime
 
     def count(self) -> int:
-        with self.lock:
-            self.reload()
-            return len(self.vecs)
+        """For /health, which must answer while the index is being built or saved: else the gateway takes the engine for dead."""
+        if self.lock.acquire(blocking=False):
+            try:
+                self.reload()
+            finally:
+                self.lock.release()
+        return len(self.vecs)
 
 
 VECTORS = VectorStore()
+EMBED_PORTION = 256  # texts per embed() call when the index is built: what is done survives an outage
 
 
 def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
@@ -256,13 +271,16 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
                 restored = VECTORS.stash.pop(eid, {}) if eid.startswith("ollama:") else {}
                 VECTORS.engine, VECTORS.vecs, changed = eid, restored, True
             missing = [i for i in needed if i not in VECTORS.vecs]
-            if missing:
-                arr = EMBEDDER.embed([needed[i] for i in missing], "document", eid)
+            for n in range(0, len(missing), EMBED_PORTION):
+                part = missing[n : n + EMBED_PORTION]
+                arr = EMBEDDER.embed([needed[i] for i in part], "document", eid)
                 if arr is None:
-                    continue  # Ollama died mid-way → retry in hash space
-                for i, v in zip(missing, arr):
-                    VECTORS.vecs[i] = v
+                    break
+                VECTORS.vecs |= zip(part, arr)
                 changed = True
+            if any(i not in VECTORS.vecs for i in missing):  # Ollama died mid-way → retry in hash space
+                VECTORS.save()  # the portions done: the next round keeps them in the stash
+                continue
             for stale in [i for i in VECTORS.vecs if i not in needed]:
                 del VECTORS.vecs[stale]
                 changed = True
