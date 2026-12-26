@@ -69,9 +69,12 @@ def _check_zip_budget(data: bytes) -> None:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
-def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -> str:
-    """`scans` receives the numbers of the PDF pages that are pictures: what they say is not in the text."""
+def parse_document(filename: str, data: bytes, scans: list[int] | None = None, struck: list[str] | None = None, crossed: list[str] | None = None) -> str:
+    """`scans` receives the numbers of the PDF pages that are pictures: what they say is not in the text. `struck` receives struck-out
+    text, which is left out, `crossed` text with a line through it that may be no strike: it stays."""
     scans = [] if scans is None else scans
+    struck = [] if struck is None else struck
+    crossed = [] if crossed is None else crossed
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise ApiError(415, "UNSUPPORTED_TYPE", f"Dateityp {ext or '?'} nicht unterstützt (erlaubt: .pdf, .docx, .md, .txt).")
@@ -95,9 +98,10 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return PAGE_BREAK.join(_plumber_pages(data, pages, scans))
+                return PAGE_BREAK.join(_plumber_pages(data, pages, scans, struck, crossed))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
                 texts = [_pdf_page_text(p) for p in pages]
+                struck.clear(), crossed.clear()  # nothing was left out of this text
                 scans[:] = [n for n, text in enumerate(texts, start=1) if not text.strip()]
                 return PAGE_BREAK.join(texts)
         except (ApiError, MemoryError):
@@ -106,7 +110,7 @@ def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -
             raise ApiError(422, "PDF_UNREADABLE", f"Die Datei ist beschädigt oder kein echtes PDF. Bitte neu exportieren. ({type(e).__name__})")
     _check_zip_budget(data)
     try:
-        return _docx_to_text(data)
+        return _docx_to_text(data, struck)
     except (ApiError, MemoryError):
         raise
     except Exception as e:  # noqa: BLE001
@@ -471,7 +475,74 @@ def _is_scan(page: Any, words: list[dict[str, Any]]) -> bool:
     return covered > 0.5 * float(page.width * page.height) and sum(len(w["text"]) for w in words) < 100
 
 
-def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int]) -> list[str]:
+RAISED = str.maketrans("0123456789+-−()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁽⁾")  # plain_text() keeps them apart from the number before them: 10⁶ is not 106
+
+
+def _baseline(c: dict[str, Any]) -> float:
+    return c["y0"] + 0.2 * c["size"]  # letters reach about that far below it in every common font; c["matrix"] leaves a rise out
+
+
+def _raise_digits(chars: list[dict[str, Any]]) -> bool:
+    """Small digits above the line become superscript characters on it. shortcut: only where the file writes them right after
+    their number or word, as Word, LibreOffice, browsers and LaTeX do; look for the neighbour by position if others turn up."""
+    base, found = None, False
+    for c in chars:
+        if not c["upright"] or not c["text"].strip():
+            continue
+        if base and c["text"] in "0123456789+-−()" and c["size"] <= 0.9 * base["size"] and -0.2 < (c["x0"] - end) / base["size"] < 0.5 and \
+                0.15 < (_baseline(c) - _baseline(base)) / base["size"] < 0.7:
+            c["text"] = c["text"].translate(RAISED)
+            c.update({k: base[k] for k in ("top", "bottom", "doctop", "y0", "y1")})
+            found = True
+        else:
+            base = c
+        end = c["x1"]
+    return found
+
+
+def _drop_struck(page: Any, struck: list[str], crossed: list[str]) -> bool:
+    """Leaves out text with a line through its middle that begins and ends with it. A longer line may be a table border or a rule:
+    that text stays and is only named. An underline runs below the letters, a border above or below them."""
+    rows: dict[int, list[dict[str, Any]]] = {}  # by the height of the middle of the letters, in steps of 4 pt
+    middle = lambda c: (c["top"] + c["bottom"]) / 2  # noqa: E731
+    for c in page.chars:
+        if c["upright"] and c["text"].strip():
+            rows.setdefault(int(middle(c) // 4), []).append(c)
+    gone: set[int] = set()
+    lines = [(o, o["stroking_color"]) for o in page.lines] + [(o, o["non_stroking_color"] if o["fill"] else o["stroking_color"]) for o in page.rects]
+    for o, colour in lines:
+        y, thick = (o["top"] + o["bottom"]) / 2, o["bottom"] - o["top"]
+        if thick > 3 or colour in (1, (1,), (1, 1, 1), (0, 0, 0, 0)):  # white: nobody sees it
+            continue
+        on = [c for k in range(int(y // 4) - 2, int(y // 4) + 3) for c in rows.get(k, ())
+              if abs(middle(c) - y) <= 0.15 * c["size"] and thick < 0.2 * c["size"] and o["x0"] - 1 <= (c["x0"] + c["x1"]) / 2 <= o["x1"] + 1]
+        if not on:
+            continue
+        size = max(c["size"] for c in on)
+        if min(c["x0"] for c in on) - o["x0"] > size or o["x1"] - max(c["x1"] for c in on) > size:
+            crossed += _runs(page.chars, {id(c) for c in on})
+        else:
+            gone |= {id(c) for c in on} | {id(o)}
+    if gone:
+        struck += _runs(page.chars, gone)
+        for kind in ("char", "line", "rect"):  # the line too: it is no table border
+            page.objects[kind] = [x for x in page.objects.get(kind, []) if id(x) not in gone]
+    return bool(gone)
+
+
+def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
+    """The text of the marked characters, a piece for each run of neighbours; blanks between them belong to it."""
+    out, text, on = [], "", False
+    for c in chars:
+        if id(c) in ids or on and not c["text"].strip():
+            text, on = text + c["text"], True
+        elif on:
+            out.append(text.strip())
+            text, on = "", False
+    return [*out, text.strip()] if on else out
+
+
+def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck: list[str], crossed: list[str]) -> list[str]:
     import pdfplumber
 
     out: list[str] = []
@@ -480,6 +551,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int]) -> lis
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
+            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
             tables, words = [], page.extract_words()
             if _is_scan(page, words):
                 scans.append(n + 1)
@@ -494,7 +566,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int]) -> lis
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                out.append(_columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page))
+                out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if any(marked_up) else _whole_words(pypdf_pages[n], page))
                 prev = None
                 continue
             parts: list[str] = []
@@ -659,6 +731,36 @@ def _docx_text(p: Any) -> str:
     return "".join(str(e) for r in runs for e in r if e.tag in parts)
 
 
+def _docx_marks(root: Any, styles: _DocxStyles, struck: list[str]) -> None:
+    """Raised digits become superscript characters, struck-out text goes to `struck`. shortcut: set on the text or by its character
+    style, as Word does it; read paragraph styles too if one ever strikes out or raises whole paragraphs."""
+    kept, last = f"{W}t", None
+    texts = {f"{W}{t}" for t in ("br", "cr", "noBreakHyphen", "ptab", "t", "tab")}
+    for r in list(root.iter(f"{W}r")):  # a list: struck-out text is taken out on the way
+        look: dict[str, str] = {}
+        rpr = r.find(f"{W}rPr")
+        ref = None if rpr is None else rpr.find(f"{W}rStyle")
+        style = None if ref is None else styles.by_id.get(ref.get(f"{W}val"))
+        for _ in range(12):  # Word allows 11 levels of styles; one may be based on itself
+            for x in () if rpr is None else rpr:
+                look.setdefault(x.tag, x.get(f"{W}val", "1"))
+            if style is None:
+                break
+            rpr, style = style.find(f"{W}rPr"), styles.by_id.get(style.basedOn_val)
+        if any(look.get(f"{W}{t}", "0") not in ("0", "false", "off") for t in ("strike", "dstrike")):
+            said = "".join((x.text or "") if x.tag == kept else " " for x in r if x.tag in texts)
+            if last is not None and r.getprevious() is last:
+                struck[-1] += said
+            else:
+                struck.append(said)
+            last = r
+            for x in [x for x in r if x.tag in texts or x.tag in (f"{W}footnoteReference", f"{W}endnoteReference")]:
+                r.remove(x)
+        elif look.get(f"{W}vertAlign") == "superscript":
+            for x in r.findall(kept):
+                x.text = (x.text or "").translate(RAISED)
+
+
 class _DocxStyles:
     """Styles by id, read once: python-docx searches the whole style sheet for every paragraph and every basis of a style."""
 
@@ -701,6 +803,7 @@ class _DocxStyles:
 def _docx_paragraph_line(p: Any, styles: _DocxStyles, numbers: _DocxNumbers) -> str:
     txt = _docx_text(p).strip()
     if not txt:
+        numbers.count(p)  # Word numbers an empty or struck-out paragraph too: the ones below it keep their number
         return ""
     style = styles.name(p)
     if re.match(r"toc \d", style, re.I):
@@ -708,8 +811,9 @@ def _docx_paragraph_line(p: Any, styles: _DocxStyles, numbers: _DocxNumbers) -> 
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
-        number = numbers.heading(p, int(re.sub(r"\D", "", style) or 1))
-        return f"## {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"## {number} {txt}"
+        depth = int(re.sub(r"\D", "", style) or 1)
+        number, mark = numbers.heading(p, depth), "#" * min(depth + 1, 6)
+        return f"{mark} {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"{mark} {number} {txt}"
     numbers.count(p)
     ppr = [x.pPr for x in (p, *styles.chain(p)[:1]) if x.pPr is not None]
     if "List" in style or any(x.numPr is not None for x in ppr):  # bullet or number set by hand or by the style
@@ -890,7 +994,7 @@ def _docx_blocks(parent: Any) -> Any:
                 yield from _docx_blocks(content)
 
 
-def _docx_place_notes(doc: Any, body: Any, styles: _DocxStyles, budget: TextBudget) -> dict[Any, list[str]]:
+def _docx_place_notes(doc: Any, body: Any, styles: _DocxStyles, budget: TextBudget, struck: list[str]) -> dict[Any, list[str]]:
     """Footnotes and endnotes are parts of their own and often hold the exception to a rule. A note of one sentence goes into the
     sentence that carries its number. Longer ones and those of headings and header rows are returned by paragraph or table: they
     follow it as a line of their own that names what they belong to."""
@@ -908,6 +1012,7 @@ def _docx_place_notes(doc: Any, body: Any, styles: _DocxStyles, budget: TextBudg
         marks |= {p: None for r in refs for p in itertools.islice(r.iterancestors(f"{W}p"), 1)}
         for n in parse_xml(part.blob).iter(f"{W}{kind}"):
             if n.get(f"{W}type") in (None, "normal"):
+                _docx_marks(n, styles, struck)
                 texts[f"{W}{kind}Reference", n.get(f"{W}id")] = " ".join(" ".join(_docx_text(p) for p in n.iter(f"{W}p")).split())
     below: dict[Any, list[str]] = {}
     headers: dict[Any, set[Any]] = {}  # header rows of the tables with notes
@@ -976,7 +1081,7 @@ def _docx_boxes(doc: Any, block: Any, budget: TextBudget) -> list[str]:
     return out
 
 
-def _docx_to_text(data: bytes) -> str:
+def _docx_to_text(data: bytes, struck: list[str]) -> str:
     """Paragraphs and tables in document order, so a table stays under the heading it belongs to."""
     from docx import Document
     from docx.table import Table
@@ -988,7 +1093,8 @@ def _docx_to_text(data: bytes) -> str:
     lines: list[str] = []
     styles, budget = _DocxStyles(doc), TextBudget()
     numbers = _DocxNumbers(doc, styles)
-    notes = _docx_place_notes(doc, body, styles, budget)
+    _docx_marks(body, styles, struck)
+    notes = _docx_place_notes(doc, body, styles, budget, struck)
     for child in _docx_blocks(body):
         if child.tag.endswith("}p"):
             lines.append(_docx_paragraph_line(child, styles, numbers))

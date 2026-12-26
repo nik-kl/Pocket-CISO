@@ -8,12 +8,35 @@ from typing import Any, NamedTuple
 from ..config import MAX_CHUNK_CHARS
 from .clean import TABLE_ROW, clean_lines
 from .parse import TextBudget
-from ..search.normalize import INVISIBLE, MONTHS, split_sentences
+from ..search.normalize import INVISIBLE, MONTHS, UNIT_CANON, fold, split_sentences
 
 
 MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently
 
 START_CHARS = 600
+
+SQUARE = re.compile(r"(?:(?<=(?<![^\W\d_])m)|(?<=(?<![^\W\d_])[kcdmµ]m))[²³]")  # m², km², m³
+RAISED_NUMBER = re.compile(r"(?<![⁰¹²³⁴-⁹⁺⁻⁽])(?=[⁺⁻⁽]?[⁰¹²³⁴-⁹])")
+NOTE_BEFORE_UNIT = re.compile(r"(?<![\d.,])(\d{1,9}(?:[.,]\d{1,9})?)(⁽?[⁰¹²³⁴-⁹]{1,3}⁾?)(\s{1,3})(%|€|[^\W\d_]{1,12})(?!\w)")
+FRACTION = re.compile(r"(?:(?<![\d.,])(\d{1,4})[ \u00a0\u202f]?)?([¼½¾])")
+OTHER_DIGIT = re.compile(r"(?<=\d)(?=[⅐-↉①-⒛₀-₉])")
+
+
+def _note_after_unit(m: re.Match[str]) -> str:
+    """"24¹ Stunden" → "24 Stunden¹": the note must not be read as the value of the unit. 10⁶ and 2⁸ are powers."""
+    number, note, space, unit = m.groups()
+    if (number in ("2", "10") and note.strip("⁽⁾") != "¹") or not (unit in "%€" or fold(unit) in UNIT_CANON):
+        return m[0]
+    return f"{number}{space}{unit}{note}"
+
+
+def _spell_numbers(text: str) -> str:
+    """Raised digits, fractions and circled digits as numbers of their own. NFKC alone would join them to the number before them:
+    10⁶ → 10^6, 24¹ Stunden → 24 Stunden^1, 1½ → 1,5, while m² → m2 as in questions."""
+    text = SQUARE.sub(lambda m: "23"[m[0] == "³"], text)
+    text = RAISED_NUMBER.sub("^", NOTE_BEFORE_UNIT.sub(_note_after_unit, text))
+    text = FRACTION.sub(lambda m: f"{m[1] or 0},{ {'¼': 25, '½': 5, '¾': 75}[m[2]]}", text)
+    return OTHER_DIGIT.sub(" ", text)
 
 
 class Split(NamedTuple):
@@ -24,6 +47,8 @@ class Split(NamedTuple):
     removed: int  # lines of page furniture left out
     start: str  # of the text: the cover may say that it is a draft
     scans: list[int] = []  # PDF pages that are pictures: their text is missing
+    struck: list[str] = []  # struck-out text that was left out
+    crossed: list[str] = []  # text with a line through it that may be no strike: it was kept
 
 
 # the title is taken whole and trimmed in code: linear on long lines
@@ -242,9 +267,17 @@ def _para_titles(lines: list[str]) -> list[str]:
     return out
 
 
+def _is_part_of(below: dict[str, Any] | None, sec: dict[str, Any]) -> bool:
+    """The next section stands under this one: "4 Zugriff" above "4.1 Kennwörter", or a heading of a deeper level."""
+    if below is None:
+        return False
+    return below["number"].startswith(f"{sec['number']}.") or bool(sec["depth"] and below["depth"] and below["depth"] > sec["depth"])
+
+
 def plain_text(text: str) -> str:
     """PDF ligatures (ﬁ → fi); no invisible format characters in stored text."""
     text, budget = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""), TextBudget()
+    text = _spell_numbers(text)
     for at in range(0, len(text), 100_000):  # counted before it is built: NFKC can turn one character into many
         budget.take(len(unicodedata.normalize("NFKC", text[at : at + 100_000])))
     return unicodedata.normalize("NFKC", text).translate(INVISIBLE)
@@ -258,6 +291,12 @@ def removed_lines(text: str) -> int:
 def chunk_document(text: str) -> tuple[str | None, list[dict[str, str]]]:
     """Split by headings (## / §N / 1.2 Title) into atomic policy chunks of ≤ ~600 chars. Returns (title, chunks)."""
     return _split(text)[:2]
+
+
+def pieces(texts: list[str]) -> list[str]:
+    """For the reviewer: each piece once and short, and "…" when there are more than fit."""
+    each = list(dict.fromkeys(plain_text(" ".join(t.split())) for t in texts if re.search(r"\w", t)))
+    return [t if len(t) <= 120 else t[:119] + "…" for t in each[:30]] + ["…"] * (len(each) > 30)
 
 
 def split_document(text: str) -> Split:
@@ -278,13 +317,13 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
     cur: dict[str, Any] | None = None
     pre: list[str] = []
 
-    def start(raw: str, number: str | None = None) -> None:
+    def start(raw: str, number: str | None = None, depth: int | None = None) -> None:
         nonlocal cur
         m = NUM_TITLE.match(raw)
         if number is None and m:
             number, raw = m.group(1), m.group(2)
         label_title = (raw or "Abschnitt").strip(" #*:")
-        cur = {"number": number or str(len(sections) + 1), "title": label_title or "Abschnitt", "lines": []}
+        cur = {"number": number or str(len(sections) + 1), "title": label_title or "Abschnitt", "lines": [], "depth": depth}
         sections.append(cur)
 
     for n, line in enumerate(lines_in):
@@ -293,7 +332,7 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
             if len(md.group(1)) == 1 and title is None and not sections:
                 title = _md_title(md.group(2))
                 continue
-            start(_md_title(md.group(2)))
+            start(_md_title(md.group(2)), depth=len(md.group(1)))
             continue
         pm = _head_para(line)
         if pm:
@@ -315,7 +354,9 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
         sections.insert(0, {"number": "0", "title": "Vorbemerkung", "lines": pre})
 
     chunks: list[dict[str, str]] = []
-    for sec in sections:
+    for sec, below in zip(sections, [*sections[1:], None]):
+        if not any(re.search(r"\w", ln) for ln in sec["lines"]) and not _is_part_of(below, sec):
+            sec["lines"] = [sec["title"]]  # "3 USB-Sticks sind verboten": nothing below it, so the heading is all there is
         parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}", budget)) if re.search(r"\w", p)]
         for k, content in enumerate(parts, start=1):
             suffix = f" (Teil {k})" if k > 1 else ""

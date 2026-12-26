@@ -52,7 +52,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
           // the base, the similar documents and what L3 decided and compared may tell of sections above the reader's role
           const removedChunkIds = (d.removedChunkIds ?? []).filter(readable);
           const replacesDoc = db.live_chunks.some((c) => c.docName === d.replacesDoc && canRead(a.role, c.minRole)) ? d.replacesDoc : null;
-          return { ...d, hunks, conflicts, removedChunkIds, replacesDoc, ...asSubmitted(d, hunks), base: undefined, baseDocs: undefined, submitted: undefined, similarDocs: undefined, replacement: undefined, ownBeside: undefined, submitterRole: undefined };
+          return { ...d, hunks, conflicts, removedChunkIds, replacesDoc, ...(byL2(d) ? {} : { struckText: undefined, crossedText: undefined }), ...asSubmitted(d, hunks), base: undefined, baseDocs: undefined, submitted: undefined, similarDocs: undefined, replacement: undefined, ownBeside: undefined, submitterRole: undefined };
         })
         .filter((d) => d.hunks.length > 0 || (onlyRemoves.has(d.id) && (a.role === "L3" || !d.summary.endsWith("eingereicht"))))
       : null;
