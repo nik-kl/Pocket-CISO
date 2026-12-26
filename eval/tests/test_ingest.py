@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from unittest import mock
 
 from helpers import ROOT, fresh_db, make_pdf, rag, decide, token
 from engine.ingest.clean import clean_lines
@@ -1377,3 +1378,95 @@ class NothingGetsLost(unittest.TestCase):
         text = self.text(self.read(draw))
         self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
         self.assertIn("Frist 24 Stunden", text)
+
+    @staticmethod
+    def packed(c, x: float, y: float, line: str, size: float = 8, gap: float = 0.28) -> None:
+        """Text as LaTeX writes it: gaps between the words (gap × font size), no blank characters. "~" is a thin space."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        c.setFont("Helvetica", size)
+        for word in line.split():
+            for n, part in enumerate(word.split("~")):
+                x += 0.167 * size if n else 0
+                c.drawString(x, y, part)
+                x += stringWidth(part, "Helvetica", size)
+            x += gap * size
+        c.setFont("Helvetica", 11)
+
+    def test_small_print_without_blanks(self) -> None:
+        lines = ("Private Kameras sind im Lager nicht erlaubt.", "Die Meldung nach ISO27001 erfolgt binnen 24 Stunden an Stufe 3.",
+                 "Der Betrag von 10~000 Euro gilt bei 30 % Verzug.", "Endgeraeteverschluesselung ist Pflicht.")
+
+        def prose(c) -> None:
+            for n, line in enumerate(lines):
+                self.packed(c, 60, 700 - 10 * n, line)
+
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Art der Meldung"), (210, 600, "Frist der Meldung"), (60, 570, "Verlust eines Ausweises"), (210, 570, "24 Stunden am Tag")):
+                self.packed(c, x, y, t)
+            self.packed(c, 60, 500, "Unter der Tabelle steht noch ein Satz.")
+
+        def columns(c) -> None:
+            for n in range(8):
+                self.packed(c, 60, 700 - 10 * n, f"Regel {'ABCDEFGH'[n]} gilt im Lager und am Tor")
+                self.packed(c, 320, 700 - 10 * n, f"Punkt {'ABCDEFGH'[n]} gilt im Hof und am Zaun")
+
+        text = self.text(self.read(prose))
+        for part in (lines[0], lines[1], "Euro gilt bei 30 % Verzug.", lines[3]):
+            self.assertIn(part, text)
+        self.assertIn("10000 Euro", text.replace("10 000", "10000"))
+        text = self.text(self.read(table))
+        self.assertIn("Verlust eines Ausweises: 24 Stunden am Tag.", text)
+        self.assertIn("Unter der Tabelle steht noch ein Satz.", text)
+        text = self.text(self.read(columns))
+        self.assertIn("Regel C gilt im Lager und am Tor Regel D", text)
+        self.assertIn("Punkt C gilt im Hof und am Zaun", text)
+
+    def test_whole_words_stay_whole(self) -> None:
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            for n, (line, space) in enumerate((("RAUCHEN VERBOTEN", 1.6), ("Frist 24 Stunden", 1.6), ("ISO27001 und A.8.12", 0.8), ("Betrag 1.250.000 Euro", 1.2))):
+                c.drawString(60, 700 - 14 * n, line, charSpace=space)
+            self.packed(c, 60, 620, "Private Kameras sind im Lager nicht erlaubt.")
+
+        text = self.text(self.read(draw))
+        for part in ("RAUCHEN VERBOTEN", "Frist 24 Stunden", "ISO27001 und A.8.12", "Betrag 1.250.000 Euro", "Private Kameras sind im Lager nicht erlaubt."):
+            self.assertIn(part, text)
+
+    def test_numbers_side_by_side_stay_apart(self) -> None:
+        def draw(c) -> None:
+            self.packed(c, 60, 700, "Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", gap=0.18)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", text)
+
+    def test_spaced_print_beside_packed_print(self) -> None:
+        def draw(c) -> None:
+            x = 60.0
+            for word, space in (("binnen", 0), ("24", 1.6), ("Stunden", 0), ("an", 0), ("Stufe", 1.6), ("drei", 0)):  # 8 pt, no blanks
+                c.setFont("Helvetica", 8)
+                c.drawString(x, 700, word, charSpace=space)
+                x += c.stringWidth(word, "Helvetica", 8) + space * len(word) + 2.8 - space
+            c.setFont("Helvetica", 28)
+            c.drawString(60, 640, "RAUCHEN VERBOTEN", charSpace=3.4)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("RAUCHEN VERBOTEN", text)
+        self.assertNotIn("S t u", text)
+        self.assertNotIn("2 4", text)
+
+    def test_a_damaged_page_does_not_stop_the_import(self) -> None:
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Ort"), (210, 600, "Frist"), (60, 570, "Lager"), (210, 570, "24 Stunden")):
+                c.drawString(x, y, t)
+
+        files: list[bytes] = []
+        self.read(table, fix=lambda data: files.append(data) or data)
+        with mock.patch("pypdf._page.PageObject.extract_text", side_effect=ValueError("damaged")):
+            self.assertIn("| Lager | 24 Stunden |", parse_document("Haus.pdf", files[0]))
