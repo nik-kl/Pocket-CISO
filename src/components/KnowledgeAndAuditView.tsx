@@ -14,6 +14,16 @@ interface Props {
 }
 
 const STATUS_TONE: Record<AuditLog["status"], BadgeTone> = { SUCCESS: "ok", FAILED: "bad", DENIED: "warn", INFO: "neutral" };
+const STATUS_TEXT: Record<AuditLog["status"], string> = { SUCCESS: "erledigt", FAILED: "fehlgeschlagen", DENIED: "verweigert", INFO: "Hinweis" };
+// what the codes of the audit log mean; exports keep the codes, an unknown code is shown as it is
+const ACTION_TEXT: Record<string, string> = {
+  ACCESS_DENIED: "Zugriff verweigert", ACCOUNT_ACCEPT: "Kontenliste bestätigt", ACCOUNT_ADD: "Konto angelegt", ACCOUNT_LOCK: "Konto gesperrt", ACCOUNT_RESET: "Neues Startpasswort",
+  ACCOUNT_ROLE: "Rolle geändert", ACCOUNT_UNLOCK: "Konto entsperrt", APPROVED_AND_MERGED: "Dokument freigegeben", AUDIT_EXPORT: "Audit-Bericht erstellt", AUTH_ELEVATION_FAILED: "Anmeldung fehlgeschlagen",
+  AUTH_ELEVATION_SUCCESS: "Angemeldet", AUTH_LOGOUT: "Abgemeldet", AUTO_CONNECTOR_SYNC: "Datei aus Eingangsordner gelesen", DB_INITIALIZED: "Datenbank angelegt", DEMO_RESET: "Demo zurückgesetzt",
+  DOCUMENT_WITHDRAWN: "Dokument zurückgezogen", INBOX_FAILED: "Datei nicht lesbar", LIVE_BASELINE: "Bestand festgehalten", MERGE_BLOCKED: "Freigabe angehalten", PASSWORD_CHANGED: "Passwort geändert",
+  POLICY_STAGED: "Dokument eingereicht", RBAC_DENIED: "Rolle reicht nicht", REJECTED: "Entwurf abgelehnt", REPLACEMENT_DECIDED: "Über Ersetzen entschieden", STAGING_REFRESHED: "Veralteter Entwurf verworfen",
+  SYNC_TICKET_CREATED: "Aufgabe zu Widerspruch", TICKET_CREATED: "Frage weitergegeben", TICKET_RESOLVED: "Aufgabe erledigt", UPLOAD_REJECTED: "Datei abgewiesen",
+};
 
 // Neutralise spreadsheet formula injection: cells starting with = + - @ are prefixed with an apostrophe.
 const csvCell = (v: unknown) => {
@@ -69,6 +79,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const [withdraw, setWithdraw] = useState<string | null>(null); // document to withdraw
   const [reason, setReason] = useState("");
   const [query, setQuery] = useState("");
+  const [openDoc, setOpenDoc] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -81,11 +92,17 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const isCiso = session.role === "L3";
   const shown: Tab = tab === "history" && !isCiso ? "chunks" : tab; // after a role change
   const privileged = ROLE_RANK[session.role] >= ROLE_RANK.L2;
-  const chunks = useMemo(() => {
+  const documents = useMemo(() => {
     const q = query.trim().toLowerCase();
     const all = [...(snap?.chunks ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return q ? all.filter((c) => [c.docName, c.section, c.content, c.sha256, c.minRole].some((f) => f.toLowerCase().includes(q))) : all;
+    const byName = new Map<string, typeof all>();
+    for (const c of all) {
+      if (q && ![c.docName, c.section, c.content, c.sha256, c.minRole].some((f) => f.toLowerCase().includes(q))) continue;
+      byName.set(c.docName, [...(byName.get(c.docName) ?? []), c]);
+    }
+    return byName;
   }, [snap?.chunks, query]);
+  const documentCount = useMemo(() => new Set(snap?.chunks.map((c) => c.docName)).size, [snap?.chunks]);
   const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
   const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse(), [snap?.tickets]);
 
@@ -194,7 +211,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           </div>
         </div>
         <div role="tablist" className="flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
-          {tabBtn("chunks", "Gültige Abschnitte", snap?.chunks.length)}
+          {tabBtn("chunks", "Gültige Dokumente", documentCount)}
           {tabBtn("audit", "Audit-Log & Aufgaben", privileged ? (snap?.auditTotal ?? snap?.audit?.length) : undefined)}
           {isCiso && tabBtn("history", "Alte Fassungen")}
         </div>
@@ -221,20 +238,40 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                   </tr>
                 </thead>
                 <tbody>
-                  {chunks.length === 0 && (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Abschnitte gefunden.</td></tr>
+                  {documents.size === 0 && (
+                    <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Dokumente gefunden.</td></tr>
                   )}
-                  {chunks.map((c) => (
-                    <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}
-                      onWithdraw={isCiso ? () => { setReason(""); setWithdraw(c.docName); } : undefined}>
-                      <td className={`${td} font-mono text-fg`}>{c.docName}</td>
-                      <td className={`${td} text-muted`}>{c.section}</td>
-                      <td className={td}><Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></td>
-                      <td className={`${td} font-mono text-faint`} title={c.sha256}>{shortHash(c.sha256)}</td>
-                      <td className={`${td} text-muted`}>{formatTime(c.updatedAt)}</td>
-                      <td className={`${td} text-muted`}>{c.approvedBy ?? "—"}</td>
-                    </FragmentRow>
-                  ))}
+                  {[...documents].map(([name, sections]) => {
+                    const open = openDoc === name || !!query.trim(); // a search shows what it found
+                    return (
+                      <Fragment key={name}>
+                        <tr onClick={() => setOpenDoc(openDoc === name ? null : name)} className="cursor-pointer hover:bg-raised/40">
+                          <td className={`${td} font-mono font-medium text-fg`}>
+                            <button aria-expanded={open} className="flex items-center gap-1.5 text-left">
+                              {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />} {name}
+                            </button>
+                          </td>
+                          <td className={`${td} text-muted`}>{sections.length === 1 ? "1 Abschnitt" : `${sections.length} Abschnitte`}</td>
+                          <td className={td}>{[...new Set(sections.map((c) => c.minRole))].sort().map((r) => <Badge key={r} tone={roleTone(r)} className="mr-1">{r}</Badge>)}</td>
+                          <td className={td}>
+                            {isCiso && open && <Button variant="outline" onClick={(e) => { e.stopPropagation(); setReason(""); setWithdraw(name); }}><Archive size={13} /> Zurückziehen …</Button>}
+                          </td>
+                          <td className={`${td} text-muted`}>{formatTime(sections[0].updatedAt)}</td>
+                          <td className={`${td} text-muted`}>{sections[0].approvedBy ?? "—"}</td>
+                        </tr>
+                        {open && sections.map((c) => (
+                          <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}>
+                            <td className={td} />
+                            <td className={`${td} text-muted`}>{c.section}</td>
+                            <td className={td}><Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></td>
+                            <td className={`${td} font-mono text-faint`} title={c.sha256}>{shortHash(c.sha256)}</td>
+                            <td className={`${td} text-muted`}>{formatTime(c.updatedAt)}</td>
+                            <td className={`${td} text-muted`}>{c.approvedBy ?? "—"}</td>
+                          </FragmentRow>
+                        ))}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -282,11 +319,11 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                             <Badge tone={roleTone(a.role)} className="mt-1">{a.role}</Badge>
                           </td>
                           <td className={td}>
-                            <div className="font-mono font-medium text-fg">{a.action}</div>
-                            {a.detail && <div className="mt-0.5 max-w-xs text-faint">{a.detail}</div>}
+                            <div className="font-medium text-fg" title={a.action}>{ACTION_TEXT[a.action] ?? a.action}</div>
+                            {a.detail && <div className="mt-0.5 max-w-xs break-words text-faint">{a.detail}</div>}
                           </td>
                           <td className={`${td} text-muted`}>{a.target}</td>
-                          <td className={td}><Badge tone={STATUS_TONE[a.status]}>{a.status}</Badge></td>
+                          <td className={td}><Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge></td>
                           <td className={`${td} font-mono text-faint`} title={`${a.id}\nprev: ${a.prevHash}\n${a.hash}`}>{shortHash(a.hash)}</td>
                         </tr>
                       ))}
@@ -394,7 +431,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 }
 
 // Table row that expands to show the full chunk text.
-function FragmentRow({ children, open, onToggle, content, id, onWithdraw }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string; onWithdraw?: () => void }) {
+function FragmentRow({ children, open, onToggle, content, id }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string }) {
   return (
     <>
       <tr onClick={onToggle} className="cursor-pointer hover:bg-raised/40" aria-expanded={open}>
@@ -405,7 +442,6 @@ function FragmentRow({ children, open, onToggle, content, id, onWithdraw }: { ch
           <td colSpan={6} className="border-b border-line bg-surface px-4 py-3">
             <div className="mb-1 font-mono text-[10px] text-faint">Kennung {id}</div>
             <p className="max-w-3xl text-[13px] leading-6 text-fg">{content}</p>
-            {onWithdraw && <Button variant="outline" className="mt-3" onClick={onWithdraw}><Archive size={13} /> Ganzes Dokument zurückziehen</Button>}
           </td>
         </tr>
       )}

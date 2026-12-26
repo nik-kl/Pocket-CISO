@@ -76,10 +76,7 @@ Place `.pdf`, `.docx`, `.md`, or `.txt` files in `data/inbox/` (or set `WATCHED_
 Einmalig: Abhängigkeiten installieren und die Konfiguration anlegen.
 
 ```bash
-npm install
-python3 -m venv engine/.venv
-engine/.venv/bin/pip install -r engine/requirements.txt
-cp .env.example .env        # Platzhalter in .env durch eigene Werte ersetzen
+npm run setup               # Pakete, Build und eine .env mit zufälligen Geheimnissen
 ```
 
 Dann zwei Terminals im Repository-Root; in **beiden** zuerst die Env laden (beide Prozesse brauchen dieselben Werte):
@@ -95,14 +92,16 @@ Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder 
 
 ## Production configuration
 
-Never run a deployment with the seeded demo credentials. Put the secret and the passwords into `.env` (template: `.env.example`), then start engine and gateway with one command:
+Never run a deployment with the seeded demo credentials. Stop the system before an update:
 
 ```bash
-npm run build       # once, and after every update
+npm run setup       # once, and after every update: packages, build, and a .env with random secrets if there is none
 npm run serve       # both processes in production mode; Ctrl-C stops both
 ```
 
-It names a port that is in use, a missing model or an unreachable model server. If one process ends, the other is stopped too. Autostart: [operations manual, section 6](./docs/OPERATIONS.md#autostart-macos).
+Then create a personal account for the CISO: `npm run accounts -- add ciso@firma.at L3` ([the first day](./docs/OPERATIONS.md#6-start)).
+
+`npm run serve` names a port that is in use, a missing model or an unreachable model server. If one process ends, the other is stopped too. Autostart: [operations manual, section 6](./docs/OPERATIONS.md#autostart-macos).
 
 In production mode:
 

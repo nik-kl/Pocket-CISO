@@ -13,7 +13,7 @@ export POCKET_CISO_ENV=production POCKET_CISO_SECRET='<32+ random chars>' POCKET
 npm run engine                                                              # terminal 1
 npm run build && npm run start                                              # terminal 2 (NODE_ENV=production)
 ```
-First-time setup: `npm install` · `python3 -m venv engine/.venv && engine/.venv/bin/pip install -r engine/requirements.txt` (tests: `requirements-dev.txt`, adds reportlab) · demo inbox: `mkdir -p data/inbox && cp dummy-data/comp_1_policy-samples/docs/* data/inbox/` · optional `ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M && ollama pull bge-m3` (fallback profile: `ollama pull qwen2.5:7b`, start with `LLM_MODEL=qwen2.5:7b`).
+First-time setup: `npm run setup` (packages, build, `.env` with random secrets; for tests also: `requirements-dev.txt`, adds reportlab) · demo inbox: `mkdir -p data/inbox && cp dummy-data/comp_1_policy-samples/docs/* data/inbox/` · optional `ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M && ollama pull bge-m3` (fallback profile: `ollama pull qwen2.5:7b`, start with `LLM_MODEL=qwen2.5:7b`).
 **Always `rm -f tsconfig.tsbuildinfo` before `npx tsc --noEmit`.** Static checks: `engine/.venv/bin/python -m compileall -q engine eval`.
 
 ## Environment variables
@@ -69,6 +69,7 @@ Gateway and engine read/write the same data/pocket-ciso-db.json (+ data/vectors.
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
 | `engine/model_queue.py` | Queue in front of the model (order: answer checks, questions, imports) |
 | `engine/history.py`, `src/lib/db/history.ts` | Old versions in `data/history/` (written by the engine at approval, by the gateway at withdrawal) · gateway actions `history` and `withdraw` (L3) |
+| `scripts/env.sh`, `setup.sh` | `.env` for `serve`, `accounts` and `backup` (a value already set wins) · installation |
 | `scripts/serve.sh`, `serve_check.py` | `npm run serve`: engine and gateway together in production mode; stops both when one ends |
 | `engine/backup.py` | `npm run backup`: checked archive of the data folder while running |
 | `engine/accounts.py`, `src/lib/db/accounts.ts` | Commands for personal accounts · password check and signature in the gateway |

@@ -16,12 +16,14 @@ interface Props {
   engine: boolean; // the Python engine runs: only then documents can be submitted, decided and approved
 }
 
+const authorName = (author: string) => (author.startsWith("Auto-Connector") ? "Eingangsordner" : author);
+
 // Toast text for a watched-inbox scan.
 function syncMessage(r: SyncReport): string {
   const parts: string[] = [];
   if (r.staged.length) {
     const conflicts = r.staged.reduce((n, x) => n + x.conflicts, 0);
-    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen: ${r.staged.map((x) => x.file).join(", ")} (${conflicts} Konflikt${conflicts === 1 ? "" : "e"})`);
+    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen${r.staged.length === 1 ? `: ${r.staged[0].file}` : ""}${conflicts ? `, ${conflicts} Konflikt${conflicts === 1 ? "" : "e"}` : ""}`);
   }
   if (r.failed.length) parts.push(`${r.failed.length} fehlgeschlagen — ${r.failed[0].file}: ${r.failed[0].error}`);
   return parts.length ? parts.join(" · ") : "Eingangsordner geprüft, keine neuen oder geänderten Dateien";
@@ -68,6 +70,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
 
   const canApprove = session.role === "L3";
   const pending = diffs.filter((d) => d.status === "pending");
+  const elsewhere = (snap?.pendingCount ?? 0) - pending.length; // L2 does not see new documents from the inbox
   const rejected = diffs.filter((d) => d.status === "rejected");
   // A conflict only counts as handled once its Sync-Ticket is resolved (the server enforces the same rule).
   const openConflicts = selected?.conflicts.filter((c) => c.status === "open" || !c.ticketResolved) ?? [];
@@ -172,7 +175,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             <RefreshCw size={14} className={busy === "sync" ? "animate-spin" : ""} /> Eingangsordner lesen
             <span className="ml-auto font-mono text-[10px] font-normal text-faint">data/inbox/</span>
           </Button>
-          {pending.length === 0 && <div className="rounded-lg border border-dashed border-line-strong p-4 text-center text-xs text-faint">Nichts wartet auf Freigabe.</div>}
+          {pending.length === 0 && !elsewhere && <div className="rounded-lg border border-dashed border-line-strong p-4 text-center text-xs text-faint">Nichts wartet auf Freigabe.</div>}
+          {elsewhere > 0 && <p className="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-faint">{pending.length ? "Dazu " : ""}{elsewhere === 1 ? "1 Dokument, das" : `${elsewhere} Dokumente, die`} nur der CISO sieht, bis er entschieden hat, wer sie lesen darf.</p>}
           {pending.map((d) => (
             <QueueItem key={d.id} diff={d} active={d.id === selected?.id} onClick={() => setSelectedId(d.id)} />
           ))}
@@ -214,7 +218,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                       </dd>
                     </div>
                   ) : <Meta label="Ersetzt" value={selected.replacesDoc ?? "nichts, neues Dokument"} mono />}
-                  <Meta label="Eingereicht von" value={selected.author} />
+                  <Meta label="Eingereicht von" value={authorName(selected.author)} />
                   <Meta label="Eingereicht am" value={formatTime(selected.uploadedAt)} />
                   <Meta label="SHA-256" value={shortHash(selected.sha256)} mono />
                 </dl>
@@ -637,7 +641,7 @@ function QueueItem({ diff, active, onClick }: { diff: StagedDiff; active: boolea
       className={`w-full rounded-lg border p-3.5 text-left transition-colors ${active ? "border-line-strong bg-raised" : "border-line bg-canvas hover:border-line-strong hover:bg-raised/50"}`}
     >
       <div className="truncate font-mono text-[13px] font-medium text-fg">{diff.docName}</div>
-      <div className="mt-1 truncate text-[11px] text-faint">{diff.author}</div>
+      <div className="mt-1 truncate text-[11px] text-faint">{authorName(diff.author)}</div>
       <div className="font-mono text-[11px] text-faint">{formatTime(diff.uploadedAt)}</div>
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         <StatusBadge status={diff.status} />
