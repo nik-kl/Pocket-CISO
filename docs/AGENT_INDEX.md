@@ -68,7 +68,7 @@ Gateway and engine read/write the same data/pocket-ciso-db.json (+ data/vectors.
 | `engine/__init__.py` | Public interface of the engine package (used by api, eval, tests) |
 | `engine/config.py`, `llm.py`, `store.py` | Env/config + ApiError · Ollama client, hash embeddings, engine label · JSON DB + lock, vector store (+ stash), audit, tokens, RBAC |
 | `engine/model_queue.py` | Queue in front of the model (order: answer checks, questions, imports) |
-| `engine/history.py`, `src/lib/db/history.ts` | Old versions in `data/history/` (written by the engine at approval, by the gateway at withdrawal) · gateway actions `history` and `withdraw` (L3) |
+| `engine/history.py`, `src/lib/db/history.ts` | Old versions in `data/history/` (written by the engine at approval, by the gateway at withdrawal) · gateway actions `history`, `withdraw` and `review{docName}` (L3: a document stays in force; the audit entry `DOCUMENT_REVIEWED` is the only record, the snapshot derives `lastReviews` from it) |
 | `scripts/env.sh`, `setup.sh` | `.env` for `serve`, `accounts` and `backup` (a value already set wins) · installation |
 | `scripts/serve.sh`, `serve_check.py` | `npm run serve`: engine and gateway together in production mode; stops both when one ends |
 | `engine/backup.py` | `npm run backup`: checked archive of the data folder while running |

@@ -3,6 +3,7 @@ import { ROLE_RANK, type AuditReport, type DiffHunk, type Snapshot, type StagedD
 import { hasAccounts } from "./accounts";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
+import { lastReviews } from "./history";
 import { canRead, canSeeTicket } from "./tickets";
 import { seedDb, transact } from "./store";
 import { AUDIT_SNAPSHOT_LIMIT, COLLECTION, CONNECTOR_AUTHOR, DEMO_MODE, GENESIS, R, fail, isFail, nowIso, sha256 } from "./types";
@@ -52,6 +53,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
         })
         .filter((d) => d.hunks.length > 0 || (onlyRemoves.has(d.id) && (a.role === "L3" || !d.summary.endsWith("eingereicht"))))
       : null;
+    const chunks = db.live_chunks.filter((c) => canRead(a.role, c.minRole));
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },
       personalLogin: (["L2", "L3"] as const).filter((r) => hasAccounts(db, r)),
@@ -60,7 +62,8 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       liveVersion: db.meta.liveVersion,
       pendingCount: db.staged_diffs.filter((d) => d.status === "pending").length,
       totalChunks: db.live_chunks.length,
-      chunks: db.live_chunks.filter((c) => ROLE_RANK[c.minRole] <= ROLE_RANK[a.role]),
+      chunks,
+      lastReviews: priv ? lastReviews(db, chunks) : null,
       diffs: visibleDiffs,
       audit: priv ? db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT) : null,
       auditTotal: priv ? db.audit_logs.length : null,
