@@ -380,7 +380,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
           </footer>
         </section>
       ) : (
-        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente links einreichen oder in den Eingangsordner legen.</div>
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente einreichen oder in den Eingangsordner legen.</div>
       )}
 
       <Modal
