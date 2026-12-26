@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 from .config import (
-    ApiError, EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, EMBED_TOTAL_BUDGET, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
+    ApiError, EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT, HASH_ID, JUDGE_MODEL, LLM_API, LLM_API_KEY, LLM_KEEP_ALIVE, LLM_MODEL,
     LLM_NUM_CTX, LLM_TIMEOUT, OLLAMA_BASE_URL,
 )
 
@@ -24,6 +24,7 @@ HEADERS = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
 # not part of the OpenAI API; a server that rejects one gets it dropped (one warning) instead of every call failing (= NEIN)
 OPENAI_OPTIONAL = {"reasoning_effort": "none",  # thinking models would spend the 3-token judge budget on reasoning
                    "num_ctx": LLM_NUM_CTX}
+TLS = httpx.create_ssl_context()  # shared: httpx builds one per call otherwise, 9 of 12 ms, also for http, and an import makes hundreds of calls
 REJECTION_NAMES = {"response_format": ("response_format", "json_schema")}  # how a server's error text may name a parameter
 log = logging.getLogger(__name__)
 
@@ -44,11 +45,11 @@ class OllamaClient:
                 return names
             try:
                 if OPENAI:
-                    r = httpx.get(f"{base}/models", headers=HEADERS, timeout=2.0)
+                    r = httpx.get(f"{base}/models", headers=HEADERS, timeout=2.0, verify=TLS)
                     r.raise_for_status()
                     names = [m["id"] for m in r.json().get("data", [])]
                 else:
-                    r = httpx.get(f"{base}/api/tags", timeout=2.0)
+                    r = httpx.get(f"{base}/api/tags", timeout=2.0, verify=TLS)
                     r.raise_for_status()
                     models = r.json().get("models", [])
                     names = [m["name"] for m in models]
@@ -98,20 +99,17 @@ class OllamaClient:
             return None
         try:
             out: list[list[float]] = []
-            budget_end = time.monotonic() + EMBED_TOTAL_BUDGET
             for i in range(0, len(texts), 16):
-                if time.monotonic() > budget_end:
-                    raise TimeoutError("embedding budget exceeded")
                 batch = texts[i : i + 16]
                 if OPENAI:
-                    r = httpx.post(f"{EMBED_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                    r = httpx.post(f"{EMBED_BASE_URL}/embeddings", headers=HEADERS, json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT, verify=TLS)
                     r.raise_for_status()
                     out.extend(d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"]))
                     continue
-                r = httpx.post(f"{EMBED_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT)
+                r = httpx.post(f"{EMBED_BASE_URL}/api/embed", json={"model": model, "input": batch}, timeout=EMBED_TIMEOUT, verify=TLS)
                 if r.status_code == 404:  # older Ollama: single-prompt endpoint
                     for t in batch:
-                        r1 = httpx.post(f"{EMBED_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT)
+                        r1 = httpx.post(f"{EMBED_BASE_URL}/api/embeddings", json={"model": model, "prompt": t}, timeout=EMBED_TIMEOUT, verify=TLS)
                         r1.raise_for_status()
                         out.append(r1.json()["embedding"])
                     continue
@@ -153,7 +151,7 @@ class OllamaClient:
         if model.startswith("qwen3"):  # thinking model: no reasoning trace (3-token judge budget, latency); other models get no think field
             payload["think"] = False
         try:
-            r = httpx.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload, timeout=timeout)
+            r = httpx.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload, timeout=timeout, verify=TLS)
             r.raise_for_status()
             return (r.json().get("message", {}).get("content") or "").strip() or None
         except httpx.ConnectError:
@@ -172,7 +170,7 @@ class OllamaClient:
                    **{k: v for k, v in optional.items() if k not in self._dropped}}
         try:
             while True:
-                r = httpx.post(f"{OLLAMA_BASE_URL}/chat/completions", headers=HEADERS, json=payload, timeout=timeout)
+                r = httpx.post(f"{OLLAMA_BASE_URL}/chat/completions", headers=HEADERS, json=payload, timeout=timeout, verify=TLS)
                 rejected = [k for k in optional if k in payload and any(n in r.text for n in REJECTION_NAMES.get(k, (k,)))] if r.status_code in (400, 422) else []
                 if not rejected:
                     break
