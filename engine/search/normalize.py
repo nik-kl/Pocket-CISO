@@ -36,13 +36,6 @@ def content_stems(text: str) -> list[str]:
     return [stem(t) for t in tokenize(text) if len(t) >= 3 and t not in STOP and not t.isdigit()]
 
 
-NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
-
-
-def numbers_of(text: str) -> set[str]:
-    return {n.replace(",", ".") for n in NUM_RE.findall(text)}
-
-
 SENT_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„\"(])")
 # Abbreviations after which a period does not end a sentence ("z. B.", "bzw.", "Art. 33", "max. 90 Tage", "e.g.").
 ABBREV = frozenset("z b bzw ca inkl exkl nr art abs max min mind ggf evtl vgl u a d h e g i s etc usw sog zzgl gem lt str dr st vs no "
