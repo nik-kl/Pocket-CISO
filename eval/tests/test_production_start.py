@@ -413,6 +413,21 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn(ciso["id"], tickets["L2"])
             self.assertIn(ciso["id"], tickets["L3"])
 
+    def test_who_asked_reads_the_reply_but_not_the_note(self) -> None:
+        with self.gateway(ev.PASSWORDS) as (post, _):
+            l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]
+            ask = lambda q: post({"action": "create_ticket", "question": q, "reason": "LOW_CONFIDENCE"})[1]  # noqa: E731
+            seen = lambda *r: post({"action": "ticket_replies", "receipts": r})[1]["replies"]  # noqa: E731
+            first, again, other = ask("Gilt das im Lager?"), ask("Gilt das im Lager?"), ask("Und im Zug?")
+            self.assertEqual(first["ticket"]["id"], again["ticket"]["id"])
+            self.assertEqual([(t["status"], t["reply"]) for t in seen(first["receipt"])], [("open", None)])
+            self.assertEqual(post({"action": "resolve_ticket", "ticketId": first["ticket"]["id"], "resolutionNote": "Intern: Lücke in Kapitel 3", "reply": "Ja, seit heute."}, l2)[0], 200)
+            for own in (first["receipt"], again["receipt"]):
+                self.assertEqual(seen(own), [{"receipts": [own], "id": first["ticket"]["id"], "title": first["ticket"]["title"], "status": "resolved", "reply": "Ja, seit heute."}])
+            self.assertEqual(seen(first["ticket"]["id"], *again["ticket"]["receipts"], 5, None), [])  # neither the number nor the stored hash opens it
+            self.assertEqual(seen(other["receipt"])[0]["reply"], None)
+            self.assertEqual(post({"action": "ticket_replies", "receipts": "x"})[1]["replies"], [])
+
     def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
             inbox = data.parent / "inbox"

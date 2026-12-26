@@ -87,6 +87,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const [exporting, setExporting] = useState<"json" | "csv" | "print" | null>(null);
   const [openTicket, setOpenTicket] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [replies, setReplies] = useState<Record<string, string>>({});
   const [resolving, setResolving] = useState<string | null>(null);
   const [attestation, setAttestation] = useState<AuditReport | null>(null);
 
@@ -140,7 +141,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 
   const resolveTicket = async (t: Ticket) => {
     setResolving(t.id);
-    const r = await callApi<{ ticket: Ticket; conflictsUpdated: number }>("resolve_ticket", { ticketId: t.id, resolutionNote: notes[t.id] ?? "" }, session.token);
+    const r = await callApi<{ ticket: Ticket; conflictsUpdated: number }>("resolve_ticket", { ticketId: t.id, resolutionNote: notes[t.id] ?? "", reply: replies[t.id] ?? "" }, session.token);
     setResolving(null);
     if (r.ok) notify(`${t.id} erledigt${r.conflictsUpdated ? ` — ${r.conflictsUpdated} Konflikt(e) als adressiert markiert` : ""}.`, "ok");
     else notify(r.error, "bad");
@@ -361,6 +362,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                                   demo={!!snap?.demo}
                                   note={notes[t.id] ?? ""}
                                   onNote={(v) => setNotes((n) => ({ ...n, [t.id]: v }))}
+                                  reply={replies[t.id] ?? ""}
+                                  onReply={(v) => setReplies((n) => ({ ...n, [t.id]: v }))}
                                   busy={resolving === t.id}
                                   onResolve={() => void resolveTicket(t)}
                                 />
@@ -561,7 +564,7 @@ function OldVersions({ token }: { token: string | null }) {
 }
 
 // Expanded ticket: enterprise webhook payload (Jira / ServiceNow REST) + closed-loop resolve action.
-function TicketDetail({ ticket: t, demo, note, onNote, busy, onResolve }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; busy: boolean; onResolve: () => void }) {
+function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onResolve }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; reply: string; onReply: (v: string) => void; busy: boolean; onResolve: () => void }) {
   const resolved = t.status === "resolved";
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -577,12 +580,19 @@ function TicketDetail({ ticket: t, demo, note, onNote, busy, onResolve }: { tick
           <div className="space-y-1 rounded-lg border border-ok/30 bg-ok/5 p-3 text-xs">
             <div className="flex items-center gap-1.5 font-medium text-ok-fg"><CheckCircle2 size={13} /> Als erledigt markiert</div>
             <div className="text-muted">{t.resolutionNote}</div>
+            {t.reply && <div className="text-muted">Rückmeldung: „{t.reply}“</div>}
             <div className="font-mono text-[11px] text-faint">{t.resolvedBy} · {t.resolvedAt ? formatTime(t.resolvedAt) : ""}</div>
           </div>
         ) : (
           <div className="space-y-2">
             <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log)</label>
             <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} maxLength={500} placeholder={t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"} className={inputCls} />
+            {t.receipts && (
+              <>
+                <label htmlFor={`reply-${t.id}`} className="block text-xs text-faint">Rückmeldung an die fragende Person (optional, ohne Anmeldung lesbar)</label>
+                <textarea id={`reply-${t.id}`} value={reply} onChange={(e) => onReply(e.target.value)} rows={3} maxLength={500} className={inputCls} />
+              </>
+            )}
             <Button variant="success" className="w-full" disabled={busy || note.trim().length < 3} onClick={onResolve}>
               {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Als erledigt markieren
             </Button>

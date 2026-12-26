@@ -304,7 +304,8 @@ export async function POST(req: NextRequest) {
       case "logout": return reply(await db.logout(token));
       case "create_ticket": return reply(await db.createTicket(token, s("question"), s("reason"), body.sources));
       case "create_sync_ticket": return reply(await db.createSyncTicket(token, s("diffId"), s("conflictId")));
-      case "resolve_ticket": return reply(await db.resolveTicket(token, s("ticketId"), s("resolutionNote")));
+      case "resolve_ticket": return reply(await db.resolveTicket(token, s("ticketId"), s("resolutionNote"), s("reply")));
+      case "ticket_replies": return reply(await db.ticketReplies(body.receipts));
       case "reject": return reply(await db.rejectDiff(token, s("diffId"), s("reason")));
       case "withdraw": return reply(await db.withdrawDocument(token, s("docName"), s("reason")));
       case "review": return reply(await db.reviewDocument(token, s("docName")));
