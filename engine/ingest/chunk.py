@@ -23,6 +23,7 @@ class Split(NamedTuple):
     total: int
     removed: int  # lines of page furniture left out
     start: str  # of the text: the cover may say that it is a draft
+    scans: list[int] = []  # PDF pages that are pictures: their text is missing
 
 
 # the title is taken whole and trimmed in code: linear on long lines
