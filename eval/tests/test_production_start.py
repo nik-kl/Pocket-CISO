@@ -596,6 +596,22 @@ class ProductionStart(unittest.TestCase):
                     return sorted(d["docName"] for d in json.loads(r.read())["diffs"])
             self.assertEqual((seen("L2"), seen("L3")), (["Empfang.md"], ["Empfang.md", "Lager.md"]))
 
+    def test_l2_sees_struck_text_of_its_own_drafts_only(self) -> None:
+        with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            for who, doc in (("L2", "Empfang.md"), ("L3", "Lager.md")):
+                post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": "## §1 Zugang\nBesucher warten am Empfang.", "minRole": "L1"}, tok[who])
+            store = data / "pocket-ciso-db.json"
+            db = json.loads(store.read_text(encoding="utf-8"))
+            for d in db["staged_diffs"]:  # as an upload with struck-out text leaves it
+                d["struckText"] = [f"alt in {d['docName']}"]
+            store.write_text(json.dumps(db), encoding="utf-8")
+            for who, own in (("L2", [None, "alt in Empfang.md"]), ("L3", ["alt in Empfang.md", "alt in Lager.md"])):
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[who]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    shown = [d.get("struckText", [None])[0] for d in json.loads(r.read())["diffs"]]
+                self.assertCountEqual(shown, own)
+
     def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
             tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
