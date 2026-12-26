@@ -37,6 +37,8 @@ LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
+# experiment, not measured yet (eval/prereg/G-injection-by-section.md): one question per section first, the sentences only when it says yes
+INJECTION_BY_SECTION = os.getenv("INJECTION_BY_SECTION", "0") == "1"
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 MAX_CHUNK_CHARS = 600
 COLLECTION = "policies_live_v1"
