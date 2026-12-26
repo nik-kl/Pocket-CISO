@@ -15,9 +15,9 @@ from .history import archive, withdrawn
 from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
 from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
-from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
+from .search.facts import DURATION_MIN, FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
-from .search.normalize import INSTRUCTION_RE, MONTH_ABBREV, MONTHS, content_stems, fold, split_sentences
+from .search.normalize import INSTRUCTION_RE, MONTH_ABBREV, MONTHS, UNIT_CANON, content_stems, fold, split_sentences
 from .store import VECTORS, _atomic_write, actor_for, append_audit, authorize, ensure_vectors, file_lock, live_hash, locked_db, read_db, recorded_live_hash, write_db
 
 
@@ -26,6 +26,7 @@ GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guid
 
 MAX_CONFLICTS = 6  # shown per diff; the summary says when there are more
 CONFLICT_SCAN_S = 55
+CONFLICT_CALLS = 8  # model calls per diff, for the most similar pairs; the summary says when there are more
 
 
 def name_words(name: str) -> set[str]:
@@ -264,6 +265,34 @@ def _named_numbers(text: str) -> dict[str, tuple[tuple[int, str], set[str]]]:
     return out
 
 
+# How often: "halbjährlich", "zweimal jährlich", "quartalsweise", "alle 90 Tage", "jedes Jahr", "einmal im Monat"
+PLAIN = str.maketrans("äöü", "aou")  # keeps every position, so that the message can show the words as written
+YEAR, QUARTER = DURATION_MIN["y"], 3 * DURATION_MIN["mo"]
+COUNT_WORDS = {w: n for n, words in enumerate(("ein eine einem one", "zwei two", "drei three", "vier four", "funf five", "sechs six"), 1) for w in words.split()}
+PERIODS = {**{w: DURATION_MIN[u] for w, u in UNIT_CANON.items() if u in DURATION_MIN and len(w) > 2},
+           "quartal": QUARTER, "quartale": QUARTER, "quarter": QUARTER, "vierteljahr": QUARTER, "halbjahr": YEAR / 2}
+ADVERBS = {form: minutes for word, minutes in {
+    "zweijährlich": 2 * YEAR, "jährlich": YEAR, "annual": YEAR, "annually": YEAR, "yearly": YEAR, "halbjährlich": YEAR / 2, "vierteljährlich": QUARTER, "quartalsweise": QUARTER,
+    "quarterly": QUARTER, "monatlich": DURATION_MIN["mo"], "monthly": DURATION_MIN["mo"], "wöchentlich": DURATION_MIN["w"], "weekly": DURATION_MIN["w"],
+    "täglich": DURATION_MIN["d"], "daily": DURATION_MIN["d"], "stündlich": DURATION_MIN["h"], "hourly": DURATION_MIN["h"],
+}.items() for form in (word.translate(PLAIN), word.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue"))}
+_N, _PERIOD = rf"(\d+|{'|'.join(COUNT_WORDS)})", rf"({'|'.join(PERIODS)})"
+_TIMES = rf"(?:{_N} ?-?(?:mal|times|x)|(twice)|once)"
+ADVERB_RE = re.compile(rf"\b(?:{_TIMES} )?(?<!-)({'|'.join(ADVERBS)})(?:e[mnrs]?)?\b")
+TIMES_RE = re.compile(rf"\b{_TIMES} (?:im|pro|je|per|an?|in der|am) {_PERIOD}\b")
+EVERY_RE = re.compile(rf"\b(?:alle|every|jede[mnrs]?) (?:{_N} )?{_PERIOD}\b")
+
+
+def _intervals(text: str) -> dict[float, str]:
+    """Minutes between two times → the words that say so. "alle 3 Monate" and "vierteljährlich" are the same; "24 Stunden" alone is none."""
+    count = lambda n, twice=None: 2 if twice else COUNT_WORDS.get(n) or int(n or 1) or 1  # noqa: E731
+    plain = text.lower().translate(PLAIN)
+    found = [(ADVERBS[m[3]] / count(m[1], m[2]), m) for m in ADVERB_RE.finditer(plain)]
+    found += [(PERIODS[m[3]] / count(m[1], m[2]), m) for m in TIMES_RE.finditer(plain)]
+    found += [(PERIODS[m[2]] * count(m[1]), m) for m in EVERY_RE.finditer(plain)]
+    return {minutes: text[m.start():m.end()] for minutes, m in found}
+
+
 def _rule_conflict(a: str, b: str) -> dict[str, Any]:
     """Deterministic evidence: same topic + same unit with different values (e.g. 12 Stunden ↔ 24 Stunden)."""
     overlap = topical_overlap(a, b)
@@ -272,6 +301,10 @@ def _rule_conflict(a: str, b: str) -> dict[str, Any]:
     if overlap >= 0.25 and diffs:
         text = "; ".join(f"neu {', '.join(sorted(x))} {UNIT_LABEL.get(u, u)} ↔ bestehend {', '.join(sorted(y))} {UNIT_LABEL.get(u, u)}" for u, x, y in diffs)
         return {"has_conflict": True, "severity": "High" if overlap >= 0.5 else "Medium", "explanation": f"Abweichende Werte: {text}.", "conflicting_quote": b}
+    ia, ib = _intervals(a), _intervals(b)
+    if overlap >= 0.25 and ia.keys() - ib.keys() and ib.keys() - ia.keys():
+        new, old = (", ".join(x[k] for k in sorted(x.keys() - y.keys())) for x, y in ((ia, ib), (ib, ia)))
+        return {"has_conflict": True, "severity": "High" if overlap >= 0.5 else "Medium", "explanation": f"Abweichende Häufigkeit: neu {new} ↔ bestehend {old}.", "conflicting_quote": b}
     if overlap >= 0.34:  # numbers without a unit: the word beside them says what is compared
         na, nb = _named_numbers(a), _named_numbers(b)
         found: dict[tuple[str, str], tuple[int, str]] = {}  # one number has up to four words beside it: name it once
@@ -505,38 +538,40 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     t = time.perf_counter()
     others = [c for c in visible if c["docName"] not in base_docs and c["id"] in vecs]
     conflicts: dict[str, dict[str, Any]] = {}
-    llm_budget, deadline, late = 8, time.monotonic() + CONFLICT_SCAN_S, False
+    llm_budget, deadline, late, unasked = CONFLICT_CALLS, time.monotonic() + CONFLICT_SCAN_S, False, 0
+    near: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
     if others:
         mat = np.stack([vecs[c["id"]] for c in others])
         for h in hunks:
             sims = mat @ vecs[f"stg:{h['id']}"]
-            for idx in np.argsort(-sims)[:3]:
-                sim, cand = float(sims[idx]), others[int(idx)]
-                late = late or time.monotonic() > deadline
-                if late or sim < prm["conflict_sim"] or topical_overlap(h["newContent"], cand["content"]) < 0.25:
-                    continue
-                a = {"doc": doc_name, "section": h["section"], "text": h["newContent"]}
-                b = {"doc": cand["docName"], "section": cand["section"], "text": cand["content"]}
-                if llm_budget > 0:
-                    llm_budget -= 1
-                    verdict, by = check_conflict(a, b)
-                else:
-                    verdict, by = _rule_conflict(a["text"], b["text"]), "rules"
-                if not verdict["has_conflict"]:
-                    continue
-                shown = round(sim, 2)  # raw cosine similarity (no rescaling)
-                prev = conflicts.get(cand["id"])
-                if prev and prev["similarity"] >= shown:
-                    continue
-                conflicts[cand["id"]] = {
-                    "id": f"cf-{uuid.uuid4().hex[:16]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
-                    "quote": verdict["conflicting_quote"] or cand["content"],
-                    "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
-                    "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by, "hunkId": h["id"],
-                }
+            near += [(float(sims[i]), h, others[int(i)]) for i in np.argsort(-sims)[:3] if sims[i] >= prm["conflict_sim"]]
+    for sim, h, cand in sorted(near, key=lambda p: -p[0]):
+        late = late or time.monotonic() > deadline
+        if late or h["newContent"].strip() == cand["content"].strip() or topical_overlap(h["newContent"], cand["content"]) < 0.25:
+            continue
+        a = {"doc": doc_name, "section": h["section"], "text": h["newContent"]}
+        b = {"doc": cand["docName"], "section": cand["section"], "text": cand["content"]}
+        if llm_budget > 0:
+            llm_budget -= 1
+            verdict, by = check_conflict(a, b)
+        else:
+            verdict, by = _rule_conflict(a["text"], b["text"]), "rules"
+        if not verdict["has_conflict"]:
+            unasked += by == "rules" and bool(OLLAMA.llm_model())
+            continue
+        shown = round(sim, 2)  # raw cosine similarity (no rescaling)
+        prev = conflicts.get(cand["id"])
+        if prev and prev["similarity"] >= shown:
+            continue
+        conflicts[cand["id"]] = {
+            "id": f"cf-{uuid.uuid4().hex[:16]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
+            "quote": verdict["conflicting_quote"] or cand["content"],
+            "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
+            "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by, "hunkId": h["id"],
+        }
     conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:MAX_CONFLICTS]
     scan_note = (f"{MAX_CONFLICTS} von {len(conflicts)} Konflikt(en) gezeigt · " if len(conflicts) > MAX_CONFLICTS else "") + (
-        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "")
+        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "") + (f"{unasked} ähnliche Stelle(n) nur nach Regeln verglichen, nicht von der KI · " if unasked else "")
     lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
     if lowered:  # more people could read it after the merge: only an override with a reason releases it
         was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
