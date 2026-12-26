@@ -330,6 +330,11 @@ danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff 
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
 bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
+
+Eingescannte Seiten kann das System nicht lesen. Sind nur einzelne Seiten eines PDFs Bilder, nennt der Entwurf ihre Nummern vor der
+Freigabe und im Audit-Log; ein ganz eingescanntes PDF wird abgelehnt. Abhilfe: das PDF vorher mit einer Texterkennung (OCR) behandeln.
+Bilder in Word-Dateien meldet das System nicht.
+
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten, zu groß), wird einmal
 verarbeitet, einmal als `INBOX_FAILED` ins Audit-Log geschrieben und erst nach einer Änderung der Datei erneut versucht;
 im Sync-Bericht steht sie weiter unter „failed“. Vorübergehende Fehler (5xx, etwa Ollama nicht erreichbar; 409, Live-Version

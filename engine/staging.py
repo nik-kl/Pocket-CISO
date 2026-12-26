@@ -601,10 +601,12 @@ def stage_document(
     require_models()  # never import without the configured judge (conflict scan, injection stage 2) or embedding model
 
     t = time.perf_counter()
-    doc_title, chunks, total, n, start = text if isinstance(text, Split) else split_text(text)
+    doc_title, chunks, total, n, start, scans = text if isinstance(text, Split) else split_text(text)
     if not chunks:
-        raise ApiError(422, "EMPTY_DOCUMENT", "Im Dokument wurde kein auswertbarer Text gefunden.")
-    removed = {"removedLines": n} if n else {}  # page furniture left out of the sections, never silently
+        raise ApiError(422, "EMPTY_DOCUMENT", "Das PDF ist eingescannt und enthält nur Bilder. Bitte zuerst eine Texterkennung (OCR) ausführen." if scans else "Im Dokument wurde kein auswertbarer Text gefunden.")
+    removed: dict[str, Any] = {"removedLines": n} if n else {}  # page furniture left out of the sections, never silently
+    if scans:
+        removed["scannedPages"] = scans
     lat["chunking"] = int((time.perf_counter() - t) * 1000)
 
     db = read_db()
@@ -669,8 +671,9 @@ def stage_document(
         db["staged_diffs"].append(diff)
         gone = diff["removedChunkIds"]
         drop_note = f"; {len(gone)} entfallen: {', '.join(gone[:10])}" if gone else ""  # ids, no headings: L2 reads the audit
+        scan_note = f"; nicht gelesen, weil eingescannt: Seite {', '.join(map(str, scans))}" if scans else ""
         append_audit(db, actor["email"], actor["role"], "POLICY_STAGED", doc_name, "SUCCESS",
-                     f"{len(diff['hunks'])} Abschnitt(e), {len(diff['conflicts'])} Konflikt(e), SHA-256 {diff['sha256'][:12]}…, Engine {label}{drop_note}")
+                     f"{len(diff['hunks'])} Abschnitt(e), {len(diff['conflicts'])} Konflikt(e), SHA-256 {diff['sha256'][:12]}…, Engine {label}{drop_note}{scan_note}")
         if connector:
             _record_connector_ingest(db, connector, doc_name, diff)
         write_db(db)

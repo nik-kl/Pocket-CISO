@@ -41,7 +41,9 @@ if __name__ == "__main__":
     _limit(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
     try:
         data = sys.stdin.buffer.read()
-        answer = {"split": split_document(data.decode("utf-8", "surrogatepass") if sys.argv[1] == "-" else parse_document(sys.argv[1], data))}
+        scans: list[int] = []
+        text = data.decode("utf-8", "surrogatepass") if sys.argv[1] == "-" else parse_document(sys.argv[1], data, scans)
+        answer = {"split": split_document(text)._replace(scans=scans)}
     except ApiError as e:
         answer = {"error": [e.status, e.code, e.error]}
     except MemoryError:  # the machine is short of memory: not the fault of the file

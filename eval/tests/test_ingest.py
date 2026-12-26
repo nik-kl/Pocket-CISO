@@ -387,6 +387,48 @@ def ruled_pdf(story_of) -> bytes:
     return buf.getvalue()
 
 
+def scanned_pdf(*pages: str) -> bytes:
+    """One page per entry: "" is a scan, "+…" a scan with that text on it, anything else a page of text."""
+    import io
+    from PIL import Image
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
+
+    buf = io.BytesIO()
+    c = Canvas(buf, pagesize=A4)
+    for page in pages:
+        if page[:1] in ("", "+"):
+            c.drawImage(ImageReader(Image.new("L", (60, 85), 200)), 0, 0, *A4)
+        for n, line in enumerate(page.lstrip("+").split("\n")):
+            c.drawString(60, 760 - 16 * n, line)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+class ScannedPages(unittest.TestCase):
+    RULE = "1 Zutritt\nBesucher tragen im gesamten Betrieb einen Ausweis und werden begleitet."
+    OCR = "+2 Schluessel\n" + "Schluessel werden nur gegen Unterschrift ausgegeben und jeden Abend zurueckgegeben.\n" * 2
+
+    def test_pages_that_are_pictures_are_named(self) -> None:
+        fresh_db([])
+        split = rag.parse_upload("Haus.pdf", scanned_pdf(self.RULE, "", "+Seite 3", self.OCR, " "))
+        self.assertEqual(split.scans, [2, 3])  # a scan with a text layer was read, a blank page holds nothing
+        self.assertIn("Unterschrift", " ".join(c["content"] for c in split.chunks))
+        out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=split, min_role="L1")
+        self.assertEqual(out["diff"]["scannedPages"], [2, 3])
+        self.assertIn("Seite 2, 3", rag.read_db()["audit_logs"][-1]["detail"])
+        self.assertNotIn("scannedPages", rag.stage_document(token("L2"), doc_name="Hof.pdf", text=rag.parse_upload("Hof.pdf", scanned_pdf(self.RULE)), min_role="L1")["diff"])
+
+    def test_a_document_of_pictures_only_says_what_to_do(self) -> None:
+        fresh_db([])
+        with self.assertRaises(rag.ApiError) as ctx:
+            rag.stage_document(token("L2"), doc_name="Scan.pdf", text=rag.parse_upload("Scan.pdf", scanned_pdf("", "")), min_role="L1")
+        self.assertEqual(ctx.exception.code, "EMPTY_DOCUMENT")
+        self.assertIn("OCR", ctx.exception.error)
+
+
 def _grid(data, widths, repeat=1, spans=()):
     from reportlab.lib import colors
     from reportlab.platypus import Table, TableStyle

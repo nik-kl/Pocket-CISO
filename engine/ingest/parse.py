@@ -69,7 +69,9 @@ def _check_zip_budget(data: bytes) -> None:
         raise ApiError(413, "DOCX_TOO_LARGE", "DOCX hat zu viele Elemente. Bitte das Dokument teilen.")
 
 
-def parse_document(filename: str, data: bytes) -> str:
+def parse_document(filename: str, data: bytes, scans: list[int] | None = None) -> str:
+    """`scans` receives the numbers of the PDF pages that are pictures: what they say is not in the text."""
+    scans = [] if scans is None else scans
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise ApiError(415, "UNSUPPORTED_TYPE", f"Dateityp {ext or '?'} nicht unterstützt (erlaubt: .pdf, .docx, .md, .txt).")
@@ -93,9 +95,11 @@ def parse_document(filename: str, data: bytes) -> str:
                 raise ApiError(413, "PDF_TOO_LONG", f"PDF hat {len(reader.pages)} Seiten, höchstens {MAX_PDF_PAGES} werden verarbeitet. Bitte das Dokument teilen.")
             pages = reader.pages
             try:
-                return PAGE_BREAK.join(_plumber_pages(data, pages))
+                return PAGE_BREAK.join(_plumber_pages(data, pages, scans))
             except Exception:  # noqa: BLE001 — pdfplumber failed on this file: pypdf layout heuristics for every page
-                return PAGE_BREAK.join(_pdf_page_text(p) for p in pages)
+                texts = [_pdf_page_text(p) for p in pages]
+                scans[:] = [n for n, text in enumerate(texts, start=1) if not text.strip()]
+                return PAGE_BREAK.join(texts)
         except (ApiError, MemoryError):
             raise
         except Exception as e:  # noqa: BLE001
@@ -461,7 +465,13 @@ def _md_table(header: list[str], body: list[list[str]]) -> list[str]:
     return ["", *(["| " + " | ".join(header) + " |", "|" + "---|" * len(header)] if header else [])] + ["| " + " | ".join(r) + " |" for r in body] + [""]
 
 
-def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
+def _is_scan(page: Any, words: list[dict[str, Any]]) -> bool:
+    """A page that is mostly picture and has at most a stamp or page number as text. A scan with a text layer (OCR) has words."""
+    covered = sum((i["x1"] - i["x0"]) * (i["bottom"] - i["top"]) for i in page.images)
+    return covered > 0.5 * float(page.width * page.height) and sum(len(w["text"]) for w in words) < 100
+
+
+def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int]) -> list[str]:
     import pdfplumber
 
     out: list[str] = []
@@ -471,6 +481,8 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any]) -> list[str]:
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
             tables, words = [], page.extract_words()
+            if _is_scan(page, words):
+                scans.append(n + 1)
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
                 rows = _table_rows(raw, _spans_down(t))

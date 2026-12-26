@@ -125,6 +125,7 @@ export interface StagedDiff {
   submitted?: Submitted; // in the store only, for a new comparison
   conflicts: Conflict[];
   removedLines?: number; // see StageStats
+  scannedPages?: number[]; // PDF pages that are pictures: what they say is not in this draft
 }
 
 export type AuditStatus = "SUCCESS" | "FAILED" | "DENIED" | "INFO";
