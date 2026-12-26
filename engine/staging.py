@@ -505,7 +505,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     t = time.perf_counter()
     others = [c for c in visible if c["docName"] not in base_docs and c["id"] in vecs]
     conflicts: dict[str, dict[str, Any]] = {}
-    llm_budget, deadline, late = 8, time.monotonic() + CONFLICT_SCAN_S, False
+    llm_budget, deadline, late, unasked = 8, time.monotonic() + CONFLICT_SCAN_S, False, 0
     if others:
         mat = np.stack([vecs[c["id"]] for c in others])
         for h in hunks:
@@ -523,6 +523,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
                 else:
                     verdict, by = _rule_conflict(a["text"], b["text"]), "rules"
                 if not verdict["has_conflict"]:
+                    unasked += by == "rules" and a["text"].strip() != b["text"].strip() and bool(OLLAMA.llm_model())  # no call left, or no usable reply
                     continue
                 shown = round(sim, 2)  # raw cosine similarity (no rescaling)
                 prev = conflicts.get(cand["id"])
@@ -536,7 +537,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
                 }
     conflict_list = sorted(conflicts.values(), key=lambda c: -c["similarity"])[:MAX_CONFLICTS]
     scan_note = (f"{MAX_CONFLICTS} von {len(conflicts)} Konflikt(en) gezeigt · " if len(conflicts) > MAX_CONFLICTS else "") + (
-        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "")
+        "Konfliktsuche unvollständig (Zeitgrenze) · " if late else "") + (f"{unasked} ähnliche Stelle(n) nur nach Regeln verglichen, nicht von der KI · " if unasked else "")
     lowered = [h for h in hunks if h["oldMinRole"] and ROLE_RANK[h["minRole"]] < ROLE_RANK[h["oldMinRole"]]]
     if lowered:  # more people could read it after the merge: only an override with a reason releases it
         was = max((h["oldMinRole"] for h in lowered), key=ROLE_RANK.__getitem__)
