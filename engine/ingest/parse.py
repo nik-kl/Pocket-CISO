@@ -5,9 +5,11 @@ import html
 import io
 import itertools
 import logging
+import math
 import re
 import unicodedata
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -553,6 +555,98 @@ def _mark_unread(page: Any) -> bool:
     return len(found) > marks
 
 
+def _angle(c: dict[str, Any]) -> int:
+    """Direction the text runs in, in degrees against the clock. 0 too for a slightly crooked scan."""
+    a = round(math.degrees(math.atan2(c["matrix"][1], c["matrix"][0]))) % 360
+    near = round(a / 90) * 90
+    return near % 360 if abs(a - near) <= 10 else a
+
+
+def _set_upright(page: Any, angle: int) -> Any:
+    from pdfplumber.page import Page
+
+    obj = page.page_obj
+    obj.rotate = (page.rotation + angle) % 360
+    obj.attrs = {**obj.attrs, "Rotate": obj.rotate}
+    return Page(page.pdf, obj, page.page_number, page.initial_doctop)
+
+
+def _take_turned(page: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Takes turned text out of the page → its lines in reading order: text, centre (x, y), angle, position along (start, end) and
+    across the reading direction, size. True: letters that each stand at an angle of their own (text on a curve) have no order that
+    is certain, "\ufffd" stands for them."""
+    groups: dict[int, list[tuple[float, float, float, dict[str, Any]]]] = {}
+    for c in page.chars:
+        if angle := _angle(c):
+            a, b, _, _, e, f = c["matrix"]
+            scale = math.hypot(a, b) or 1.0
+            start, wide = (e * a + f * b) / scale, abs(c["adv"]) * scale
+            cos, sin = abs(a) / scale, abs(b) / scale  # the box of a turned letter → its font size
+            c["size"] = (c["width"] - wide * cos) / sin if sin > cos else (c["height"] - wide * sin) / cos
+            groups.setdefault(angle, []).append(((f * a - e * b) / scale, start, start + wide, c))
+    if not groups:
+        return [], False
+    page.objects["char"] = [c for c in page.chars if not _angle(c)]
+    lines: list[dict[str, Any]] = []
+    single: list[dict[str, Any]] = []
+    for angle, chars in groups.items():
+        rows: list[list[tuple[float, float, float, dict[str, Any]]]] = []
+        for x in sorted(chars, key=lambda x: -x[0]):
+            if rows and rows[-1][-1][0] - x[0] <= 0.3 * x[3]["size"]:
+                rows[-1].append(x)
+            else:
+                rows.append([x])
+        for row in rows:
+            row.sort(key=lambda x: x[1])
+            pieces: list[list[tuple[float, float, float, dict[str, Any]]]] = []
+            for x in row:
+                if pieces and x[1] - pieces[-1][-1][2] <= 1.5 * x[3]["size"]:
+                    pieces[-1].append(x)
+                else:
+                    pieces.append([x])
+            for piece in pieces:
+                text, end = "", piece[0][1]
+                for _, start, stop, c in piece:
+                    text += (" " if start - end > 0.2 * c["size"] else "") + ("\ufffd" if CID.fullmatch(c["text"]) else c["text"])
+                    end = stop
+                if not (text := " ".join(text.split())):
+                    continue
+                cs = [x[3] for x in piece]
+                line = {"text": text, "x": (min(c["x0"] for c in cs) + max(c["x1"] for c in cs)) / 2, "angle": angle, "across": piece[0][0],
+                        "y": (min(c["top"] for c in cs) + max(c["bottom"] for c in cs)) / 2, "start": piece[0][1], "end": end, "size": cs[0]["size"]}
+                (single if angle % 90 and len(text) == 1 else lines).append(line)
+    if len(single) > 2:
+        lines.append({**single[0], "text": "\ufffd"})
+        return lines, True
+    return lines + single, False
+
+
+def _turned_in_cells(table: Any, raw: list[list[str | None]], turned: list[dict[str, Any]]) -> set[int]:
+    """Adds turned lines to the cells of `raw` they stand in (column heads) → ids of these lines."""
+    placed: set[int] = set()
+    x0, top, x1, bottom = table.bbox
+    for ln in turned:
+        if x0 < ln["x"] < x1 and top < ln["y"] < bottom:
+            for i, row in enumerate(table.rows):
+                k = next((k for k, c in enumerate(row.cells) if c and c[0] <= ln["x"] <= c[2] and c[1] <= ln["y"] <= c[3]), None)
+                if k is not None:
+                    raw[i][k] = f"{raw[i][k] or ''}\n{ln['text']}".strip()
+                    placed.add(id(ln))
+                    break
+    return placed
+
+
+def _turned_text(lines: list[dict[str, Any]]) -> str:
+    """Turned lines outside of tables, below the text of the page: lines close to each other are a paragraph."""
+    out, last = "", None
+    for ln in lines:
+        near = last and ln["angle"] == last["angle"] and 0 < last["across"] - ln["across"] < 1.8 * ln["size"] and \
+            ln["start"] < last["end"] and last["start"] < ln["end"]
+        out += ("\n" if near else "\n\n") + ln["text"]
+        last = ln
+    return out
+
+
 def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
     """The text of the marked characters, a piece for each run of neighbours; blanks between them belong to it."""
     out, text, on = [], "", False
@@ -574,26 +668,36 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
-            unknown = _mark_unread(page)
+            angles = Counter(_angle(c) for c in page.chars if c["text"].strip())
+            most = max(angles, key=angles.__getitem__, default=0)
+            if most in (90, 180, 270) and angles[most] > angles.total() / 2:  # the page lies on its side: read it from there
+                page.close()
+                page = pdf.pages[n] = _set_upright(page, most)
+            scan = _is_scan(page, page.extract_words())
+            turned, unsafe = _take_turned(page)
+            unknown = _mark_unread(page) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
             if unknown:
                 unread.append(n + 1)
             marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
             tables, words = [], page.extract_words()
-            if _is_scan(page, words):
+            if scan:
                 scans.append(n + 1)
             for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
                 raw = t.extract()
+                placed = _turned_in_cells(t, raw, turned)
                 rows = _table_rows(raw, _spans_down(t))
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
                 if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
                     continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
+                turned = [ln for ln in turned if id(ln) not in placed]
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                own = unknown or any(marked_up) or _has_form_text(page)  # what pypdf does not know or leaves out
-                out.append(_columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page))
+                own = unknown or any(marked_up) or angles.total() > angles[0] or _has_form_text(page)  # what pypdf does not know or leaves out
+                text = _columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page)
+                out.append(text + _turned_text(turned))
                 prev = None
                 continue
             parts: list[str] = []
@@ -618,7 +722,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
             if below.strip():
                 parts.append(below)
                 prev = None  # running text after the table: the next page's table is a new one
-            out.append("\n".join(parts))
+            out.append("\n".join(parts) + _turned_text(turned))
     return [re.sub("\ufffd(?: ?\ufffd)+", "\ufffd", t) for t in out]
 
 

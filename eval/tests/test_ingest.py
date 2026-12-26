@@ -1214,3 +1214,52 @@ class NothingGetsLost(unittest.TestCase):
             self.assertIn(step, steps)
         self.assertEqual(text("1. Schlüssel abgeben", "2. Marke abgeben"), "Schlüssel abgeben. Marke abgeben.")  # a list as before
         self.assertEqual(text("1. 24 Stunden Frist", "2. 12 Stunden Frist"), "24 Stunden Frist. 12 Stunden Frist.")
+
+    @staticmethod
+    def turned(c, x: float, y: float, angle: float, *lines: str) -> None:
+        c.saveState()
+        c.translate(x, y)
+        c.rotate(angle)
+        for n, line in enumerate(lines):
+            c.drawString(0, -13 * n, line)
+        c.restoreState()
+
+    def test_turned_column_heads(self) -> None:
+        for angle, x, y in ((90, 0, 645), (-90, -8, 715)):
+            def draw(c) -> None:
+                c.grid([60, 260, 300, 340], [600, 620, 640, 720])
+                self.turned(c, 278 + x, y, angle, "Vertrau-", "lichkeit") if angle > 0 else self.turned(c, 290 + x, y, angle, "Vertrau-", "lichkeit")
+                self.turned(c, 325 + x, y, angle, "Integritaet")
+                for px, py, t in ((64, 660, "Bedrohung"), (64, 625, "Diebstahl"), (264, 625, "ja"), (304, 625, "nein"), (64, 605, "Brand"), (264, 605, "nein"), (304, 605, "ja")):
+                    c.drawString(px, py, t)
+
+            self.assertIn("Bedrohung: Diebstahl | Vertraulichkeit: ja | Integritaet: nein.", self.text(self.read(draw)), angle)
+
+    def test_turned_text_beside_the_page(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                self.turned(c, 30, 300, 90, "Fassung 4 der Betriebsleitung")
+                self.turned(c, 200, 300, 45, "ENTWURF")
+                self.turned(c, 400, 500, 180, "Notausgang freihalten")
+                c.drawString(60, 700, f"Regel {'ABC'[n]} gilt im ganzen Haus.")
+            return draw
+
+        text = self.text(self.read(*(page(n) for n in range(3))))
+        for part in ("Fassung 4 der Betriebsleitung", "ENTWURF", "Notausgang freihalten"):
+            self.assertEqual(text.count(part), 1, part)
+        self.assertIn("Regel C gilt im ganzen Haus.", text)
+
+    def test_a_page_that_lies_on_its_side(self) -> None:
+        def draw(c) -> None:  # below the upright rule of the test: most of the page is turned
+            c.saveState()
+            c.translate(560, 60)
+            c.rotate(90)
+            c.grid([0, 200, 400, 600], [300, 330, 360, 390])
+            for y, row in ((370, ("Ort", "Regel fuer Besucher", "Frist der Meldung")), (340, ("Lager Nord", "Zutritt nur mit Ausweis", "24 Stunden")), (310, ("Lager Sued", "Zutritt nur mit Begleitung", "48 Stunden"))):
+                for x, t in zip((5, 205, 405), row):
+                    c.drawString(x, y, t)
+            c.restoreState()
+
+        text = self.text(self.read(draw))
+        self.assertIn("Ort: Lager Sued | Regel fuer Besucher: Zutritt nur mit Begleitung | Frist der Meldung: 48 Stunden.", text)
+        self.assertIn("Besucher tragen im gesamten Betrieb einen Ausweis", text)
