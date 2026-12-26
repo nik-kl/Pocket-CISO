@@ -299,13 +299,13 @@ Alte Fassungen liest nur L3, auch wenn der Text früher für L1 galt. Zurückzie
 Das Dokument ist danach sofort in keiner Antwort mehr. Wieder in Kraft setzen: neu einreichen und freigeben. Liegt die Datei
 unverändert im Eingangsordner, wird sie nicht erneut eingereicht; eine geänderte Datei schon, dann als neues Dokument.
 
-Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ersetzt …“ oder „Eigenes Dokument“.
+Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ja, es ist die neue Fassung“ oder „Nein, es ist ein eigenes Dokument“.
 
 Ein Dokument mit gleichem oder ähnlichem Namen behält die letzte Leserolle als Untergrenze: Darunter gibt L3 es nur mit Begründung frei.
 
-**Regelmäßige Prüfung:** Ein Dokument, das seit 12 Monaten weder neu freigegeben noch bestätigt wurde, trägt unter „Bestand & Audit“ den Hinweis „Prüfung fällig“ (sichtbar ab L2). L3 öffnet es und wählt „Geprüft, gilt weiter“, zieht es zurück oder gibt eine neue Fassung frei. Die Bestätigung steht mit Name und Zeit im Audit-Log. Das Dokument gilt auch mit dem Hinweis weiter.
+**Regelmäßige Prüfung:** Ein Dokument, das seit 12 Monaten weder neu freigegeben noch bestätigt wurde, steht unter „Bestand“ oben bei „Bitte prüfen“ (sichtbar ab L2). L3 öffnet es und wählt „Geprüft, gilt weiter“, zieht es zurück oder gibt eine neue Fassung frei. Die Bestätigung steht mit Name und Zeit im Audit-Log. Das Dokument gilt auch mit dem Hinweis weiter.
 
-In der Oberfläche unter „Bestand & Audit“. Über die Schnittstelle, mit dem Token aus `authenticate`:
+In der Oberfläche unter „Bestand“ im geöffneten Dokument, zurückgezogene unter der Liste. Über die Schnittstelle, mit dem Token aus `authenticate`:
 
 ```bash
 api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$1"; }

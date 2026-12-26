@@ -1,22 +1,31 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, MessageSquareText, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
-import { L1_SESSION, ROLE_RANK, REVIEW_MONTHS, buildTicketPayload, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
-import { Badge, Button, Modal, RowDetail, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { ChevronRight, Printer, Search, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { L1_SESSION, ROLE_META, ROLE_RANK, REVIEW_MONTHS, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type LiveChunk, type OldVersion, type Role, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
+import { BackButton, Badge, Button, Folder, LinkButton, Modal, Note, READERS, Tabs, inputCls, sectionLabel, type BadgeTone } from "./ui-primitives";
 import { AnswerEditor, AnswerList, answerTo, type Draft } from "./ApprovedAnswers";
 import { readableChunk } from "@/lib/plain-text";
+
+type Tab = "docs" | "answers" | "tasks" | "log";
+/** What "Bestand" shows. The page holds it, so other views can link to a document or to the tasks. */
+export interface Place {
+  tab: Tab;
+  doc: string | null; // opened document, only in "docs"
+}
 
 interface Props {
   session: Session;
   snap: Snapshot | null;
   refresh: () => Promise<void>;
   notify: (text: string, tone?: "ok" | "bad" | "info") => void;
+  place: Place;
+  onPlace: (to: Place) => void;
 }
 
 const STATUS_TONE: Record<AuditLog["status"], BadgeTone> = { SUCCESS: "ok", FAILED: "bad", DENIED: "warn", INFO: "neutral" };
-const STATUS_TEXT: Record<AuditLog["status"], string> = { SUCCESS: "erledigt", FAILED: "fehlgeschlagen", DENIED: "verweigert", INFO: "Hinweis" };
+const STATUS_TEXT: Record<AuditLog["status"], string> = { SUCCESS: "Erledigt", FAILED: "Fehlgeschlagen", DENIED: "Verweigert", INFO: "Hinweis" };
 // what the codes of the audit log mean; exports keep the codes, an unknown code is shown as it is
 const ACTION_TEXT: Record<string, string> = {
   ACCESS_DENIED: "Zugriff verweigert", ACCOUNT_ACCEPT: "Kontenliste bestätigt", ACCOUNT_ADD: "Konto angelegt", ACCOUNT_LOCK: "Konto gesperrt", ACCOUNT_RESET: "Neues Startpasswort",
@@ -72,33 +81,38 @@ const bySection = (x: { section: string }, y: { section: string }) => x.section.
 
 const person = (actor: string) => (actor === L1_SESSION.email ? "Ohne Anmeldung" : actor); // L1 has no login: its address is a placeholder
 
-const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
-const td = "border-b border-line px-4 py-2.5 align-top";
+const day = (iso: string) => formatTime(iso).split(",")[0];
 
-type Tab = "chunks" | "audit" | "answers" | "history";
+const rolesOf = (sections: LiveChunk[]) => [...new Set(sections.map((c) => c.minRole))].sort();
+const readers = (roles: Role[]) => roles.map((r, i) => (i ? `teils ${r === "L3" ? "nur CISO" : READERS[r]}` : READERS[r])).join(", ");
 
-// View 3: inspect the Live Vector DB (RBAC-filtered), the hash-chained audit trail and all tickets.
-export default function KnowledgeAndAuditView({ session, snap, refresh, notify }: Props) {
-  const [tab, setTab] = useState<Tab>("chunks");
+const nextReview = (last: string) => {
+  const d = new Date(last);
+  d.setMonth(d.getMonth() + REVIEW_MONTHS);
+  return day(d.toISOString());
+};
+
+const LOG_PAGE = 30;
+
+// View 3: the documents in force (RBAC-filtered), approved answers, tasks and the hash-chained audit log.
+export default function KnowledgeAndAuditView({ session, snap, refresh, notify, place, onPlace }: Props) {
   const [withdraw, setWithdraw] = useState<string | null>(null); // document to withdraw
   const [reason, setReason] = useState("");
   const [query, setQuery] = useState("");
-  const [openDoc, setOpenDoc] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [reader, setReader] = useState<Role | "">("");
   const [resetOpen, setResetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState<"json" | "csv" | "print" | null>(null);
-  const [openTicket, setOpenTicket] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [resolving, setResolving] = useState<string | null>(null);
   const [attestation, setAttestation] = useState<AuditReport | null>(null);
-
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [logLimit, setLogLimit] = useState(LOG_PAGE);
 
   const isCiso = session.role === "L3";
-  const shown: Tab = (tab === "history" || tab === "answers") && !isCiso ? "chunks" : tab; // after a role change
   const privileged = ROLE_RANK[session.role] >= ROLE_RANK.L2;
+  const tab: Tab = (place.tab === "answers" && !isCiso) || !privileged ? "docs" : place.tab; // after a role change
   // Questions arrive from other people, also while this view is open.
   useEffect(() => {
     if (!privileged) return;
@@ -106,22 +120,22 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     const t = setInterval(() => void refresh(), 15_000);
     return () => clearInterval(t);
   }, [privileged, refresh]);
-  const documents = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const all = [...(snap?.chunks ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const byName = new Map<string, typeof all>();
-    for (const c of all) {
-      if (q && ![c.docName, c.section, c.content, c.sha256, c.minRole].some((f) => f.toLowerCase().includes(q))) continue;
-      byName.set(c.docName, [...(byName.get(c.docName) ?? []), c]);
-    }
-    return byName;
-  }, [snap?.chunks, query]);
-  const documentCount = useMemo(() => new Set(snap?.chunks.map((c) => c.docName)).size, [snap?.chunks]);
-  const due = Object.values(snap?.lastReviews ?? {}).filter((at) => reviewDue(at)).length;
-  const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
-  const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse().sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")), [snap?.tickets]); // open ones first
-  const openTickets = tickets.filter((t) => t.status !== "resolved").length;
 
+  const documents = useMemo(() => {
+    const byName = new Map<string, LiveChunk[]>();
+    for (const c of snap?.chunks ?? []) byName.set(c.docName, [...(byName.get(c.docName) ?? []), c]);
+    return [...byName].map(([name, sections]) => ({ name, sections: sections.sort(bySection), roles: rolesOf(sections) })).sort((a, b) => a.name.localeCompare(b.name, "de"));
+  }, [snap?.chunks]);
+  const words = query.trim().toLowerCase();
+  const hit = (c: LiveChunk) => [c.section, c.content, c.sha256].some((f) => f.toLowerCase().includes(words));
+  const found = documents.filter((d) => (!reader || d.roles.includes(reader)) && (!words || d.name.toLowerCase().includes(words) || d.sections.some(hit)));
+  const isDue = (name: string) => reviewDue(snap?.lastReviews?.[name]);
+  const opened = tab === "docs" ? documents.find((d) => d.name === place.doc) : undefined;
+
+  const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
+  const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse(), [snap?.tickets]);
+  const openTickets = tickets.filter((t) => t.status !== "resolved");
+  const solved = tickets.filter((t) => t.status === "resolved");
   const staleAnswers = snap?.approvedAnswers?.filter((a) => a.state === "stale").length;
 
   const reset = async () => {
@@ -149,6 +163,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     setBusy(false);
     if (!r.ok) return notify(r.error, "bad"); // the reason stays in the dialog
     setWithdraw(null);
+    onPlace({ tab: "docs", doc: null });
     notify(`${r.docName} ist nicht mehr in Kraft (${r.withdrawn} Abschnitt${r.withdrawn === 1 ? "" : "e"}).`, "ok");
     await refresh();
   };
@@ -157,7 +172,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     setResolving(t.id);
     const r = await callApi<{ ticket: Ticket; conflictsUpdated: number }>("resolve_ticket", { ticketId: t.id, resolutionNote: notes[t.id] ?? "", reply: replies[t.id] ?? "" }, session.token);
     setResolving(null);
-    if (r.ok) notify(`${t.id} erledigt${r.conflictsUpdated ? ` — ${r.conflictsUpdated} Konflikt(e) als adressiert markiert` : ""}.`, "ok");
+    if (r.ok) notify(`${t.id} erledigt${r.conflictsUpdated ? `, ${r.conflictsUpdated === 1 ? "1 Widerspruch gilt" : `${r.conflictsUpdated} Widersprüche gelten`} als geklärt` : ""}.`, "ok");
     else notify(r.error, "bad");
     await refresh();
   };
@@ -179,261 +194,191 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     await refresh();
   };
 
-  const tabBtn = (id: Tab, label: string, count?: number) => (
-    <button
-      role="tab"
-      aria-selected={shown === id}
-      onClick={() => setTab(id)}
-      className={`-mb-px flex items-center gap-2 border-b-2 px-1 pb-3 text-[13px] font-medium transition-colors ${shown === id ? "border-brand text-fg" : "border-transparent text-faint hover:text-fg"}`}
-    >
-      {label}
-      {count !== undefined && <Badge>{count}</Badge>}
-    </button>
+  const ticket = (t: Ticket) => (
+    <TicketCard
+      key={t.id}
+      ticket={t}
+      note={notes[t.id] ?? ""}
+      onNote={(v) => setNotes((n) => ({ ...n, [t.id]: v }))}
+      reply={replies[t.id] ?? ""}
+      onReply={(v) => setReplies((n) => ({ ...n, [t.id]: v }))}
+      busy={resolving === t.id}
+      onResolve={() => void resolveTicket(t)}
+      onAnswer={isCiso && t.type === "KNOWLEDGE_GAP" ? () => setDraft({ ticket: t, old: answerTo(t, snap?.approvedAnswers) }) : undefined}
+    />
   );
 
-  return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 space-y-4 px-4 pt-6 md:px-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-fg">
-              <Database size={18} className="text-brand-fg" /> Bestand &amp; Audit
-            </h1>
-            <p className="mt-0.5 text-xs text-faint">
-              Stand {snap?.liveVersion ?? "…"} · Für {session.role} lesbar: {snap?.chunks.length ?? 0} von {snap?.totalChunks ?? 0} Abschnitten
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {privileged && (
-              <div className="inline-flex items-center overflow-hidden rounded-lg border border-line-strong bg-canvas text-[13px] shadow-sm">
-                <span className="flex items-center gap-1.5 px-3 py-2 font-medium text-fg">
-                  <FileDown size={14} className="text-brand-fg" /> Audit-Bericht
+  const rows = (title: string, list: typeof documents) => list.length > 0 && (
+    <section className="mt-5">
+      <h2 className="mb-2 text-lg font-semibold">{title} <span className="font-normal text-muted">{list.length}</span></h2>
+      <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-canvas">
+        {list.map((d) => {
+          const inside = words && !d.name.toLowerCase().includes(words) ? d.sections.filter(hit).length : 0;
+          return (
+            <li key={d.name}>
+              <button onClick={() => onPlace({ tab: "docs", doc: d.name })} className={`grid min-h-14 w-full grid-cols-[minmax(0,1fr)_24px] items-center gap-x-5 px-4 py-2.5 text-left -outline-offset-4 hover:bg-raised ${COLS}`}>
+                <span className="[overflow-wrap:anywhere]">
+                  <span className="font-semibold">{d.name}</span>
+                  {inside > 0 && <span className="block text-[15px] text-muted">{inside === 1 ? "1 Abschnitt passt" : `${inside} Abschnitte passen`}</span>}
                 </span>
-                {(["json", "csv"] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    onClick={() => void exportReport(fmt)}
-                    disabled={exporting !== null}
-                    aria-label={`Audit-Bericht herunterladen (${fmt.toUpperCase()})`}
-                    className="flex items-center gap-1 border-l border-line px-3 py-2 font-mono text-xs font-semibold text-muted transition-colors hover:bg-raised hover:text-fg disabled:opacity-50"
-                  >
-                    {exporting === fmt && <Loader2 size={12} className="animate-spin" />} {fmt.toUpperCase()}
-                  </button>
-                ))}
-                <button
-                  onClick={() => void exportReport("print")}
-                  disabled={exporting !== null}
-                  aria-label="Audit-Bericht drucken oder als PDF speichern"
-                  className="flex items-center gap-1.5 border-l border-line px-3 py-2 text-xs font-semibold text-muted transition-colors hover:bg-raised hover:text-fg disabled:opacity-50"
-                >
-                  {exporting === "print" ? <Loader2 size={12} className="animate-spin" /> : <Printer size={12} />} Drucken / PDF
-                </button>
+                <span className="col-start-1 text-base text-muted md:col-start-auto"><span className="md:sr-only">Lesen: </span>{readers(d.roles)}</span>
+                <span className={`col-start-1 text-base md:col-start-auto ${isDue(d.name) ? "font-semibold text-bad" : "text-muted"}`}>
+                  <span className="md:sr-only">{privileged ? "Nächste Prüfung: " : "In Kraft seit: "}</span>
+                  {!privileged ? day(since(d.sections)) : isDue(d.name) ? "Jetzt fällig" : snap?.lastReviews?.[d.name] ? nextReview(snap.lastReviews[d.name]) : ""}
+                </span>
+                <ChevronRight size={20} className="col-start-2 row-span-3 row-start-1 text-muted md:col-start-auto md:row-span-1 md:row-start-auto" aria-hidden />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+
+  const hidden = (snap?.totalChunks ?? 0) - (snap?.chunks.length ?? 0);
+  const at = opened ? documents.indexOf(opened) : -1;
+  return (
+    <div>
+      {opened ? (
+        <div className="max-w-4xl">
+          <BackButton onClick={() => onPlace({ tab: "docs", doc: null })}>Alle Dokumente</BackButton>
+          <Folder testId="document" name={opened.name} onOpen={(name) => onPlace({ tab: "docs", doc: name })}
+            behind={(at > 1 ? [documents[at - 2], documents[at - 1]] : documents.filter((d) => d !== opened).slice(0, 2)).map((d) => d.name)}>
+            <dl className="grid gap-x-8 gap-y-3.5 md:grid-cols-2">
+              <Fact label="Wer darf lesen">{readers(opened.roles)}</Fact>
+              <Fact label="In Kraft seit">{day(since(opened.sections))}</Fact>
+              <Fact label="Freigegeben von">{[...new Set(opened.sections.map((c) => c.approvedBy ?? "unbekannt"))].join(", ")}</Fact>
+              {snap?.lastReviews?.[opened.name] && <Fact label="Nächste Prüfung" bad={isDue(opened.name)}>{isDue(opened.name) ? "Jetzt fällig" : nextReview(snap.lastReviews[opened.name])}</Fact>}
+            </dl>
+            {isDue(opened.name) && (
+              <div className="mt-6 flex flex-col gap-4 rounded-lg bg-bad-soft px-5 py-4 md:flex-row md:items-center md:justify-between">
+                <p>Dieses Dokument wurde seit {REVIEW_MONTHS} Monaten nicht geprüft. Stimmt der Inhalt noch?</p>
+                {isCiso && <Button className="shrink-0" disabled={busy} onClick={() => void confirmReview(opened.name)}>Geprüft, gilt weiter</Button>}
               </div>
             )}
-            {isCiso && snap?.demo && (
-              <Button variant="outline" onClick={() => setResetOpen(true)}>
-                <RotateCcw size={13} /> Demo-Daten zurücksetzen
-              </Button>
+            <h3 className="mb-2.5 mt-7 text-xl font-semibold tracking-tight">Inhalt</h3>
+            <div className="border-t border-line">
+              {opened.sections.map((c) => (
+                <details key={`${c.id}${words}`} open={(!!words && !opened.name.toLowerCase().includes(words) && hit(c)) || opened.sections.length === 1} className="border-b border-line">
+                  <summary className="min-h-12 py-2.5 font-semibold [overflow-wrap:anywhere]">{sectionLabel(c.section)}{opened.roles.length > 1 && <span className="font-normal text-muted"> (Lesen: {READERS[c.minRole]})</span>}</summary>
+                  <p className="whitespace-pre-line pb-4 font-serif text-lg leading-relaxed [overflow-wrap:anywhere]">{readableChunk(c.content)}</p>
+                  {privileged && <p className="pb-4 text-[15px] text-muted [overflow-wrap:anywhere]">Freigegeben am {formatTime(c.updatedAt)}. Prüfsumme (SHA-256): {c.sha256}</p>}
+                </details>
+              ))}
+            </div>
+            {isCiso && (
+              <>
+                <OldVersions key={`${opened.name}${snap?.liveVersion}`} token={session.token} of={opened.name} />
+                <div className="mt-6 flex flex-wrap justify-between gap-x-6 border-t border-line pt-2">
+                  {!isDue(opened.name) && <LinkButton disabled={busy} onClick={() => void confirmReview(opened.name)}>Geprüft, gilt weiter</LinkButton>}
+                  <LinkButton className="!text-bad" onClick={() => { setReason(""); setWithdraw(opened.name); }}>Dokument zurückziehen</LinkButton>
+                </div>
+              </>
             )}
-          </div>
+          </Folder>
         </div>
-        <div role="tablist" className="flex flex-wrap gap-x-6 gap-y-3 whitespace-nowrap border-b border-line">
-          {tabBtn("chunks", "Gültige Dokumente", documentCount)}
-          {tabBtn("audit", "Aufgaben & Audit-Log", privileged ? openTickets : undefined)}
-          {isCiso && tabBtn("answers", "Freigegebene Antworten", staleAnswers || undefined)}
-          {isCiso && tabBtn("history", "Alte Fassungen")}
-        </div>
-      </div>
+      ) : (
+        <>
+          <h1 className="text-[28px] font-semibold leading-tight tracking-tight md:text-[34px]">Bestand</h1>
+          {privileged ? (
+            <div className="mb-6 mt-4">
+              <Tabs label="Bestand" value={tab} onChange={(t) => onPlace({ tab: t, doc: null })} options={[
+                ["docs", "Dokumente"],
+                ...(isCiso ? [["answers", "Antworten", staleAnswers] as const] : []),
+                ["tasks", "Aufgaben", openTickets.length],
+                ["log", "Protokoll"],
+              ]} />
+            </div>
+          ) : <p className="mb-6 mt-2 text-muted">Diese Dokumente sind in Kraft. Aus ihnen kommen die Antworten.</p>}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
-        {shown === "history" && <OldVersions key={snap?.liveVersion} token={session.token} />}
-        {shown === "answers" && <AnswerList session={session} snap={snap} refresh={refresh} notify={notify} onEdit={setDraft} />}
-        {shown === "chunks" && (
-          <div className="animate-fade-in space-y-4">
-            <div className="relative max-w-md">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Dokument, Abschnitt, Inhalt oder Hash suchen …" aria-label="Abschnitte durchsuchen" className={`${inputCls} pl-9`} />
-            </div>
-            {due > 0 && (
-              <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-xs leading-5 text-warn-fg">
-                <CalendarClock size={14} className="mt-0.5 shrink-0" /> {due === 1 ? "1 Dokument wurde" : `${due} Dokumente wurden`} seit {REVIEW_MONTHS} Monaten nicht geprüft.{isCiso ? " Dokument öffnen und bestätigen, zurückziehen oder eine neue Fassung einreichen." : ""}
-              </p>
-            )}
-            <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-              <table className="w-full border-separate border-spacing-0 text-xs">
-                <thead>
-                  <tr>
-                    <th className={th}>Dokument</th>
-                    <th className={th}>Abschnitt</th>
-                    <th className={th}>Lesbar ab</th>
-                    <th className={th}>SHA-256</th>
-                    <th className={th}>Freigegeben am</th>
-                    <th className={th}>Freigegeben von</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {documents.size === 0 && (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Dokumente gefunden.</td></tr>
-                  )}
-                  {[...documents].sort(([a], [b]) => Number(reviewDue(snap?.lastReviews?.[b])) - Number(reviewDue(snap?.lastReviews?.[a]))).map(([name, sections]) => { // due ones first
-                    const last = snap?.lastReviews?.[name];
-                    const open = openDoc === name || !!query.trim(); // a search shows what it found
-                    return (
-                      <Fragment key={name}>
-                        <tr onClick={() => setOpenDoc(openDoc === name ? null : name)} className="cursor-pointer hover:bg-raised/40">
-                          <td className={`${td} font-mono font-medium text-fg`}>
-                            <button aria-expanded={open} className="flex items-center gap-1.5 text-left">
-                              {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />} {name}
-                            </button>
-                            {isCiso && open && (
-                              <div className="mt-2 flex flex-wrap gap-2 font-sans">
-                                <Button variant="outline" disabled={busy} onClick={(e) => { e.stopPropagation(); void confirmReview(name); }}><CheckCircle2 size={13} /> Geprüft, gilt weiter</Button>
-                                <Button variant="outline" onClick={(e) => { e.stopPropagation(); setReason(""); setWithdraw(name); }}><Archive size={13} /> Zurückziehen …</Button>
-                              </div>
-                            )}
-                          </td>
-                          <td className={`${td} text-muted`}>{sections.length === 1 ? "1 Abschnitt" : `${sections.length} Abschnitte`}</td>
-                          <td className={td}>{[...new Set(sections.map((c) => c.minRole))].sort().map((r) => <Badge key={r} tone={roleTone(r)} className="mr-1">{r}</Badge>)}</td>
-                          <td className={td} />
-                          <td className={`${td} whitespace-nowrap text-muted`}>
-                            {formatTime(sections[0].updatedAt)}
-                            {last && last > sections[0].updatedAt && formatTime(last) !== formatTime(sections[0].updatedAt) && !query.trim() && <div className="text-faint">geprüft {formatTime(last)}</div>}
-                            {reviewDue(last) && <div className="mt-1"><Badge tone="warn">Prüfung fällig</Badge></div>}
-                          </td>
-                          <td className={`${td} text-muted`}>{sections[0].approvedBy ?? "—"}</td>
-                        </tr>
-                        {open && [...sections].sort(bySection).map((c) => (
-                          <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}>
-                            <td className={td} />
-                            <td className={`${td} text-muted`}><button aria-expanded={expanded === c.id} className="text-left">{c.section}</button></td>
-                            <td className={td}><Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></td>
-                            <td className={`${td} font-mono text-faint`} title={c.sha256}>{shortHash(c.sha256)}</td>
-                            <td className={`${td} text-muted`}>{formatTime(c.updatedAt)}</td>
-                            <td className={`${td} text-muted`}>{c.approvedBy ?? "—"}</td>
-                          </FragmentRow>
-                        ))}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {session.role === "L1" && (
-              <p className="flex items-center gap-1.5 text-[11px] text-faint">
-                <Lock size={11} /> Abschnitte für höhere Rollen sind ausgeblendet ({(snap?.totalChunks ?? 0) - (snap?.chunks.length ?? 0)} verborgen).
-              </p>
-            )}
-          </div>
-        )}
+          {tab === "docs" && (
+            <>
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-6">
+                <div className="relative md:w-[34rem]">
+                  <Search size={20} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
+                  <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name oder Inhalt suchen" aria-label="Dokumente durchsuchen" className={`${inputCls} !pl-11`} />
+                </div>
+                {privileged && (
+                  <label className="flex items-center gap-2.5">
+                    <span className="shrink-0 text-muted">Wer darf lesen?</span>
+                    <select value={reader} onChange={(e) => setReader(e.target.value as Role | "")} className={inputCls}>
+                      <option value="">Egal</option>
+                      {(["L1", "L2", "L3"] as const).filter((r) => ROLE_RANK[r] <= ROLE_RANK[session.role]).map((r) => <option key={r} value={r}>{READERS[r]}</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
+              {found.length > 0 ? (
+                <p aria-hidden className={`mt-6 hidden gap-x-5 px-4 text-[15px] text-muted md:grid ${COLS}`}><span>Dokument</span><span>Wer darf lesen</span><span>{privileged ? "Nächste Prüfung" : "In Kraft seit"}</span></p>
+              ) : <p className="mt-8 text-muted">{!snap ? "Wird geladen …" : documents.length ? "Kein Dokument passt zu dieser Suche." : "Noch kein Dokument in Kraft."}</p>}
+              {rows("Bitte prüfen", found.filter((d) => isDue(d.name)))}
+              {rows("In Kraft", found.filter((d) => !isDue(d.name)))}
+              {hidden > 0 && <p className="mt-4 text-base text-muted">{hidden === 1 ? "1 weiterer Abschnitt ist" : `${hidden} weitere Abschnitte sind`} für Sie nicht freigegeben.</p>}
+              {isCiso && (
+                <details className="mt-8 border-y border-line">
+                  <summary className="min-h-12 py-2.5 font-semibold">Ersetzte und zurückgezogene Dokumente</summary>
+                  <OldVersions key={snap?.liveVersion} token={session.token} />
+                </details>
+              )}
+              {isCiso && snap?.demo && <LinkButton className="mt-6" onClick={() => setResetOpen(true)}>Demo-Daten zurücksetzen</LinkButton>}
+            </>
+          )}
 
-        {shown === "audit" &&
-          (!privileged ? (
-            <div className="mx-auto max-w-sm space-y-3 py-20 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-surface"><Lock size={20} className="text-faint" /></div>
-              <h2 className="text-base font-semibold text-fg">Audit-Log ab L2</h2>
-              <p className="text-sm leading-6 text-muted">Audit-Log und Aufgaben sehen IT-Administration und CISO. Bitte dort anmelden, wo „Angemeldet als“ steht.</p>
-            </div>
-          ) : (
-            <div className="animate-fade-in space-y-8">
-              <section className="space-y-3">
-                <h2 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
-                  <TicketIcon size={12} /> Aufgaben ({openTickets} offen, {tickets.length} insgesamt)
-                </h2>
-                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-                  <table className="w-full border-separate border-spacing-0 text-xs">
-                    <thead>
-                      <tr><th className={th}>Nummer</th><th className={th}>Typ</th><th className={`${th} min-w-48`}>Titel</th><th className={th}>Erstellt von</th><th className={th}>Zeitpunkt</th><th className={th}>Status</th></tr>
-                    </thead>
-                    <tbody>
-                      {tickets.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-faint">Noch keine Aufgaben.</td></tr>}
-                      {tickets.map((t) => (
-                        <Fragment key={t.id}>
-                          <tr
-                            onClick={() => setOpenTicket(openTicket === t.id ? null : t.id)}
-                            className="cursor-pointer hover:bg-raised/40"
-                          >
-                            <td className={`${td} font-mono font-medium text-fg`}>
-                              <button aria-expanded={openTicket === t.id} className="flex items-center gap-1.5">
-                                {openTicket === t.id ? <ChevronDown size={12} className="text-faint" /> : <ChevronRight size={12} className="text-faint" />}
-                                {t.id}
-                              </button>
-                              <div className="pl-[18px] font-normal text-faint">{t.queue}</div>
-                            </td>
-                            <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type === "POLICY_SYNC" ? "Widerspruch" : t.title.startsWith("Antwort prüfen") ? "Falsche Antwort?" : "Offene Frage"}</Badge></td>
-                            <td className={td}>
-                              <div className="text-fg">{t.title}</div>
-                              <div className="mt-0.5 max-w-md text-faint">{t.description}</div>
-                            </td>
-                            <td className={`${td} text-muted`}>{person(t.createdBy)}</td>
-                            <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(t.createdAt)}</td>
-                            <td className={td}><Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "erledigt" : "offen"}</Badge></td>
-                          </tr>
-                          {openTicket === t.id && (
-                            <tr>
-                              <RowDetail span={6}>
-                                <TicketDetail
-                                  ticket={t}
-                                  demo={!!snap?.demo}
-                                  note={notes[t.id] ?? ""}
-                                  onNote={(v) => setNotes((n) => ({ ...n, [t.id]: v }))}
-                                  reply={replies[t.id] ?? ""}
-                                  onReply={(v) => setReplies((n) => ({ ...n, [t.id]: v }))}
-                                  busy={resolving === t.id}
-                                  onResolve={() => void resolveTicket(t)}
-                                  onAnswer={isCiso && t.type === "KNOWLEDGE_GAP" ? () => setDraft({ ticket: t, old: answerTo(t, snap?.approvedAnswers) }) : undefined}
-                                />
-                              </RowDetail>
-                            </tr>
-                          )}
-                        </Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+          {tab === "answers" && <AnswerList session={session} snap={snap} refresh={refresh} notify={notify} onEdit={setDraft} />}
 
-              <section className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Audit-Log (neueste zuerst)</h2>
-                  {snap?.integrity && (
-                    snap.integrity.valid ? (
-                      <Badge tone="ok"><ShieldCheck size={11} /> Hash-Kette verifiziert · {snap.integrity.entries} Einträge</Badge>
-                    ) : (
-                      <Badge tone="bad"><ShieldAlert size={11} /> Manipulation erkannt bei {snap.integrity.brokenAt}</Badge>
-                    )
-                  )}
-                </div>
-                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-                  <table className="w-full border-separate border-spacing-0 text-xs">
-                    <thead>
-                      <tr>
-                        <th className={th}>Zeitpunkt</th><th className={th}>Wer</th><th className={th}>Aktion</th><th className={th}>Ziel</th><th className={th}>Status</th><th className={th}>Hash</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {audit.map((a) => (
-                        <tr key={a.id} className="hover:bg-raised/40">
-                          <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(a.timestamp)}</td>
-                          <td className={td}>
-                            <div className="text-fg">{person(a.actor)}</div>
-                            <Badge tone={roleTone(a.role)} className="mt-1">{a.role}</Badge>
-                          </td>
-                          <td className={td}>
-                            <div className="font-medium text-fg" title={a.action}>{ACTION_TEXT[a.action] ?? a.action}</div>
-                            {a.detail && <div className="mt-0.5 max-w-xs break-words text-faint">{a.detail}</div>}
-                          </td>
-                          <td className={`${td} text-muted`}>{a.target}</td>
-                          <td className={td}><Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge></td>
-                          <td className={`${td} font-mono text-faint`} title={a.hash ? `${a.id}\nprev: ${a.prevHash}\n${a.hash}` : a.id}>{a.hash ? shortHash(a.hash) : "–"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+          {tab === "tasks" && (
+            <div className="max-w-4xl">
+              <p className="text-muted">Widersprüche und offene Fragen, die jemand klären muss.</p>
+              {!openTickets.length && <p className="mt-6">Nichts offen.</p>}
+              <ul className="mt-5 grid gap-3">{openTickets.map(ticket)}</ul>
+              {solved.length > 0 && (
+                <details className="mt-8 border-y border-line">
+                  <summary className="min-h-12 py-2.5 font-semibold">Erledigt <span className="font-normal text-muted">{solved.length}</span></summary>
+                  <ul className="grid gap-3 pb-5 pt-1">{solved.map(ticket)}</ul>
+                </details>
+              )}
             </div>
-          ))}
-      </div>
+          )}
+
+          {tab === "log" && (
+            <div className="max-w-4xl">
+              <p className="text-muted">Jede Entscheidung mit Zeitpunkt und Person, neueste zuerst.</p>
+              {snap?.integrity && (
+                <Note tone={snap.integrity.valid ? "ok" : "bad"} className="mt-4">
+                  {snap.integrity.valid ? `Unverändert: Alle ${snap.integrity.entries} Einträge passen zusammen (Hash-Kette geprüft).` : `Achtung: Das Protokoll wurde verändert, zuerst bei Eintrag ${snap.integrity.brokenAt}.`}
+                </Note>
+              )}
+              <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1">
+                <Button variant="outline" onClick={() => void exportReport("print")} disabled={exporting !== null}>Audit-Bericht drucken oder als PDF</Button>
+                {(["csv", "json"] as const).map((fmt) => (
+                  <LinkButton key={fmt} onClick={() => void exportReport(fmt)} disabled={exporting !== null} aria-label={`Audit-Bericht herunterladen (${fmt.toUpperCase()})`}>{fmt === "csv" ? "Für Excel (CSV)" : "Rohdaten (JSON)"}</LinkButton>
+                ))}
+              </div>
+              <ul className="mt-6 divide-y divide-line rounded-lg border border-line bg-canvas">
+                {audit.slice(0, logLimit).map((a) => (
+                  <li key={a.id} className="px-5 py-3.5 [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                      <strong className="font-semibold" title={a.action}>{ACTION_TEXT[a.action] ?? a.action}</strong>
+                      {a.status !== "SUCCESS" && <Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge>}
+                    </div>
+                    <p>{a.target}</p>
+                    <p className="text-base text-muted">{formatTime(a.timestamp)}, {person(a.actor)}{a.role !== "SYSTEM" && a.role !== "L1" && ` (${ROLE_META[a.role].label})`}</p>
+                    {(a.detail || a.hash) && (
+                      <details>
+                        <summary className="min-h-11 py-2 text-base font-semibold text-brand">Einzelheiten</summary>
+                        <p className="pb-2 text-base text-muted">{a.detail}</p>
+                        {a.hash && <p className="pb-2 text-[15px] text-muted">Eintrag {a.id}<br />Prüfsumme: {a.hash}<br />Vorheriger Eintrag: {a.prevHash}</p>}
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {audit.length > logLimit ? <Button variant="outline" className="mt-4" onClick={() => setLogLimit((n) => n + LOG_PAGE)}>Ältere anzeigen</Button>
+                : (snap?.auditTotal ?? 0) > audit.length && <p className="mt-4 text-base text-muted">Hier stehen die letzten {audit.length} von {snap!.auditTotal} Einträgen. Alle stehen im Audit-Bericht.</p>}
+            </div>
+          )}
+        </>
+      )}
 
       {draft && isCiso && <AnswerEditor draft={draft} session={session} snap={snap} refresh={refresh} notify={notify} onClose={() => setDraft(null)} />}
       {attestation && <AttestationSheet report={attestation} onClose={() => setAttestation(null)} />}
@@ -444,19 +389,20 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
         onClose={() => setWithdraw(null)}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setWithdraw(null)}>Abbrechen</Button>
+            <Button variant="outline" onClick={() => setWithdraw(null)}>Abbrechen</Button>
             <Button variant="danger" onClick={doWithdraw} disabled={busy || reason.trim().length < 10}>
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <Archive size={14} />} Zurückziehen
+              Zurückziehen
             </Button>
           </>
         }
       >
         <p>
-          <span className="break-all font-mono text-fg">{withdraw}</span> gilt danach nicht mehr und kommt in keiner Antwort mehr vor, mit allen Abschnitten.
-          Der Text bleibt unter „Alte Fassungen“ für L3 lesbar. Wieder in Kraft setzen heißt: neu einreichen und freigeben.
+          <strong className="font-semibold [overflow-wrap:anywhere]">{withdraw}</strong> gilt danach nicht mehr und kommt in keiner Antwort mehr vor, mit allen Abschnitten.
+          Der CISO kann den Text weiter unter „Ersetzte und zurückgezogene Dokumente“ lesen. Wieder in Kraft setzen heißt: neu einreichen und freigeben.
         </p>
-        <label className="block text-xs text-faint" htmlFor="withdraw-reason">Begründung (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)</label>
+        <label className="block font-semibold" htmlFor="withdraw-reason">Begründung, mindestens 10 Zeichen</label>
         <textarea id="withdraw-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} className={inputCls} placeholder="z. B. Ersetzt durch die Konzernrichtlinie vom 1. Januar." />
+        <p className="text-base text-muted">Steht danach im Protokoll. IT und CISO können sie lesen.</p>
       </Modal>
 
       <Modal
@@ -465,41 +411,33 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
         onClose={() => setResetOpen(false)}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setResetOpen(false)}>Abbrechen</Button>
+            <Button variant="outline" onClick={() => setResetOpen(false)}>Abbrechen</Button>
             <Button variant="danger" onClick={reset} disabled={busy}>Zurücksetzen</Button>
           </>
         }
       >
-        <p>Setzt Live-Chunks, Staging-Queue und Tickets auf den Seed-Zustand zurück und startet eine neue Audit-Hash-Kette. Nur für Demo-Zwecke — außerhalb des Demo-Modus ist der Reset deaktiviert (die Hash-Kette macht Manipulationen erkennbar, verhindert sie aber nicht).</p>
+        <p>Dokumente, Freigaben und Aufgaben sind danach wieder wie am Anfang, und das Protokoll beginnt neu. Das geht nur im Demo-Modus.</p>
       </Modal>
     </div>
   );
 }
 
-// Table row that expands to show the full chunk text.
-function FragmentRow({ children, open, onToggle, content, id }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string }) {
+const COLS = "md:grid-cols-[minmax(0,1fr)_190px_150px_24px]";
+const since = (sections: LiveChunk[]) => sections.reduce((at, c) => (c.updatedAt > at ? c.updatedAt : at), "");
+
+function Fact({ label, bad, children }: { label: string; bad?: boolean; children: ReactNode }) {
   return (
-    <>
-      <tr onClick={onToggle} className="cursor-pointer hover:bg-raised/40">
-        {children}
-      </tr>
-      {open && (
-        <tr>
-          <RowDetail span={6}>
-            <div className="mb-1 font-mono text-[10px] text-faint">Kennung {id}</div>
-            <p className="max-w-3xl whitespace-pre-line text-[13px] leading-6 text-fg">{readableChunk(content)}</p>
-          </RowDetail>
-        </tr>
-      )}
-    </>
+    <div>
+      <dt className="text-[15px] text-muted">{label}</dt>
+      <dd className={`font-semibold [overflow-wrap:anywhere] ${bad ? "text-bad" : ""}`}>{children}</dd>
+    </div>
   );
 }
 
-// Versions that are no longer in force (L3). The text is fetched when a row is opened and dropped with this tab.
-function OldVersions({ token }: { token: string | null }) {
+/** Versions that are no longer in force (L3), all or those that led to one document. The text is fetched when one is opened and dropped with this list. */
+function OldVersions({ token, of }: { token: string | null; of?: string }) {
   const [versions, setVersions] = useState<OldVersion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
   const [texts, setTexts] = useState<Record<string, OldVersion>>({});
 
   useEffect(() => {
@@ -512,116 +450,93 @@ function OldVersions({ token }: { token: string | null }) {
     return () => { current = false; };
   }, [token]);
 
-  const toggle = async (v: OldVersion) => {
-    if (open === v.id) return setOpen(null);
-    setOpen(v.id);
-    setError(null);
+  const load = async (v: OldVersion) => {
     if (texts[v.id] || !v.intact) return;
+    setError(null);
     const r = await callApi<{ versions: OldVersion[] }>("history", { id: v.id }, token);
     if (r.ok) setTexts((t) => ({ ...t, [v.id]: r.versions[0] }));
     else setError(r.error);
   };
 
+  const names = new Set([of]); // newest first: each version found names the one before it
+  const list = versions?.filter((v) => !of || ((names.has(v.docName) || names.has(v.replacedBy ?? "")) && !!names.add(v.docName)));
+  if (of && !list?.length && !error) return null;
   return (
-    <div className="animate-fade-in space-y-4">
-      {error && <p role="alert" className="rounded-lg border border-bad/30 bg-bad/5 p-3 text-[13px] text-bad-fg">{error}</p>}
-      <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-        <table className="w-full border-separate border-spacing-0 text-xs">
-          <thead>
-            <tr><th className={th}>Dokument</th><th className={th}>Gültig bis</th><th className={th}>Grund</th><th className={th}>Beendet von</th><th className={th}>Datei</th></tr>
-          </thead>
-          <tbody>
-            {!versions?.length && (
-              <tr><td colSpan={5} className="px-4 py-10 text-center text-faint">{versions ? "Noch keine alten Fassungen. Sie entstehen, sobald ein Dokument ersetzt oder zurückgezogen wird." : error ? "Nicht geladen." : "Wird geladen …"}</td></tr>
+    <div className={of ? "" : "pb-4"} data-testid="old-versions">
+      {of && <h3 className="mb-2.5 mt-7 text-xl font-semibold tracking-tight">Frühere Fassungen</h3>}
+      {error && <Note tone="bad" role="alert">{error}</Note>}
+      {!list?.length && !error && <p className="text-muted">{versions ? "Noch keine. Sie entstehen, sobald ein Dokument ersetzt oder zurückgezogen wird." : "Wird geladen …"}</p>}
+      {list?.map((v) => (
+        <details key={v.id} className="border-t border-line" onToggle={(e) => e.currentTarget.open && void load(v)}>
+          <summary className="min-h-12 py-2.5 [overflow-wrap:anywhere]">
+            <span className="font-semibold">{v.docName}</span>
+            <span className="text-base text-muted">, {v.cause === "withdrawn" ? "zurückgezogen" : v.replacedBy && v.replacedBy !== v.docName && !of ? `ersetzt durch ${v.replacedBy}` : "ersetzt"} am {day(v.endedAt)} von {v.endedBy}</span>
+          </summary>
+          <div className="pb-5">
+            {!v.intact ? (
+              <Note tone="bad">Die Datei fehlt oder passt nicht mehr zum Protokoll (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</Note>
+            ) : !texts[v.id] ? (
+              <p className="text-muted">{error ? "Nicht geladen." : "Wird geladen …"}</p>
+            ) : !texts[v.id].intact ? (
+              <Note tone="bad">Die Datei wurde inzwischen verändert. Ihr Text wird deshalb nicht gezeigt.</Note>
+            ) : (
+              <>
+                <Badge tone="warn">Gilt nicht mehr</Badge>
+                {[...(texts[v.id].chunks ?? [])].sort(bySection).map((c) => (
+                  <div key={c.id} className="mt-4">
+                    <h4 className="font-semibold">{sectionLabel(c.section)} <span className="font-normal text-muted">(Lesen: {READERS[c.minRole]})</span></h4>
+                    <p className="whitespace-pre-line font-serif [overflow-wrap:anywhere]">{readableChunk(c.content)}</p>
+                  </div>
+                ))}
+              </>
             )}
-            {versions?.map((v) => (
-              <Fragment key={v.id}>
-                <tr onClick={() => void toggle(v)} className="cursor-pointer hover:bg-raised/40">
-                  <td className={`${td} font-mono text-fg`}>
-                    <button aria-expanded={open === v.id} className="flex items-center gap-1.5 text-left">
-                      {open === v.id ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />} {v.docName}
-                    </button>
-                  </td>
-                  <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(v.endedAt)}</td>
-                  <td className={`${td} text-muted`}>{v.cause === "withdrawn" ? "zurückgezogen" : v.replacedBy ? <>ersetzt durch <span className="font-mono">{v.replacedBy}</span></> : "ersetzt"}</td>
-                  <td className={`${td} text-muted`}>{v.endedBy}</td>
-                  <td className={td}>{v.intact ? <Badge tone="ok"><ShieldCheck size={11} /> unverändert</Badge> : <Badge tone="bad"><ShieldAlert size={11} /> fehlt oder verändert</Badge>}</td>
-                </tr>
-                {open === v.id && (
-                  <tr>
-                    <RowDetail span={5}>
-                      {!v.intact ? (
-                        <p className="text-[13px] text-bad-fg">Die Datei fehlt oder passt nicht mehr zum Audit-Log (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</p>
-                      ) : !texts[v.id] ? (
-                        <p className="text-[13px] text-faint">{error ? "Nicht geladen." : "Wird geladen …"}</p>
-                      ) : !texts[v.id].intact ? (
-                        <p className="text-[13px] text-bad-fg">Die Datei wurde inzwischen verändert. Ihr Text wird deshalb nicht gezeigt.</p>
-                      ) : (
-                        <div className="max-w-3xl space-y-3">
-                          <p className="text-[11px] font-medium text-warn-fg">Nicht mehr in Kraft</p>
-                          {[...(texts[v.id].chunks ?? [])].sort(bySection).map((c) => (
-                            <div key={c.id}>
-                              <div className="flex items-center gap-2 text-xs font-medium text-fg">{c.section} <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></div>
-                              <p className="mt-0.5 whitespace-pre-line text-[13px] leading-6 text-muted">{readableChunk(c.content)}</p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </RowDetail>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </details>
+      ))}
     </div>
   );
 }
 
-// Expanded ticket: enterprise webhook payload (Jira / ServiceNow REST) + closed-loop resolve action.
-function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onResolve, onAnswer }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; reply: string; onReply: (v: string) => void; busy: boolean; onResolve: () => void; onAnswer?: () => void }) {
+function TicketCard({ ticket: t, note, onNote, reply, onReply, busy, onResolve, onAnswer }: { ticket: Ticket; note: string; onNote: (v: string) => void; reply: string; onReply: (v: string) => void; busy: boolean; onResolve: () => void; onAnswer?: () => void }) {
+  const [open, setOpen] = useState(false);
   const resolved = t.status === "resolved";
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-      {demo && <div className="min-w-0 space-y-2">
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
-          <Webhook size={12} /> Demo: So könnte die Meldung an Jira aussehen (wird nicht gesendet)
+    <li data-testid="ticket" className="rounded-lg border border-line bg-canvas px-5 py-4 [overflow-wrap:anywhere]">
+      <h2 className="font-semibold">{t.title}</h2>
+      <p className="text-base text-muted">{t.id}, {person(t.createdBy)}, {formatTime(t.createdAt)}</p>
+      <p className="mt-1.5 text-base">{t.description}</p>
+      {resolved ? (
+        <div className="mt-2 text-base">
+          <p className="font-semibold text-ok">Erledigt{t.resolvedAt ? ` am ${formatTime(t.resolvedAt)}` : ""} von {t.resolvedBy}</p>
+          {t.resolutionNote && <p>{t.resolutionNote}</p>}
+          {t.reply && <p>Rückmeldung: „{t.reply}“</p>}
         </div>
-        <pre className="max-h-72 overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11px] leading-5 text-fg">{JSON.stringify(buildTicketPayload(t), null, 2)}</pre>
-      </div>}
-      <div className="space-y-2">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Erledigen</div>
-        {resolved ? (
-          <div className="space-y-1 rounded-lg border border-ok/30 bg-ok/5 p-3 text-xs">
-            <div className="flex items-center gap-1.5 font-medium text-ok-fg"><CheckCircle2 size={13} /> Als erledigt markiert</div>
-            <div className="text-muted">{t.resolutionNote}</div>
-            {t.reply && <div className="text-muted">Rückmeldung: „{t.reply}“</div>}
-            <div className="font-mono text-[11px] text-faint">{t.resolvedBy} · {t.resolvedAt ? formatTime(t.resolvedAt) : ""}</div>
+      ) : !open ? (
+        <div className="mt-3 flex flex-wrap gap-2.5">
+          {onAnswer && <Button onClick={onAnswer}>Frage beantworten</Button>}
+          <Button variant="outline" onClick={() => setOpen(true)}>{onAnswer ? "Nur erledigen" : "Erledigen"}</Button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-4">
+          <div>
+            <label htmlFor={`note-${t.id}`} className="mb-1.5 block font-semibold">{t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"}</label>
+            <textarea id={`note-${t.id}`} autoFocus value={note} onChange={(e) => onNote(e.target.value)} rows={2} maxLength={500} className={inputCls} />
+            <p className="mt-1.5 text-base text-muted">Steht danach im Protokoll. IT und CISO können es lesen.</p>
           </div>
-        ) : (
-          <div className="space-y-2">
-            {onAnswer && (
-              <>
-                <Button className="w-full" onClick={onAnswer}><MessageSquareText size={14} /> Antwort für alle freigeben …</Button>
-                <p className="text-[11px] leading-4 text-faint">Mit Quelle. Wer dieselbe Frage stellt, bekommt sie danach sofort. Oder nur diese Aufgabe erledigen:</p>
-              </>
-            )}
-            <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log, lesbar ab L2)</label>
-            <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} maxLength={500} placeholder={t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"} className={inputCls} />
-            {t.receipts && (
-              <>
-                <label htmlFor={`reply-${t.id}`} className="block text-xs text-faint">Rückmeldung an die fragende Person (optional, ohne Anmeldung lesbar)</label>
-                <textarea id={`reply-${t.id}`} value={reply} onChange={(e) => onReply(e.target.value)} rows={3} maxLength={500} className={inputCls} />
-              </>
-            )}
-            <Button variant="success" className="w-full" disabled={busy || note.trim().length < 3} onClick={onResolve}>
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Als erledigt markieren
-            </Button>
+          {t.receipts && (
+            <div>
+              <label htmlFor={`reply-${t.id}`} className="mb-1.5 block font-semibold">Rückmeldung an die fragende Person (optional)</label>
+              <textarea id={`reply-${t.id}`} value={reply} onChange={(e) => onReply(e.target.value)} rows={2} maxLength={500} className={inputCls} />
+              <p className="mt-1.5 text-base text-muted">Ist ohne Anmeldung lesbar.</p>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2.5">
+            <Button disabled={busy || note.trim().length < 3} onClick={onResolve}>Als erledigt markieren</Button>
+            <Button variant="outline" onClick={() => setOpen(false)}>Abbrechen</Button>
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -649,14 +564,14 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
   const valid = report.chain.valid;
 
   return createPortal(
-    <div id="nis2-print-root" role="dialog" aria-modal="true" aria-label="Audit-Bericht" className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
+    <div id="nis2-print-root" role="dialog" aria-modal="true" aria-label="Audit-Bericht" className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 p-4">
       <style>{PRINT_CSS}</style>
       <div className="mx-auto max-w-4xl overflow-hidden rounded-xl bg-white text-zinc-900 shadow-pop print:max-w-none print:rounded-none print:shadow-none">
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3 sm:px-6 print:hidden">
           <span className="text-sm font-semibold">Audit-Bericht · Vorschau</span>
           <div className="flex items-center gap-2">
-            <Button onClick={() => window.print()}><Printer size={14} /> Drucken / Als PDF speichern</Button>
-            <button onClick={onClose} aria-label="Schließen" className="rounded p-1.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900"><X size={16} /></button>
+            <Button onClick={() => window.print()}><Printer size={18} aria-hidden /> Drucken oder als PDF speichern</Button>
+            <button onClick={onClose} aria-label="Schließen" className="flex h-11 w-11 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900"><X size={20} aria-hidden /></button>
           </div>
         </div>
 
