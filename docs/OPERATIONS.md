@@ -326,11 +326,12 @@ Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check
 Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
 die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
 ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
-danach 200 („unverändert seit dem letzten Lesen“); auch dann genau ein Diff und ein Import. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
+danach 200 („unverändert seit dem letzten Lesen“); auch dann genau ein Diff und ein Import. Die Oberfläche zeigt 202 als Hinweis und lädt die Freigabeliste alle 15 s nach.
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
-bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
+bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben. Seit dem 26.12.2026 fragt der Import das Modell seltener nach Widersprüchen;
+mit echtem Modell sind diese Zeiten seither nicht neu gemessen.
 
 Eingescannte Seiten kann das System nicht lesen. Sind nur einzelne Seiten eines PDFs Bilder, nennt der Entwurf ihre Nummern vor der
 Freigabe und im Audit-Log; ein ganz eingescanntes PDF wird abgelehnt. Abhilfe: das PDF vorher mit einer Texterkennung (OCR) behandeln.
@@ -364,7 +365,9 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
   Frage (Export bei Kündigung statt Löschung nach der Migration).
 - **Umformulierte Fragen** finden die Stelle seltener als Fragen in der Sprache der Richtlinie; die Engine lehnt dann
   eher ab („Keine belegbare Antwort“), als zu raten.
-- **Widersprüche** zwischen Dokumenten werden nur bei abweichenden Zahlenwerten erkannt.
+- **Echte Dokumente:** Auf ihnen beantwortet das System bisher deutlich weniger Fragen richtig als auf den mitgelieferten Beispielen
+  ([Faktenblatt](./FACT_SHEET.md)). Fragen, die oft kommen, kann der CISO einmal für alle beantworten (Abschnitt 6).
+- **Widersprüche** zwischen Dokumenten werden zuverlässig nur bei abweichenden Zahlenwerten erkannt. Beim Import von comp_2 meldet das System einen von vier eingebauten.
 - **Homoglyphen** (ähnlich aussehende Zeichen anderer Schriften) werden nicht normalisiert; unsichtbare
   Unicode-Formatzeichen werden beim Import und in Fragen entfernt.
 
@@ -422,5 +425,5 @@ beantwortet, nachher 15 von 15; längste Antwort 24,6 s vorher, 24,0 s nachher.
 Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
 gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
 ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
-abarbeiten. Offen (nicht gebaut): die Oberfläche zeigt weder den Platz in der Warteschlange noch den Hinweis auf Überlast, wenn
-Fundstellen da sind (UI_NOTES.md, Abschnitt 6).
+abarbeiten. Bei Überlast zeigt die Oberfläche „System ausgelastet“; den Platz in
+der Warteschlange zeigt sie nicht.
