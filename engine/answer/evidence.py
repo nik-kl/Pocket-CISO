@@ -4,11 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .gate import Part
+from .. import config
 from ..search.lexical import coverage, doc_title, section_title
 from ..search.normalize import INSTRUCTION_RE, TABLE_LABEL, fold
 
 PACK_SPANS = 8
 PACK_TOKENS = 2500
+SECTION_SPANS = 6  # SECTION_SEARCH: whole chunks; 6 of them are as long as the 8 excerpts at the 95th percentile
 
 
 @dataclass
@@ -21,7 +23,7 @@ class Entry:
 def _anchors(idx: "LexIndex", part: Part) -> list[tuple[int, int]]:
     """Spans of one part by priority: its selected windows (answering span first), then per further ranked chunk the span
     with the highest key-term coverage."""
-    out = [s for w in part.windows for s in reversed(w)]
+    out = [] if config.SECTION_SEARCH else [s for w in part.windows for s in reversed(w)]
     for i in part.ranked:
         ok = [k for k in range(len(idx.span_text[i])) if not idx.span_instr[i][k]]
         if ok:
@@ -52,6 +54,8 @@ def evidence_pack(idx: "LexIndex", parts: list[Part], max_spans: int = PACK_SPAN
     """Anchors of all parts interleaved (deterministic: part order, then priority); each anchor comes with the previous and
     the next sentence of its chunk (a table row alone: rows are self-contained and carry their column labels); anchors that
     touch an entry of the same chunk extend it; at most `max_spans` entries and about `max_tokens` tokens."""
+    if config.SECTION_SEARCH:  # chunks in the order of the ranking, each as a whole
+        max_spans = min(max_spans, SECTION_SPANS)
     lists = [_anchors(idx, p) for p in parts]
     pack: list[Entry] = []
     used = 0
@@ -64,7 +68,12 @@ def evidence_pack(idx: "LexIndex", parts: list[Part], max_spans: int = PACK_SPAN
                 continue  # flagged sentences never enter the pack, neither as anchor nor as neighbour
             spans = idx.span_text[i]
             lo, hi = k, k
-            if not TABLE_LABEL.match(spans[k]):
+            if config.SECTION_SEARCH:
+                while lo > 0 and not idx.span_instr[i][lo - 1]:
+                    lo -= 1
+                while hi + 1 < len(spans) and not idx.span_instr[i][hi + 1]:
+                    hi += 1
+            elif not TABLE_LABEL.match(spans[k]):
                 lo = k - 1 if k > 0 and not idx.span_instr[i][k - 1] and not TABLE_LABEL.match(spans[k - 1]) else k
                 hi = k + 1 if k + 1 < len(spans) and not idx.span_instr[i][k + 1] and not TABLE_LABEL.match(spans[k + 1]) else k
             near = next((e for e in pack if e.chunk == i and e.lo - 1 <= hi and lo <= e.hi + 1), None)
