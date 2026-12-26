@@ -317,6 +317,12 @@ class NewVersion(unittest.TestCase):
         self.assertEqual([(c["docName"], c["content"]) for c in rag.read_db()["live_chunks"]],
                          [("Mail_v2.md", "Mails bleiben 3 Tage."), ("Mail_v2.md", "Mails liegen in Wien."), ("Mail.md", "Mails bleiben 3 Tage.")])  # one draft replaces one document
 
+    def test_an_unreachable_inbox_is_not_an_empty_one(self) -> None:
+        fresh_db([])
+        with mock.patch.object(inbox, "INBOX_DIR", inbox.INBOX_DIR / "getrennt" / "laufwerk"), self.assertRaises(rag.ApiError) as ctx:
+            rag.sync_watched_inbox(token("L2"))
+        self.assertEqual(ctx.exception.code, "INBOX_MISSING")
+
     def test_a_stale_inbox_draft_is_compared_again_and_a_rejected_one_is_not(self) -> None:
         fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
         inbox.INBOX_DIR.mkdir(parents=True, exist_ok=True)

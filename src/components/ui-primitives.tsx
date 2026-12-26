@@ -215,8 +215,8 @@ export function ElevationModal({
     const err = await onSubmit({ password: pw, email: personal ? email : "", newPassword: personal && change ? next[0] : "" });
     setBusy(false);
     if (err) {
+      if (err.code === "PASSWORD_CHANGE_REQUIRED") return setChange(true); // no error: the form says what to do
       setError(err.error);
-      if (err.code === "PASSWORD_CHANGE_REQUIRED") return setChange(true);
       if (err.code === "BAD_NEW_PASSWORD") return;
       setPw("");
       input.current?.focus();
@@ -244,7 +244,7 @@ export function ElevationModal({
           </div>
           <div>
             <p className="text-sm font-medium text-fg">Anmelden als {ROLE_META[role].label}</p>
-            <p className="text-xs text-faint">Der Versuch wird im Audit-Log festgehalten.</p>
+            <p className="text-xs text-faint">{personal && change ? "Bitte ein eigenes Passwort festlegen, mindestens 14 Zeichen." : "Der Versuch wird im Audit-Log festgehalten."}</p>
           </div>
         </div>
         {personal && (

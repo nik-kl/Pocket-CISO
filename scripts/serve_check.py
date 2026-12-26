@@ -4,6 +4,7 @@ import os
 import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 
 PORT, ENGINE_PORT = int(os.environ["PORT"]), int(os.environ["ENGINE_PORT"])
@@ -22,11 +23,16 @@ def ready() -> str:
             break
     else:
         return "Noch nicht bereit nach 60 Sekunden, siehe Meldungen oben."
+    try:  # the first request creates the database: `npm run accounts` works from now on
+        urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/v1", timeout=30).close()
+    except urllib.error.HTTPError as e:
+        return f"Pocket CISO ist gestartet, aber nicht benutzbar: {json.load(e).get('error')} Die Einzelheiten stehen in den Meldungen oben."
     with urllib.request.urlopen(f"http://127.0.0.1:{ENGINE_PORT}/health", timeout=30) as r:
         state = json.load(r)
     note = state.get("error") or ("Sprachmodell verbunden." if state["ollama"]["connected"] else
                                   "Das Sprachmodell ist nicht erreichbar: Es gibt nur Fundstellen, keine Antworten. Läuft Ollama?")
-    return f"Pocket CISO läuft auf http://localhost:{PORT}. {note}"
+    accounts = "" if state["accounts"] else " Noch keine persönlichen Konten: npm run accounts -- add name@firma.at L3"
+    return f"Pocket CISO läuft auf http://localhost:{PORT}. {note}{accounts}"
 
 
 if sys.argv[1] == "ports":

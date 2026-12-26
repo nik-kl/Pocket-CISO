@@ -6,10 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
-    "serve": "sh scripts/serve.sh",
+    "setup": "sh scripts/setup.sh",
+    "serve": "sh scripts/env.sh sh scripts/serve.sh",
     "engine": "engine/.venv/bin/python -m engine.api",
-    "accounts": "engine/.venv/bin/python -m engine.accounts",
-    "backup": "engine/.venv/bin/python -m engine.backup",
+    "accounts": "sh scripts/env.sh engine/.venv/bin/python -m engine.accounts",
+    "backup": "sh scripts/env.sh engine/.venv/bin/python -m engine.backup",
     "test:engine": "engine/.venv/bin/python -m unittest discover -s eval/tests"
   },
   "dependencies": {

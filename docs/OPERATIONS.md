@@ -7,11 +7,10 @@ Kurzfassung für den Betrieb auf einem eigenen Rechner (Zielgerät: Mac Mini). E
 ## 1. Installation
 
 ```bash
-npm install
-python3 -m venv engine/.venv
-engine/.venv/bin/pip install -r engine/requirements.txt
-cp .env.example .env        # Platzhalter ersetzen: Secret (≥ 32 Zeichen), L2-/L3-Passwort (≥ 14 Zeichen), Datenordner
+npm run setup       # Pakete, Build und eine .env mit zufälligen Geheimnissen; auch nach jeder Aktualisierung, dann vorher stoppen
 ```
+
+Voraussetzung: Node.js 20.9 und Python 3.12 oder neuer. Eine vorhandene `.env` bleibt unverändert. Das Secret darin getrennt verwahren (Abschnitt 8).
 
 Ollama installieren und die Modelle laden:
 
@@ -95,7 +94,6 @@ Vergleichswerte vom Entwicklungsrechner (MacBook M3 Pro, 36 GB, am Netzteil, Gre
 ## 6. Start
 
 ```bash
-npm run build    # einmal, und nach jeder Aktualisierung
 npm run serve    # Engine und Gateway zusammen, Werte aus .env, Produktionsmodus
 ```
 
@@ -105,6 +103,14 @@ Standard 3000) und `ENGINE_PORT` (Engine, Standard 8000) in der `.env`. Eine and
 
 Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env; set +a; export POCKET_CISO_ENV=production`, dann
 `npm run engine` und `npm run start`.
+
+**Der erste Tag:**
+
+1. `npm run accounts -- add ciso@firma.at L3` und dasselbe mit `L2` für die IT, während das System läuft. Das ersetzt die gemeinsamen
+   Passwörter, die `npm run setup` nur als Platzhalter erzeugt hat.
+2. Die Richtlinien nach `data/inbox/` kopieren und in der Oberfläche unter „Freigabe“ auf *Eingangsordner lesen* klicken.
+3. Als CISO jedes Dokument prüfen, die Leserolle wählen und freigeben. Der Eingangsordner schlägt L2 vor; was alle lesen sollen, auf L1 stellen.
+4. Als L1 (ohne Anmeldung) eine Frage stellen. Danach die tägliche Sicherung einrichten (Abschnitt 8).
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
 
@@ -120,7 +126,7 @@ Vorlage, noch nicht auf einem Mac erprobt. Erst `npm run serve` von Hand prüfen
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>local.pocket-ciso</string>
-  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/PFAD/Pocket-CISO/scripts/serve.sh</string></array>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/PFAD/Pocket-CISO/scripts/env.sh</string><string>/bin/sh</string><string>scripts/serve.sh</string></array>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -165,7 +171,7 @@ Rechnern persönliche Konten anlegen.
 ### Persönliche Konten für L2 und L3
 
 Ohne Konten hat jede Rolle **ein** gemeinsames Passwort aus der `.env`, und das Audit-Log nennt die Rolle statt der Person. Konten
-verwaltet man auf dem Server, mit geladener `.env` und im laufenden Betrieb:
+verwaltet man auf dem Server im laufenden Betrieb:
 
 ```bash
 npm run accounts -- add anna.berger@firma.at L3    # zeigt einmal ein Startpasswort, 7 Tage gültig
@@ -214,7 +220,7 @@ curl -s http://127.0.0.1:8000/health
 
 Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
 (`pocket-ciso-db.json`), alte Fassungen (`history/`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
-sich neu berechnen) und der Eingangsordner. Sichern im laufenden Betrieb, mit geladener `.env`:
+sich neu berechnen) und der Eingangsordner. Sichern im laufenden Betrieb:
 
 ```bash
 npm run backup -- /Volumes/Sicherung/pocket-ciso --keep 14
@@ -226,7 +232,7 @@ Archiv mit Befund endet auf `.fehlerhaft`. Verknüpfungen (Symlinks) und ein Ein
 enthalten. Täglich um 2 Uhr, als Zeile in `crontab -e` (auf macOS nicht ausprobiert, `cron` braucht dort vermutlich Festplattenvollzugriff):
 
 ```
-0 2 * * * cd /pfad/Pocket-CISO && set -a && . ./.env && set +a && npm run backup -- /Volumes/Sicherung/pocket-ciso >> "$HOME/pocket-ciso-backup.log" 2>&1
+0 2 * * * cd /pfad/Pocket-CISO && npm run backup -- /Volumes/Sicherung/pocket-ciso >> "$HOME/pocket-ciso-backup.log" 2>&1
 ```
 
 Von Hand, nur bei gestoppter Engine und gestopptem Gateway oder über einen Dateisystem-Snapshot:

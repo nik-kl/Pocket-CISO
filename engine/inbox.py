@@ -23,8 +23,11 @@ INBOX_LOCK = threading.Lock()  # manual trigger and background thread must never
 
 
 def _inbox_files() -> list[Path]:
-    if not INBOX_DIR.is_dir():
-        return []
+    try:
+        INBOX_DIR.mkdir(exist_ok=True)
+        INBOX_DIR.iterdir()
+    except OSError:  # e.g. a network drive that is not connected: not the same as an empty folder
+        raise ApiError(503, "INBOX_MISSING", "Der Eingangsordner ist nicht erreichbar. Bitte WATCHED_INBOX_DIR und das Laufwerk prüfen.") from None
     return sorted(
         p for p in INBOX_DIR.iterdir()
         if p.is_file() and not p.is_symlink() and not p.name.startswith(".") and p.suffix.lower() in ALLOWED_EXT
