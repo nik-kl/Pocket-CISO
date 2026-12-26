@@ -150,8 +150,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden md:flex-row">
-      <aside className="max-h-64 shrink-0 space-y-5 overflow-y-auto border-b md:max-h-none md:w-80 md:border-b-0 md:border-r border-line bg-surface/60 p-4">
+    <div className="flex h-full flex-col overflow-hidden lg:flex-row">
+      <aside className="max-h-64 shrink-0 space-y-5 overflow-y-auto border-b lg:max-h-none lg:w-80 lg:border-b-0 lg:border-r border-line bg-surface/60 p-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Wartet auf Freigabe</h2>
@@ -197,8 +197,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             <div className="animate-fade-in max-w-5xl space-y-6 p-4 md:p-8" key={selected.id}>
               <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
                 <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-5 py-4">
-                  <FileDiff size={16} className="text-brand-fg" />
-                  <h2 className="font-mono text-sm font-semibold text-fg">{selected.docName}</h2>
+                  <FileDiff size={16} className="shrink-0 text-brand-fg" />
+                  <h2 className="min-w-0 break-all font-mono text-sm font-semibold text-fg">{selected.docName}</h2>
                   <StatusBadge status={selected.status} />
                 </div>
                 <p className="px-5 pt-4 text-sm leading-6 text-muted">{selected.summary}</p>
@@ -274,7 +274,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                   {selected.removedChunkIds!.map((id) => {
                     const old = snap?.chunks.find((c) => c.id === id);
                     return (
-                      <p key={id} className="text-[13px] text-muted">
+                      <p key={id} className="text-[13px] text-muted [overflow-wrap:anywhere]">
                         <span className="font-mono text-bad-fg">− {old ? `${old.docName} ${old.section}` : id}</span>
                         {old && <span className="block pl-4 text-faint">{old.content.slice(0, 220)}{old.content.length > 220 ? "…" : ""}</span>}
                       </p>
@@ -333,12 +333,12 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs">
                     {canApprove && undecided ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
+                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} className="shrink-0" /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
                     ) : !canApprove ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
+                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} className="shrink-0" /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
                     ) : openConflicts.length ? (
                       <span className="inline-flex items-center gap-1.5 text-warn-fg">
-                        <AlertTriangle size={12} /> {openConflicts.length === 1 ? "1 offener Konflikt" : `${openConflicts.length} offene Konflikte`}: Aufgabe anlegen und erledigen oder trotzdem freigeben.
+                        <AlertTriangle size={12} className="shrink-0" /> {openConflicts.length === 1 ? "1 offener Konflikt" : `${openConflicts.length} offene Konflikte`}: Aufgabe anlegen und erledigen oder trotzdem freigeben.
                       </span>
                     ) : selected.conflicts.length ? (
                       <span className="inline-flex items-center gap-1.5 text-ok-fg"><Check size={12} /> Alle Konflikte erledigt.</span>
@@ -672,15 +672,15 @@ function ConflictCallout({
       <table className="w-full border-t border-line text-xs">
         <tbody className="divide-y divide-line">
           <tr>
-            <th scope="row" className="w-44 bg-canvas/50 px-4 py-2.5 text-left align-top font-medium text-faint">Neuer Text</th>
-            <td className="px-4 py-2.5 text-fg">
+            <th scope="row" className="w-28 bg-canvas/50 sm:w-44 px-4 py-2.5 text-left align-top font-medium text-faint">Neuer Text</th>
+            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
               <span className="block font-mono text-[11px] text-ok-fg">{stagedFile}</span>
               {stagedRule}
             </td>
           </tr>
           <tr>
             <th scope="row" className="bg-canvas/50 px-4 py-2.5 text-left align-top font-medium text-faint">Gültiger Text</th>
-            <td className="px-4 py-2.5 text-fg">
+            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
               <span className="block font-mono text-[11px] text-bad-fg">{c.docName}, {c.section.split(" ")[0]}</span>
               {c.quote}
             </td>
@@ -738,9 +738,9 @@ function DiffBlock({ hunk: h, docName }: { hunk: DiffHunk; docName: string }) {
   const { oldSegs, newSegs } = hasOld ? wordDiff(h.oldContent!, h.newContent) : { oldSegs: [], newSegs: [{ text: h.newContent, changed: false }] };
   return (
     <div className="overflow-hidden rounded-lg border border-line font-mono text-sm shadow-card">
-      <div className="flex items-center justify-between gap-4 border-b border-line bg-surface px-4 py-2 text-xs text-muted">
-        <span className="truncate">{h.section}</span>
-        <span className="shrink-0 text-faint">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line bg-surface px-4 py-2 text-xs text-muted">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{h.section}</span>
+        <span className="min-w-0 break-all text-faint">
           {h.oldDocName ?? "neu"} <span className="text-line-strong">→</span> {docName}
         </span>
       </div>
@@ -767,7 +767,7 @@ function DiffRow({ kind, segs, meta }: { kind: "old" | "new"; segs: Seg[]; meta:
             </span>
           ))}
         </p>
-        <p className="mt-0.5 text-[10px] text-faint">{meta}</p>
+        <p className="mt-0.5 break-all text-[10px] text-faint">{meta}</p>
       </div>
     </div>
   );
