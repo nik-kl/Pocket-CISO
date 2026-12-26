@@ -347,6 +347,10 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
   (`npm run test:engine`), `npx tsc --noEmit`, `npm run build` und einen Eval-Lauf im Modus `node` ausführen.
 - Die Python-Pakete stehen mit genauer Version in `engine/constraints.txt`; `pip install -r engine/requirements.txt` hält sich daran.
   Erneuern nur bewusst, mit denselben Tests.
+- Nach jeder Aktualisierung von Paketen `engine/.venv/bin/python scripts/components.py` ausführen: Das erneuert die Liste der Komponenten
+  und Lizenzen ([KOMPONENTEN.md](./KOMPONENTEN.md)). Ein Test schlägt an, wenn sie veraltet ist.
+- Die Nutzungsdaten von Next.js (Telemetrie) sind bei `npm run build`, `dev`, `start` und `serve` abgeschaltet, ebenso die Frage nach
+  Updates bei registry.npmjs.org. Wer `npx next …` direkt aufruft, setzt vorher `NEXT_TELEMETRY_DISABLED=1`.
 - Modelle nie nebenbei aktualisieren: Ein neuer Digest ist eine neue Basislinie (Abschnitt 2).
 
 ## 11. Bekannte Grenzen

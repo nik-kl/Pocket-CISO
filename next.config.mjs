@@ -27,6 +27,7 @@ const securityHeaders = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   agentRules: false,
+  experimental: { agentUpgrade: false }, // otherwise build and dev ask registry.npmjs.org about updates
   devIndicators: false,
   poweredByHeader: false,
   async headers() {

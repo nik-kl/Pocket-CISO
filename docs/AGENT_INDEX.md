@@ -72,6 +72,7 @@ Gateway and engine read/write the same data/pocket-ciso-db.json (+ data/vectors.
 | `engine/history.py`, `src/lib/db/history.ts` | Old versions in `data/history/` (written by the engine at approval, by the gateway at withdrawal) · gateway actions `history`, `withdraw` and `review{docName}` (L3: a document stays in force; the audit entry `DOCUMENT_REVIEWED` is the only record, the snapshot derives `lastReviews` from it) |
 | `scripts/env.sh`, `setup.sh` | `.env` for `serve`, `accounts` and `backup` (a value already set wins) · installation |
 | `scripts/serve.sh`, `serve_check.py` | `npm run serve`: engine and gateway together in production mode; stops both when one ends |
+| `scripts/components.py` | Writes `docs/KOMPONENTEN.md` (packages, models, licences); run after a package update |
 | `engine/backup.py` | `npm run backup`: checked archive of the data folder while running |
 | `engine/accounts.py`, `src/lib/db/accounts.ts` | Commands for personal accounts · password check and signature in the gateway |
 | `engine/ingest/parse.py`, `isolated.py`, `chunk.py` | PDF (layout tables) / DOCX / text parsing · uploads, inbox files and pasted texts over 100,000 characters are read and split into sections in a process of their own (`python -m engine.ingest`, 180 s computing time, 2 GB, else 413 `TOO_COMPLEX`; at most two at a time; stopped from outside = 503, the inbox tries three times per start) · heading-based chunker with table row statements; Word text boxes become a line `Textfeld: …` below their paragraph |
