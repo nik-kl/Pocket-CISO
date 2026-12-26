@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, FileDiff, FileText, GitMerge, Loader2, Lock, Plus, RefreshCw, TicketPlus, UploadCloud, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronRight, UploadCloud, X } from "lucide-react";
 import {
-  ROLE_RANK, callApi, callApiForm, formatTime, shortHash,
+  ROLE_RANK, callApi, callApiForm, formatTime,
   type Conflict, type DiffHunk, type Role, type Session, type Snapshot, type StageStats, type StagedDiff, type SyncReport, type Ticket,
 } from "@/lib/mock-store";
-import { Badge, Button, Modal, inputCls } from "./ui-primitives";
+import { BackButton, Badge, Button, Choice, Folder, LinkButton, Modal, Note, READERS, Tabs, inputCls, sectionLabel } from "./ui-primitives";
 
 interface Props {
   session: Session;
@@ -14,23 +14,24 @@ interface Props {
   refresh: () => Promise<void>;
   notify: (text: string, tone?: "ok" | "bad" | "info") => void;
   engine: boolean; // the Python engine runs: only then documents can be submitted, decided and approved
+  onOpenTasks: () => void;
 }
 
-const authorName = (author: string) => (author.startsWith("Auto-Connector") ? "Eingangsordner" : author);
+const authorName = (author: string) => (author.startsWith("Auto-Connector") ? "Eingangsordner" : author.replace(/ \(L[123]\)$/, ""));
 
 // Toast text for a watched-inbox scan.
 function syncMessage(r: SyncReport): string {
   const parts: string[] = [];
   if (r.staged.length) {
     const conflicts = r.staged.reduce((n, x) => n + x.conflicts, 0);
-    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen${r.staged.length === 1 ? `: ${r.staged[0].file}` : ""}${conflicts ? `, ${conflicts} Konflikt${conflicts === 1 ? "" : "e"}` : ""}`);
+    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen${r.staged.length === 1 ? `: ${r.staged[0].file}` : ""}${conflicts ? `, ${conflictCount(conflicts)}` : ""}`);
   }
-  if (r.failed.length) parts.push(`${r.failed.length} fehlgeschlagen — ${r.failed[0].file}: ${r.failed[0].error}`);
-  return parts.length ? parts.join(" · ") : "Eingangsordner geprüft, keine neuen oder geänderten Dateien";
+  if (r.failed.length) parts.push(`${r.failed.length} fehlgeschlagen, zuerst ${r.failed[0].file}: ${r.failed[0].error}`);
+  return parts.length ? parts.join(". ") : "Eingangsordner geprüft, keine neuen oder geänderten Dateien";
 }
 
 // Pipeline A UI: staging queue → semantic diff → mandatory conflict resolution → CISO sign-off (real merge via /api/v1).
-export default function CisoDiffDashboard({ session, snap, refresh, notify, engine }: Props) {
+export default function CisoDiffDashboard({ session, snap, refresh, notify, engine, onOpenTasks }: Props) {
   const diffs = snap?.diffs ?? [];
   const [selectedId, setSelectedId] = useState("");
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -42,38 +43,23 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
   const [stageOpen, setStageOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [done, setDone] = useState(""); // what was just decided, stays until the next document is opened
 
   // Imports also run in the background and other people decide too: keep the list current while it is open.
-  const readable = ROLE_RANK[session.role] >= ROLE_RANK.L2;
   useEffect(() => {
-    if (!readable) return;
     const t = setInterval(() => void refresh(), 15_000);
     return () => clearInterval(t);
-  }, [readable, refresh]);
+  }, [refresh]);
 
   // Falls back to the first pending diff when the selection no longer exists (merged / not loaded yet).
   const selected = diffs.find((d) => d.id === selectedId) ?? diffs.find((d) => d.status === "pending") ?? diffs[0];
-
-  if (!readable) {
-    return (
-      <div className="flex h-full items-center justify-center px-6">
-        <div className="max-w-sm space-y-3 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-surface">
-            <Lock size={20} className="text-faint" />
-          </div>
-          <h2 className="text-base font-semibold tracking-tight text-fg">Freigabe ab L2</h2>
-          <p className="text-sm leading-6 text-muted">Hier werden neue und geänderte Dokumente geprüft. Bitte als IT-Administration oder CISO anmelden.</p>
-        </div>
-      </div>
-    );
-  }
 
   const canApprove = session.role === "L3";
   const pending = diffs.filter((d) => d.status === "pending");
   const elsewhere = (snap?.pendingCount ?? 0) - pending.length; // L2 does not see new documents from the inbox
   const rejected = diffs.filter((d) => d.status === "rejected");
-  // A conflict only counts as handled once its Sync-Ticket is resolved (the server enforces the same rule).
-  const openConflicts = selected?.conflicts.filter((c) => c.status === "open" || !c.ticketResolved) ?? [];
+  // A conflict only counts as handled once its Sync-Ticket is resolved; one with a `kind` never is, only an override releases it (the server enforces the same rule).
+  const openConflicts = selected?.conflicts.filter((c) => c.kind || c.status === "open" || !c.ticketResolved) ?? [];
   const override = !!(selected && overrides[selected.id]);
   const overrideReason = (selected && overrideReasons[selected.id]) || "";
 
@@ -116,7 +102,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
     setBusy("approve");
     const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason: openConflicts.length ? overrideReason : roleReason, ...(isNewDoc ? { minRole: readRole } : {}) }, session.token);
     if (!r.ok && r.code === "ROLE_REASON_REQUIRED") setReasonAsked((x) => ({ ...x, [selected.id]: true }));
-    if (r.ok) notify(`${r.docName} ist in Kraft: ${r.merged} Abschnitt(e) neu, ${r.superseded} alte beendet.`, "ok");
+    if (r.ok) setDone(`${r.docName} gilt ab sofort. Antworten beruhen jetzt auf diesem Text.`);
     else notify(r.error, "bad");
     await refresh(); // the next draft comes up; the button stays off until then, so a double click never approves it
     setBusy(null);
@@ -133,7 +119,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
     const tone = r.report.failed.length ? "bad" : r.report.staged.length ? "ok" : "info";
     notify(syncMessage(r.report), tone);
     await refresh(); // select only after the new diff is part of the snapshot
-    if (r.report.staged[0]) setSelectedId(r.report.staged[0].diffId);
+    if (r.report.staged[0]) open(r.report.staged[0].diffId);
   };
 
   const reject = async () => {
@@ -144,260 +130,196 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
     if (r.ok) {
       setRejectOpen(false);
       setReason("");
-      notify(`${selected.docName} zur Überarbeitung zurückgewiesen.`, "info");
+      setSelectedId("");
+      setDone(`${selected.docName} ist abgelehnt. Es gilt nicht.`);
     } else notify(r.error, "bad");
     await refresh();
   };
 
+  const open = (id: string) => {
+    setSelectedId(id);
+    setDone("");
+    window.scrollTo(0, 0);
+  };
+  const picked = diffs.some((d) => d.id === selectedId); // a phone shows either the list or the document
+
+  // the one thing that comes next, in the order of the page
+  const todo = !selected ? "" : !engine ? "Freigeben geht erst wieder, wenn die KI-Engine läuft."
+    : undecided ? "Offen: Ersetzt es ein bestehendes Dokument?"
+    : openConflicts.length && !override ? (openConflicts.length === 1 ? "Offen: 1 Punkt klären, siehe oben." : `Offen: ${openConflicts.length} Punkte klären, siehe oben.`)
+    : mergeBlocked ? "Offen: Begründung, mindestens 10 Zeichen."
+    : "";
+  const liveDocs = [...new Set((snap?.chunks ?? []).map((c) => c.docName))].sort((a, b) => a.localeCompare(b, "de"));
+  const reasonNote = "Steht danach im Protokoll. IT und CISO können sie lesen.";
+
   return (
-    <div className="flex h-full flex-col overflow-hidden lg:flex-row">
-      <aside className="max-h-64 shrink-0 space-y-5 overflow-y-auto border-b lg:max-h-none lg:w-80 lg:border-b-0 lg:border-r border-line bg-surface/60 p-4">
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Wartet auf Freigabe</h2>
-            <Badge tone="warn">{pending.length}</Badge>
-          </div>
-          {!engine && (
-            <p role="status" className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-xs leading-5 text-warn-fg" data-testid="engine-off">
-              Die KI-Engine läuft nicht. Einreichen und Freigeben geht erst wieder, wenn sie läuft.
-            </p>
-          )}
-          <Button variant="outline" className="w-full !justify-start" disabled={!engine} onClick={() => setStageOpen(true)}>
-            <Plus size={14} /> Dokument einreichen
+    <div className="lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-12">
+      <section className={picked ? "hidden lg:block" : ""}>
+        <h1 className="text-[28px] font-semibold leading-tight tracking-tight md:text-[34px]">Freigabe</h1>
+        <p className="mb-5 mt-2 text-muted">
+          {pending.length ? `${pending.length === 1 ? "1 Dokument wartet" : `${pending.length} Dokumente warten`} auf ${canApprove ? "Ihre Entscheidung" : "die Entscheidung des CISO"}.` : !elsewhere && "Nichts wartet auf Freigabe."}
+          {elsewhere > 0 && ` ${pending.length ? "Dazu " : ""}${elsewhere === 1 ? "1 Dokument, das" : `${elsewhere} Dokumente, die`} nur der CISO sieht, bis er entschieden hat, wer sie lesen darf.`}
+        </p>
+        {done && !picked && <Note tone="ok" role="status" className="mb-5">{done}</Note>}
+        <Queue diffs={pending} selected={selected?.id} onOpen={open} />
+        <div className="mt-6 grid gap-2.5">
+          <Button variant="outline" disabled={!engine} onClick={() => setStageOpen(true)}>Dokument einreichen</Button>
+          <Button variant="outline" onClick={() => void syncInbox()} disabled={!engine || busy === "sync"} title="Liest neue und geänderte Dateien aus dem Ordner data/inbox/">
+            {busy === "sync" ? "Wird gelesen …" : "Eingangsordner lesen"}
           </Button>
-          <Button
-            variant="outline"
-            className="w-full !justify-start"
-            onClick={() => void syncInbox()}
-            disabled={!engine || busy === "sync"}
-            title="Liest neue und geänderte Dateien aus dem Ordner data/inbox/"
-          >
-            <RefreshCw size={14} className={busy === "sync" ? "animate-spin" : ""} /> Eingangsordner lesen
-            <span className="ml-auto font-mono text-[10px] font-normal text-faint">data/inbox/</span>
-          </Button>
-          {pending.length === 0 && !elsewhere && <div className="rounded-lg border border-dashed border-line-strong p-4 text-center text-xs text-faint">Nichts wartet auf Freigabe.</div>}
-          {elsewhere > 0 && <p className="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-faint">{pending.length ? "Dazu " : ""}{elsewhere === 1 ? "1 Dokument, das" : `${elsewhere} Dokumente, die`} nur der CISO sieht, bis er entschieden hat, wer sie lesen darf.</p>}
-          {pending.map((d) => (
-            <QueueItem key={d.id} diff={d} active={d.id === selected?.id} onClick={() => setSelectedId(d.id)} />
-          ))}
         </div>
         {rejected.length > 0 && (
-          <div className="space-y-2">
-            <h2 className="px-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Abgelehnt</h2>
-            {rejected.map((d) => (
-              <QueueItem key={d.id} diff={d} active={d.id === selected?.id} onClick={() => setSelectedId(d.id)} />
-            ))}
+          <div className="mt-8">
+            <h2 className="mb-2 text-lg font-semibold">Abgelehnt</h2>
+            <Queue diffs={rejected} selected={selected?.id} onOpen={open} />
           </div>
         )}
-      </aside>
+      </section>
 
-      {selected ? (
-        <section className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto">
-            <div className="animate-fade-in max-w-5xl space-y-6 p-4 md:p-8" key={selected.id}>
-              <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
-                <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-5 py-4">
-                  <FileDiff size={16} className="shrink-0 text-brand-fg" />
-                  <h2 className="min-w-0 break-all font-mono text-sm font-semibold text-fg">{selected.docName}</h2>
-                  <StatusBadge status={selected.status} />
+      {selected && (
+        <section className={`min-w-0 ${picked ? "" : "hidden lg:block"}`} key={selected.id}>
+          <BackButton onClick={() => setSelectedId("")} className="lg:hidden">Alle Dokumente</BackButton>
+          <Folder name={selected.docName} testId="draft">
+            <p className="text-base text-muted [overflow-wrap:anywhere]">
+              Eingereicht am {formatTime(selected.uploadedAt)}, {authorName(selected.author)}.{!isNewDoc && ` Lesen dürfen es: ${READERS[stagedRole]}.`}
+            </p>
+            {selected.status === "rejected" && (
+              <Note tone="bad" className="mt-4">
+                Abgelehnt{selected.decidedAt ? ` am ${formatTime(selected.decidedAt)}` : ""}. Es gilt nicht.{selected.decisionNote && ` Begründung: ${selected.decisionNote}`}
+              </Note>
+            )}
+            {!!selected.scannedPages?.length && (
+              <Note tone="warn" role="note" data-testid="scanned" className="mt-4">
+                {scannedText(selected.scannedPages)} Was dort steht, fehlt in diesem Entwurf und nach der Freigabe auch in den Antworten. Bitte das PDF mit einer Texterkennung (OCR) behandeln und erneut einreichen, falls dort Regeln stehen.
+              </Note>
+            )}
+            {!!(selected.struckText || selected.crossedText) && <Note tone="warn" role="note" data-testid="struck" className="mt-4">{struckNote(selected)} Bitte mit dem Dokument vergleichen.</Note>}
+
+            {canApprove && selected.status === "pending" && !sameName ? (
+              <Step title="Ersetzt es ein bestehendes Dokument?" open={undecided} testId="replacement">
+                {similar.length > 0 && <p className="mb-3 text-base text-muted">{similar.length === 1 ? "Ein ähnliches Dokument ist" : `${similar.length} ähnliche Dokumente sind`} in Kraft.</p>}
+                <fieldset className="grid gap-2.5" disabled={!engine || busy !== null}>
+                  <legend className="sr-only">Ersetzt es ein bestehendes Dokument?</legend>
+                  {[...new Set([...similar, ...(selected.replacesDoc ? [selected.replacesDoc] : [])])].map((name) => (
+                    <Choice key={name} name="replaces" checked={!undecided && selected.replacesDoc === name} onChange={() => void decide(name)} title="Ja, es ist die neue Fassung">
+                      {name} gilt dann nicht mehr. Der CISO kann es weiter lesen.
+                    </Choice>
+                  ))}
+                  <Choice name="replaces" checked={!undecided && !selected.replacesDoc} onChange={() => void decide(null)} title="Nein, es ist ein eigenes Dokument">
+                    {similar.length ? "Beide gelten nebeneinander." : "Es gilt zusätzlich zum heutigen Bestand."}
+                  </Choice>
+                </fieldset>
+                {/* also for a document whose old version has quite another name */}
+                {liveDocs.length > 0 && (
+                  <details className="mt-1">
+                    <summary className="min-h-11 py-2 text-base font-semibold text-brand">Es ersetzt ein anderes Dokument</summary>
+                    <label htmlFor="replaces-doc" className="mb-1.5 block text-base">Welches?</label>
+                    <select id="replaces-doc" value="" disabled={!engine || busy !== null} onChange={(e) => void decide(e.target.value)} className={inputCls}>
+                      <option value="" disabled>Bitte wählen</option>
+                      {liveDocs.map((n) => <option key={n}>{n}</option>)}
+                    </select>
+                  </details>
+                )}
+                {busy === "decide" && <p role="status" className="mt-3 text-base text-muted">Das Dokument wird neu verglichen …</p>}
+              </Step>
+            ) : (
+              <Step title={selected.replacesDoc ? "Ersetzt ein bestehendes Dokument" : "Neues Dokument"}>
+                <p className="[overflow-wrap:anywhere]">{sameName ? "Der Dateiname ist gleich, deshalb löst es die bisherige Fassung ab." : selected.replacesDoc ? `${selected.replacesDoc} gilt nach der Freigabe nicht mehr.` : "Es ersetzt nichts."}</p>
+              </Step>
+            )}
+
+            <Step title={isNewDoc ? "Was steht darin?" : "Was ändert sich?"}>
+              <Changes diff={selected} snap={snap} />
+            </Step>
+
+            {selected.conflicts.length > 0 && (
+              <Step title={selected.conflicts.some((c) => c.kind) ? "Das muss geklärt werden" : selected.conflicts.length === 1 ? "Widerspruch zu einem anderen Dokument" : `${selected.conflicts.length} Widersprüche zu anderen Dokumenten`}
+                open={selected.status === "pending" && openConflicts.length > 0 && !(override && overrideReason.trim().length >= 10)}>
+                <div className="space-y-5">
+                  {selected.conflicts.map((c) => (
+                    <ConflictCard
+                      key={c.id}
+                      conflict={c}
+                      stagedRule={(selected.hunks.find((h) => h.id === c.hunkId) ?? (selected.hunks.length === 1 ? selected.hunks[0] : null))?.newContent ?? "Siehe Änderungen oben."}
+                      onTicket={canApprove && selected.status === "pending" && !undecided ? () => void syncTicket(c) : undefined}
+                      busy={busy === c.id}
+                      onOpenTasks={onOpenTasks}
+                    />
+                  ))}
                 </div>
-                <p className="px-5 pt-4 text-sm leading-6 text-muted">{selected.summary}</p>
-                <dl className="grid gap-x-8 gap-y-3 px-5 py-4 text-xs xl:grid-cols-2">
-                  <Meta label="Datei" value={selected.docName} mono />
-                  {canApprove && selected.status === "pending" && !sameName ? (
-                    <div className="flex items-center gap-3">
-                      <dt className="w-32 shrink-0 text-faint"><label htmlFor="replaces-doc">Ersetzt</label></dt>
-                      <dd className="min-w-0 flex-1">
-                        {/* also for a document whose old version has quite another name */}
-                        <select id="replaces-doc" value={undecided ? "?" : selected.replacesDoc ?? ""} disabled={!engine || busy !== null} onChange={(e) => void decide(e.target.value || null)}
-                          className="w-full rounded-md border border-line bg-canvas px-2 py-1 font-mono text-xs text-fg outline-none focus:border-brand">
-                          {undecided && <option value="?" disabled>noch nicht entschieden</option>}
-                          <option value="">nichts, eigenes Dokument</option>
-                          {[...new Set((snap?.chunks ?? []).map((c) => c.docName))].sort().map((n) => <option key={n}>{n}</option>)}
-                        </select>
-                      </dd>
-                    </div>
-                  ) : <Meta label="Ersetzt" value={selected.replacesDoc ?? "nichts, neues Dokument"} mono />}
-                  <Meta label="Eingereicht von" value={authorName(selected.author)} />
-                  <Meta label="Eingereicht am" value={formatTime(selected.uploadedAt)} />
-                  <Meta label="SHA-256" value={shortHash(selected.sha256)} mono />
-                </dl>
-              </div>
+                {canApprove && selected.status === "pending" && !undecided && openConflicts.length > 0 && (
+                  <>
+                    <fieldset className="mt-6 grid gap-2.5">
+                      <legend className="mb-2 font-semibold">Wie weiter?</legend>
+                      <Choice name="way" checked={!override} onChange={() => setOverrides((o) => ({ ...o, [selected.id]: false }))} title={openConflicts.some((c) => c.kind) ? "Noch nicht freigeben" : "Erst klären"}>
+                        {openConflicts.some((c) => c.kind) ? "Das Dokument überarbeiten lassen und neu einreichen." : "Legen Sie dafür eine Aufgabe an. Freigeben geht, sobald sie erledigt ist."}
+                      </Choice>
+                      <Choice name="way" checked={override} onChange={() => setOverrides((o) => ({ ...o, [selected.id]: true }))} title="Trotzdem freigeben">Mit einer Begründung für das Protokoll.</Choice>
+                    </fieldset>
+                    {override && (
+                      <Field label="Begründung" htmlFor="override-reason" hint={reasonNote} className="mt-4">
+                        <textarea id="override-reason" value={overrideReason} onChange={(e) => setOverrideReasons((x) => ({ ...x, [selected.id]: e.target.value }))} placeholder="Mindestens 10 Zeichen" maxLength={500} rows={2} className={inputCls} />
+                      </Field>
+                    )}
+                  </>
+                )}
+              </Step>
+            )}
 
-              {!!selected.scannedPages?.length && (
-                <div role="note" data-testid="scanned" className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm leading-6 text-fg">
-                  <AlertTriangle size={16} className="mt-1 shrink-0 text-warn-fg" />
-                  <p>{scannedText(selected.scannedPages)} Was dort steht, fehlt in diesem Entwurf und nach der Freigabe auch in den Antworten. Bitte das PDF mit einer Texterkennung (OCR) behandeln und erneut einreichen, falls dort Regeln stehen.</p>
-                </div>
-              )}
+            {canApprove && selected.status === "pending" && isNewDoc && !undecided && (
+              <Step title="Wer darf es lesen?" open={needsReason && roleReason.trim().length < 10}>
+                <fieldset className="grid gap-2.5">
+                  <legend className="sr-only">Wer darf es lesen?</legend>
+                  {(["L1", "L2", "L3"] as Role[]).map((x) => (
+                    <Choice key={x} name="role" checked={readRole === x} onChange={() => setRoles((o) => ({ ...o, [selected.id]: x }))} title={READERS[x]}>{READER_HINT[x]}</Choice>
+                  ))}
+                </fieldset>
+                {mayGiveReason && (
+                  <Field className="mt-4" htmlFor="role-reason" label={needsReason ? "Begründung" : "Begründung, falls nötig"}
+                    hint={`${needsReason ? "Ein ähnliches Dokument war stärker geschützt." : `Eingereicht für: ${READERS[stagedRole]}. Pflicht, wenn das bewusst so gewählt wurde.`} ${reasonNote}`}>
+                    <textarea id="role-reason" value={roleReason} onChange={(e) => setRoleReasons((x) => ({ ...x, [selected.id]: e.target.value }))} rows={2} maxLength={500} className={inputCls} placeholder="Mindestens 10 Zeichen" />
+                  </Field>
+                )}
+              </Step>
+            )}
 
-              {!!(selected.struckText || selected.crossedText) && (
-                <div role="note" data-testid="struck" className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm leading-6 text-fg">
-                  <AlertTriangle size={16} className="mt-1 shrink-0 text-warn-fg" />
-                  <p>{struckNote(selected)} Bitte mit dem Dokument vergleichen.</p>
-                </div>
-              )}
+            <details className="mt-6 border-t border-line">
+              <summary className="min-h-11 py-2.5 text-base font-semibold">Angaben zur Datei</summary>
+              <p className="text-base text-muted [overflow-wrap:anywhere]">{selected.summary}<br />SHA-256: {selected.sha256}</p>
+            </details>
+          </Folder>
 
-              {similar.length > 0 && (
-                <div className={`space-y-3 rounded-xl border p-4 ${undecided ? "border-warn/40 bg-warn/5" : "border-line bg-surface"}`} data-testid="replacement">
-                  <div>
-                    <h3 className="text-sm font-semibold text-fg" id="replacement-title">Neue Fassung oder eigenes Dokument?</h3>
-                    <p className="text-xs leading-5 text-muted">
-                      {similar.length === 1 ? "Ein ähnliches Dokument ist" : `${similar.length} ähnliche Dokumente sind`} in Kraft. Was ersetzt wird, gilt nach der Freigabe nicht mehr; die alte Fassung bleibt für den CISO lesbar.
-                    </p>
-                  </div>
-                  <div role="radiogroup" aria-labelledby="replacement-title" className="flex max-h-44 flex-wrap gap-2 overflow-y-auto">
-                    {[null, ...similar].map((name) => {
-                      const on = !!selected.replacement && !undecided && selected.replacesDoc === name;
-                      return (
-                        <button key={name ?? ""} type="button" role="radio" aria-checked={on} disabled={!engine || busy !== null} onClick={() => void decide(name)}
-                          className={`flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors disabled:opacity-60 ${on ? "border-brand bg-brand/10 text-fg" : "border-line-strong bg-canvas text-muted hover:text-fg"}`}>
-                          {on && <Check size={12} className="shrink-0" />}
-                          {name === null ? "Eigenes Dokument" : <span className="break-all">Ersetzt <span className="font-mono">{name}</span></span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {selected.conflicts.map((c) => (
-                <ConflictCallout
-                  key={c.id}
-                  conflict={c}
-                  stagedRule={(selected.hunks.find((h) => h.id === c.hunkId) ?? (selected.hunks.length === 1 ? selected.hunks[0] : null))?.newContent ?? "Siehe Änderungen unten."}
-                  stagedFile={selected.docName}
-                  canAct={canApprove && selected.status === "pending"}
-                  busy={busy === c.id}
-                  onTicket={() => void syncTicket(c)}
-                />
-              ))}
-
-              <div className="space-y-4">
-                {selected.hunks.length > 0 && <h3 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">{changes(selected)}</h3>}
-                {selected.hunks.map((h) => (
-                  <DiffBlock key={h.id} hunk={h} docName={selected.docName} />
-                ))}
-              </div>
-
-              {(selected.removedChunkIds?.length ?? 0) > 0 && (
-                <div className="space-y-2 rounded-lg border border-bad/30 bg-bad/5 p-4" data-testid="removed-clauses">
-                  <h3 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-bad-fg">
-                    {selected.removedChunkIds!.length === 1 ? "1 Abschnitt entfällt" : `${selected.removedChunkIds!.length} Abschnitte entfallen`} mit der Freigabe
-                  </h3>
-                  {selected.removedChunkIds!.map((id) => {
-                    const old = snap?.chunks.find((c) => c.id === id);
-                    return (
-                      <p key={id} className="text-[13px] text-muted [overflow-wrap:anywhere]">
-                        <span className="font-mono text-bad-fg">− {old ? `${old.docName} ${old.section}` : id}</span>
-                        {old && <span className="block pl-4 text-faint">{old.content.slice(0, 220)}{old.content.length > 220 ? "…" : ""}</span>}
-                      </p>
-                    );
-                  })}
+          {selected.status === "pending" && (
+            <div className="sticky bottom-[var(--nav)] -mx-5 mt-4 flex flex-col gap-2.5 border-t border-line bg-surface px-5 py-3 md:mx-0 md:flex-row md:items-center md:justify-between md:gap-5 md:px-0" data-testid="decide">
+              <p role="status" className="font-semibold">
+                {!canApprove ? "Nur lesen: Freigeben und ablehnen darf der CISO." : todo || (openConflicts.length ? "Wird trotzdem freigegeben, mit Begründung." : "Alles geklärt.")}
+              </p>
+              {canApprove && (
+                <div className="flex gap-2.5">
+                  <Button variant="outline" className="flex-1" onClick={() => setRejectOpen(true)}>Ablehnen</Button>
+                  <Button className="flex-1" disabled={!engine || mergeBlocked || busy !== null} onClick={() => void approve()}>{busy === "approve" ? "Wird freigegeben …" : "Freigeben"}</Button>
                 </div>
               )}
             </div>
-          </div>
-
-          <footer className="shrink-0 space-y-3 border-t border-line bg-surface/90 px-4 py-4 backdrop-blur md:px-8">
-            {selected.status === "pending" ? (
-              <>
-                {canApprove && openConflicts.length > 0 && (
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2.5 text-[13px] text-fg">
-                    <input
-                      type="checkbox"
-                      checked={override}
-                      onChange={(e) => setOverrides((o) => ({ ...o, [selected.id]: e.target.checked }))}
-                      className="mt-0.5 h-4 w-4 accent-[var(--brand)]"
-                    />
-                    <span>
-                      Trotz Konflikt freigeben
-                      <span className="block text-[11px] text-faint">Konflikt und Begründung stehen danach im Audit-Log, lesbar ab L2.</span>
-                    </span>
-                  </label>
-                )}
-                {canApprove && openConflicts.length > 0 && override && (
-                  <textarea
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReasons((r) => ({ ...r, [selected.id]: e.target.value }))}
-                    placeholder="Begründung (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)"
-                    maxLength={500}
-                    rows={2}
-                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-fg outline-none focus:border-brand"
-                  />
-                )}
-                {canApprove && isNewDoc && !undecided && (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-xs text-muted">Wer darf dieses Dokument lesen?</span>
-                    <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
-                      {(["L1", "L2", "L3"] as Role[]).map((r) => (
-                        <button key={r} type="button" role="radio" aria-checked={readRole === r} onClick={() => setRoles((x) => ({ ...x, [selected.id]: r }))}
-                          className={`rounded-md px-3 py-1 text-xs transition-colors ${readRole === r ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
-                          {READERS[r]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {canApprove && mayGiveReason && (
-                  <textarea aria-label="Begründung für die niedrigere Leserolle" value={roleReason} onChange={(e) => setRoleReasons((x) => ({ ...x, [selected.id]: e.target.value }))} rows={2} maxLength={500} className={inputCls}
-                    placeholder={needsReason ? `Ein ähnliches oder zurückgezogenes Dokument war stärker geschützt: Begründung für ${readRole} (mind. 10 Zeichen, steht im Audit-Log, lesbar ab L2)`
-                      : `Eingereicht als ${stagedRole}: Begründung für ${readRole} (steht im Audit-Log, lesbar ab L2; Pflicht, wenn die Rolle bewusst gewählt wurde)`} />
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs">
-                    {canApprove && undecided ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} className="shrink-0" /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
-                    ) : !canApprove ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} className="shrink-0" /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
-                    ) : openConflicts.length ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg">
-                        <AlertTriangle size={12} className="shrink-0" /> {openConflicts.length === 1 ? "1 offener Konflikt" : `${openConflicts.length} offene Konflikte`}: Aufgabe anlegen und erledigen oder trotzdem freigeben.
-                      </span>
-                    ) : selected.conflicts.length ? (
-                      <span className="inline-flex items-center gap-1.5 text-ok-fg"><Check size={12} /> Alle Konflikte erledigt.</span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-ok-fg"><Check size={12} /> Keine Konflikte erkannt.</span>
-                    )}
-                  </div>
-                  <div className="flex max-w-full flex-wrap gap-2">
-                    <Button variant="outline" disabled={!canApprove} onClick={() => setRejectOpen(true)}>
-                      <X size={14} /> Ablehnen
-                    </Button>
-                    <Button variant="success" className="max-w-full" disabled={!engine || !canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
-                      {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} className="shrink-0" />} <span className="truncate">{selected.replacesDoc && !sameName ? `Freigeben, ersetzt ${selected.replacesDoc}` : "Freigeben"}</span>
-                    </Button>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div className="flex items-center gap-2 text-sm text-bad-fg">
-                <X size={15} /> Zur Überarbeitung zurückgewiesen
-                <span className="font-mono text-xs text-faint">· {selected.decidedAt ? formatTime(selected.decidedAt) : ""}</span>
-                {selected.decisionNote && <span className="text-xs text-muted">· {selected.decisionNote}</span>}
-              </div>
-            )}
-          </footer>
+          )}
         </section>
-      ) : (
-        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente einreichen oder in den Eingangsordner legen.</div>
       )}
 
       <Modal
         open={rejectOpen}
-        title="Ablehnen"
+        title="Dokument ablehnen"
         onClose={() => setRejectOpen(false)}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setRejectOpen(false)}>Abbrechen</Button>
-            <Button variant="danger" disabled={reason.trim().length < 3 || busy === "reject"} onClick={reject}>
-              <X size={14} /> Ablehnen
-            </Button>
+            <Button variant="outline" onClick={() => setRejectOpen(false)}>Abbrechen</Button>
+            <Button variant="danger" disabled={reason.trim().length < 3 || busy === "reject"} onClick={reject}>Ablehnen</Button>
           </>
         }
       >
-        <label className="block text-xs text-faint" htmlFor="reject-reason">Begründung (steht im Audit-Log, lesbar ab L2)</label>
-        <textarea id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={4} className={inputCls} placeholder="z. B. Widerspricht dem Handbuch, bitte zuerst dort anpassen." />
+        <p>Es geht zur Überarbeitung zurück. Was heute gilt, gilt weiter.</p>
+        <Field label="Begründung" htmlFor="reject-reason" hint={reasonNote}>
+          <textarea id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} className={inputCls} placeholder="z. B. Widerspricht dem Handbuch, bitte zuerst dort anpassen." />
+        </Field>
       </Modal>
 
       <StageModal
@@ -411,14 +333,14 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
         onStaged={async (diff, stats) => {
           notify(`${diff.docName} eingereicht, ${conflictCount(stats.conflicts)}.`, stats.conflicts ? "info" : "ok");
           await refresh(); // select only after the new diff is part of the snapshot
-          setSelectedId(diff.id);
+          open(diff.id);
         }}
       />
     </div>
   );
 }
 
-const READERS: Record<Role, string> = { L1: "L1 · alle", L2: "L2 · IT und CISO", L3: "L3 · nur CISO" };
+const READER_HINT: Record<Role, string> = { L1: "Auch ohne Anmeldung. Antworten daraus bekommt jeder.", L2: "Nur nach Anmeldung als IT-Administration oder CISO.", L3: "Nur nach Anmeldung als CISO." };
 const ACCEPT = ".pdf,.docx,.md,.txt";
 const MAX_BYTES = 10 * 1024 * 1024;
 const STOPS_ALL = ["ENGINE_OFFLINE", "NETWORK", "FORBIDDEN"]; // the next file would fail the same way (FORBIDDEN: the session has ended)
@@ -545,31 +467,24 @@ function StageModal({
       onClose={phase === "scanning" ? () => undefined : phase === "done" ? finish : onClose}
       footer={
         phase === "done" ? (
-          <Button onClick={finish}><FileDiff size={14} /> {result ? "Änderungen ansehen" : "Zur Liste"}</Button>
+          <Button onClick={finish}>{result ? "Änderungen ansehen" : "Zur Liste"}</Button>
         ) : (
           <>
             {phase === "scanning" && tab === "file" && files.length > 1 ? (
-              <Button variant="ghost" onClick={() => { stop.current = true; setStopping(true); }} disabled={stopping}>{stopping ? "Hält nach dieser Datei an" : "Nach dieser Datei anhalten"}</Button>
+              <Button variant="outline" onClick={() => { stop.current = true; setStopping(true); }} disabled={stopping}>{stopping ? "Hält nach dieser Datei an" : "Nach dieser Datei anhalten"}</Button>
             ) : (
-              <Button variant="ghost" onClick={onClose} disabled={phase === "scanning"}>Abbrechen</Button>
+              <Button variant="outline" onClick={onClose} disabled={phase === "scanning"}>Abbrechen</Button>
             )}
             <Button onClick={submit} disabled={!canSubmit || phase === "scanning"}>
-              {phase === "scanning" ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Einreichen
+              {phase === "scanning" ? "Wird eingereicht …" : "Einreichen"}
             </Button>
           </>
         )
       }
     >
       {phase === "form" ? (
-        <div className="space-y-3">
-          <div role="tablist" aria-label="Quelle" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
-            {([["file", "Datei hochladen"], ["text", "Text einfügen"]] as const).map(([id, label]) => (
-              <button key={id} role="tab" aria-selected={tab === id} onClick={() => { setTab(id); setError(null); }}
-                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${tab === id ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
-                {label}
-              </button>
-            ))}
-          </div>
+        <div className="space-y-5">
+          <Tabs label="Quelle" value={tab} onChange={(id) => { setTab(id); setError(null); }} options={[["file", "Datei hochladen"], ["text", "Text einfügen"]]} />
 
           {tab === "file" ? (
             <>
@@ -580,24 +495,24 @@ function StageModal({
                 onDragLeave={() => setDrag(false)}
                 onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}
                 aria-label="Dateien auswählen oder hier ablegen"
-                className={`flex w-full flex-col items-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors ${drag ? "border-brand bg-brand/10" : "border-line-strong bg-surface hover:border-brand/60"}`}
+                className={`flex w-full flex-col items-center gap-1.5 rounded-lg border-2 border-dashed px-4 py-7 text-center ${drag ? "border-brand bg-raised" : "border-line-strong hover:bg-raised"}`}
               >
-                {files.length ? <FileText size={22} className="text-brand-fg" /> : <UploadCloud size={22} className="text-faint" />}
                 {files.length ? (
                   <>
-                    <span className="max-h-32 overflow-y-auto break-all font-mono text-[13px] text-fg">{files.map((f) => <span key={f.name} className="block">{f.name}</span>)}</span>
-                    <span className="text-[11px] text-faint">{files.length > 1 ? `${files.length} Dateien, ` : ""}{(files.reduce((n, f) => n + f.size, 0) / 1024).toFixed(1)} KB · klicken zum Ändern</span>
+                    <span className="max-h-40 overflow-y-auto font-semibold [overflow-wrap:anywhere]">{files.map((f) => <span key={f.name} className="block">{f.name}</span>)}</span>
+                    <span className="text-base text-muted">{files.length > 1 ? `${files.length} Dateien, ` : ""}{(files.reduce((n, f) => n + f.size, 0) / 1024).toLocaleString("de-DE", { maximumFractionDigits: 1 })} KB. Zum Ändern hier klicken.</span>
                   </>
                 ) : (
                   <>
-                    <span className="text-[13px] font-medium text-fg">PDF, DOCX, Markdown oder TXT hierher ziehen</span>
-                    <span className="text-[11px] text-faint">oder klicken zum Auswählen · auch mehrere · je max. 10 MB</span>
+                    <UploadCloud size={26} className="text-muted" aria-hidden />
+                    <span className="font-semibold">Dateien auswählen oder hierher ziehen</span>
+                    <span className="text-base text-muted">PDF, Word (.docx), Markdown oder Text, auch mehrere, je höchstens 10 MB</span>
                   </>
                 )}
               </button>
               <input ref={picker} type="file" multiple accept={ACCEPT} className="hidden" aria-hidden tabIndex={-1} onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
-              {files.length < 2 && <Field label="Ersetzt Dokument (optional)" htmlFor="st-replaces" hint="Leer lassen: Derselbe Dateiname ersetzt die alte Fassung. Bei ähnlichen Namen entscheidet der CISO.">
-                <input id="st-replaces" list="live-docs" value={replaces} onChange={(e) => setReplaces(e.target.value)} className={`${inputCls} font-mono`} placeholder="Passwort_Policy_v2.docx" />
+              {files.length < 2 && <Field label="Ersetzt welches Dokument? (optional)" htmlFor="st-replaces" hint="Im Zweifel leer lassen. Derselbe Dateiname ersetzt die alte Fassung, bei ähnlichen Namen entscheidet der CISO.">
+                <input id="st-replaces" list="live-docs" value={replaces} onChange={(e) => setReplaces(e.target.value)} className={inputCls} placeholder="Passwort_Policy_v2.docx" />
               </Field>}
             </>
           ) : (
@@ -606,71 +521,52 @@ function StageModal({
                 <input id="st-title" value={title} onChange={(e) => setTitle(e.target.value)} className={inputCls} placeholder="z. B. Mobile-Work: Blickschutzpflicht verschärfen" />
               </Field>
               <Field label="Dokument" htmlFor="st-doc" hint="Bestehendes Dokument wählen (ergibt eine neue Fassung) oder neuen Namen eingeben.">
-                <input id="st-doc" list="live-docs" value={targetDoc} onChange={(e) => setTargetDoc(e.target.value)} className={`${inputCls} font-mono`} placeholder="Mobile_Work_Policy_v2.pdf" />
+                <input id="st-doc" list="live-docs" value={targetDoc} onChange={(e) => setTargetDoc(e.target.value)} className={inputCls} placeholder="Mobile_Work_Policy_v2.pdf" />
               </Field>
               <Field label="Neuer Regeltext" htmlFor="st-text">
-                <textarea id="st-text" value={newText} onChange={(e) => setNewText(e.target.value)} rows={5} className={inputCls} placeholder="Neuer Regeltext — optional mit ## §1 Überschriften (10 bis 2.000 Zeichen)" />
+                <textarea id="st-text" value={newText} onChange={(e) => setNewText(e.target.value)} rows={5} className={inputCls} placeholder="10 bis 2.000 Zeichen. Überschriften gehen mit ## §1 Titel." />
               </Field>
             </>
           )}
           <datalist id="live-docs">{docs.map((d) => <option key={d} value={d} />)}</datalist>
 
-          <div>
-            <div className="mb-1 text-xs font-medium text-faint">{tab === "file" && files.length > 1 ? "Wer darf diese Dokumente lesen? Gilt für alle ausgewählten (bitte wählen)" : "Wer darf das lesen? (bitte wählen)"}</div>
-            <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
-              {(["L1", "L2", "L3"] as Role[]).map((r) => {
-                const disabled = ROLE_RANK[r] > ROLE_RANK[role];
-                return (
-                  <button key={r} type="button" role="radio" aria-checked={minRole === r} disabled={disabled} onClick={() => setMinRole(r)}
-                    className={`rounded-md px-3 py-1 font-mono text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${minRole === r ? "bg-canvas text-fg shadow-sm ring-1 ring-line" : "text-faint hover:text-fg"}`}>
-                    {READERS[r]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          {error && <p role="alert" className="text-xs font-medium text-bad-fg">{error}</p>}
+          <fieldset className="grid gap-2.5">
+            <legend className="mb-2 font-semibold">{tab === "file" && files.length > 1 ? "Wer darf diese Dokumente lesen?" : "Wer darf es lesen?"}</legend>
+            {(["L1", "L2", "L3"] as Role[]).filter((r) => ROLE_RANK[r] <= ROLE_RANK[role]).map((r) => (
+              <Choice key={r} name="st-role" checked={minRole === r} onChange={() => setMinRole(r)} title={READERS[r]}>{READER_HINT[r]}</Choice>
+            ))}
+          </fieldset>
+          {error && <Note tone="bad" role="alert">{error}</Note>}
         </div>
       ) : (
         <div className="space-y-4" aria-live="polite">
           {phase === "scanning" && (
-            <p className="flex items-start gap-2.5 text-[13px]">
-              <Loader2 size={15} className="mt-1 shrink-0 animate-spin text-brand-fg" />
+            <p>
               {tab === "file" && files.length > 1
                 ? `Dokument ${Math.min(batch.length + 1, files.length)} von ${files.length} wird eingelesen und verglichen. Mit KI-Prüfung kann das je Dokument mehrere Minuten dauern. Bitte dieses Fenster offen lassen.`
                 : "Das Dokument wird eingelesen und mit dem gültigen Bestand verglichen. Mit KI-Prüfung kann das mehrere Minuten dauern."}
             </p>
           )}
           {batch.length > 0 && (
-            <ul className="max-h-72 space-y-1.5 overflow-y-auto rounded-lg border border-line bg-surface p-3.5 text-xs">
+            <ul className="max-h-72 space-y-2 overflow-y-auto rounded-lg bg-raised p-4 text-base">
               {batch.map((b) => (
                 <li key={b.name} className="flex items-start gap-2">
-                  {b.bad ? <X size={13} className="mt-0.5 shrink-0 text-bad-fg" /> : <Check size={13} className="mt-0.5 shrink-0 text-ok-fg" />}
-                  <span className="min-w-0"><span className="break-all font-mono text-fg">{b.name}</span> <span className={b.bad ? "text-bad-fg" : "text-muted"}>{b.text}</span></span>
+                  {b.bad ? <X size={18} className="mt-1 shrink-0 text-bad" aria-label="Fehler" /> : <Check size={18} className="mt-1 shrink-0 text-ok" aria-label="Eingereicht" />}
+                  <span className="min-w-0 [overflow-wrap:anywhere]"><strong className="font-semibold">{b.name}</strong> <span className={b.bad ? "text-bad" : ""}>{b.text}</span></span>
                 </li>
               ))}
             </ul>
           )}
           {phase === "done" && result && (
-            <div className="space-y-2 rounded-lg border border-line bg-surface p-3.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Badge tone="ok"><Check size={10} /> Eingereicht</Badge>
-                <Badge>{result.stats.chunks} Abschnitte</Badge>
-                <Badge tone="brand">{result.stats.changed} geändert/neu</Badge>
-                <Badge>{result.stats.unchanged} unverändert</Badge>
-                <Badge tone={result.stats.conflicts ? "bad" : "ok"}>{result.stats.conflicts} Konflikt{result.stats.conflicts === 1 ? "" : "e"}</Badge>
-              </div>
-              {!!result.diff.scannedPages?.length && <p className="text-xs text-warn-fg">{scannedText(result.diff.scannedPages)}</p>}
-              {struckNote(result.diff) && <p className="text-xs text-warn-fg">{struckNote(result.diff)}</p>}
-              <p className="font-mono text-[11px] text-muted">{result.diff.docName} · SHA-256 {result.diff.sha256.slice(0, 16)}…</p>
-              {result.diff.conflicts.length > 0 && (
-                <ul className="space-y-1 border-t border-line pt-2 text-xs text-warn-fg">
-                  {result.diff.conflicts.map((c) => (
-                    <li key={c.id} className="flex items-start gap-1.5"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> <span className="font-mono">{c.docName} {c.section.split(" ")[0]}</span></li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <>
+              <p className="[overflow-wrap:anywhere]"><strong className="font-semibold">{result.diff.docName}</strong> ist eingereicht und wartet auf die Freigabe.</p>
+              <p className="text-muted">{result.stats.chunks} Abschnitte, davon {result.stats.changed} geändert oder neu und {result.stats.unchanged} unverändert.</p>
+              {!!result.diff.scannedPages?.length && <Note tone="warn">{scannedText(result.diff.scannedPages)}</Note>}
+              {struckNote(result.diff) && <Note tone="warn">{struckNote(result.diff)}</Note>}
+              <Note tone={result.stats.conflicts ? "bad" : "ok"}>
+                {result.stats.conflicts ? `${conflictCount(result.stats.conflicts)}: ${result.diff.conflicts.map((c) => c.kind ? KIND_TITLE[c.kind] : `${c.docName} ${c.section.split(" ")[0]}`).join(", ")}` : "Keine Konflikte erkannt."}
+              </Note>
+            </>
           )}
         </div>
       )}
@@ -678,101 +574,95 @@ function StageModal({
   );
 }
 
-function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: string; hint?: string; children: React.ReactNode }) {
+function Field({ label, htmlFor, hint, className, children }: { label: string; htmlFor: string; hint?: string; className?: string; children: ReactNode }) {
   return (
-    <div>
-      <label htmlFor={htmlFor} className="mb-1 block text-xs font-medium text-faint">{label}</label>
+    <div className={className}>
+      <label htmlFor={htmlFor} className="mb-1.5 block font-semibold">{label}</label>
       {children}
-      {hint && <p className="mt-1 text-[11px] text-faint">{hint}</p>}
+      {hint && <p className="mt-1.5 text-base text-muted">{hint}</p>}
     </div>
   );
 }
 
-function StatusBadge({ status }: { status: StagedDiff["status"] }) {
-  return status === "rejected" ? <Badge tone="bad"><X size={11} /> Abgelehnt</Badge> : <Badge tone="warn">Wartet</Badge>;
-}
-
-function Meta({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+/** One question of the page. `open` undefined: nothing to decide here. */
+function Step({ title, open, testId, children }: { title: string; open?: boolean; testId?: string; children: ReactNode }) {
   return (
-    <div className="flex items-baseline gap-3">
-      <dt className="w-32 shrink-0 text-faint">{label}</dt>
-      <dd className={`min-w-0 break-all text-fg ${mono ? "font-mono" : ""}`}>{value}</dd>
-    </div>
+    <section data-testid={testId} className="mt-6 border-t border-line pt-6">
+      <header className="mb-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <h3 className="text-xl font-semibold leading-snug tracking-tight">{title}</h3>
+        {open !== undefined && <Badge tone={open ? "bad" : "ok"}>{open ? "Offen" : <><Check size={16} aria-hidden /> Geklärt</>}</Badge>}
+      </header>
+      {children}
+    </section>
   );
 }
 
 function changes(d: StagedDiff): string {
   const gone = d.removedChunkIds?.length ?? 0;
-  const parts = [d.hunks.length ? `${d.hunks.length} geändert oder neu` : "", gone ? `${gone} entfallen` : ""];
-  return parts.filter(Boolean).join(", ");
+  const changed = d.hunks.filter((h) => h.oldContent !== null).length;
+  const added = d.hunks.length - changed;
+  const n = (k: number) => (k === 1 ? "1 Abschnitt" : `${k} Abschnitte`);
+  return [changed && `${n(changed)} geändert`, added && `${n(added)} neu`, gone && `${n(gone)} ${gone === 1 ? "entfällt" : "entfallen"}`].filter(Boolean).join(", ");
 }
 
-function QueueItem({ diff, active, onClick }: { diff: StagedDiff; active: boolean; onClick: () => void }) {
-  const open = diff.conflicts.filter((c) => c.status === "open").length;
+function Queue({ diffs, selected, onOpen }: { diffs: StagedDiff[]; selected?: string; onOpen: (id: string) => void }) {
   return (
-    <button
-      onClick={onClick}
-      aria-current={active}
-      className={`w-full rounded-lg border p-3.5 text-left transition-colors ${active ? "border-line-strong bg-raised" : "border-line bg-canvas hover:border-line-strong hover:bg-raised/50"}`}
-    >
-      <div className="truncate font-mono text-[13px] font-medium text-fg">{diff.docName}</div>
-      <div className="mt-1 truncate text-[11px] text-faint">{authorName(diff.author)}</div>
-      <div className="font-mono text-[11px] text-faint">{formatTime(diff.uploadedAt)}</div>
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
-        <StatusBadge status={diff.status} />
-        {diff.conflicts.length > 0 && diff.status === "pending" && (
-          open > 0 ? <Badge tone="bad"><AlertTriangle size={10} /> {open === 1 ? "1 Konflikt" : `${open} Konflikte`}</Badge> : <Badge tone="ok"><Check size={10} /> Als Aufgabe angelegt</Badge>
-        )}
-        <Badge>{changes(diff)}</Badge>
-      </div>
-    </button>
+    <ul className="divide-y divide-line border-y border-line empty:hidden">
+      {diffs.map((d) => {
+        const open = d.status === "pending" ? d.conflicts.filter((c) => c.kind || !c.ticketResolved).length : 0;
+        return (
+          <li key={d.id}>
+            <button onClick={() => onOpen(d.id)} aria-current={d.id === selected || undefined} className={`flex w-full items-center gap-3 px-3 py-3.5 text-left hover:bg-raised ${d.id === selected ? "lg:bg-raised lg:shadow-[inset_4px_0_var(--brand)]" : ""}`}>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <span className="block font-semibold">{d.docName}</span>
+                <span className="block text-[15px] text-muted">{changes(d)}</span>
+                {open > 0 && <span className="block text-[15px] font-semibold text-bad">{conflictCount(open)}</span>}
+              </span>
+              <ChevronRight size={20} className="shrink-0 text-muted" aria-hidden />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-function ConflictCallout({
-  conflict: c, stagedRule, stagedFile, canAct, busy, onTicket,
-}: { conflict: Conflict; stagedRule: string; stagedFile: string; canAct: boolean; busy: boolean; onTicket: () => void }) {
-  const addressed = c.status === "ticket";
-  return (
-    <div role="alert" className={`overflow-hidden rounded-lg border ${addressed ? "border-ok/30 bg-ok/5" : "border-warn/30 bg-warn/5"}`}>
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <AlertTriangle size={15} className={addressed ? "text-ok-fg" : "text-warn-fg"} />
-        <span className="text-sm font-semibold text-fg">Widerspruch zu einem gültigen Dokument</span>
-        <Badge tone={c.severity === "high" ? "bad" : "warn"}>{c.severity === "high" ? "schwer" : "mittel"}</Badge>
-        {c.verifiedBy && <Badge tone="brand">{c.verifiedBy === "llm+rules" ? "von KI und Regeln erkannt" : c.verifiedBy === "llm" ? "von KI erkannt" : "nach Regeln erkannt"}</Badge>}
-        {addressed && <Badge tone="ok"><Check size={10} /> Aufgabe {c.ticketId}{c.ticketResolved ? " · erledigt" : ""}</Badge>}
-        <Badge className="ml-auto font-mono">Ähnlichkeit {c.similarity.toFixed(2)}</Badge>
+const KIND_TITLE: Record<NonNullable<Conflict["kind"]>, string> = {
+  truncated: "Das Dokument ist zu lang und wurde abgeschnitten",
+  draft: "Das Dokument nennt sich selbst Entwurf",
+  downgrade: "Mehr Personen dürften es lesen als bisher",
+};
+
+function ConflictCard({ conflict: c, stagedRule, busy, onTicket, onOpenTasks }: { conflict: Conflict; stagedRule: string; busy: boolean; onTicket?: () => void; onOpenTasks: () => void }) {
+  if (c.kind) // about the document itself: no other text to compare with, and no task solves it
+    return (
+      <div className="rounded-lg bg-bad-soft px-4 py-3.5">
+        <p className="font-semibold">{KIND_TITLE[c.kind]}</p>
+        <p className="[overflow-wrap:anywhere]">{c.kind === "downgrade" ? `Bisher: ${roles(c.quote.split(" → ")[0])}. Künftig: ${roles(c.quote.split(" → ")[1])}.` : c.message}</p>
       </div>
-      <p className="px-4 pb-3 text-[13px] leading-6 text-muted">{c.message}</p>
-      <table className="w-full border-t border-line text-xs">
-        <tbody className="divide-y divide-line">
-          <tr>
-            <th scope="row" className="w-28 bg-canvas/50 sm:w-44 px-4 py-2.5 text-left align-top font-medium text-faint">Neuer Text</th>
-            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
-              <span className="block font-mono text-[11px] text-ok-fg">{stagedFile}</span>
-              {stagedRule}
-            </td>
-          </tr>
-          <tr>
-            <th scope="row" className="bg-canvas/50 px-4 py-2.5 text-left align-top font-medium text-faint">Gültiger Text</th>
-            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
-              <span className="block font-mono text-[11px] text-bad-fg">{c.docName}, {c.section.split(" ")[0]}</span>
-              {c.quote}
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      {!addressed && canAct && (
-        <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-3">
-          <span className="text-[11px] text-faint">Aufgabe zum Anpassen anlegen oder unten trotz Konflikt freigeben.</span>
-          <Button variant="outline" onClick={onTicket} disabled={busy}>
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <TicketPlus size={14} />} Aufgabe anlegen
-          </Button>
-        </div>
-      )}
+    );
+  return (
+    <div data-testid="conflict">
+      <div className="grid gap-3 md:grid-cols-2">
+        {[["Dieses Dokument", stagedRule], [`${c.docName}, ${sectionLabel(c.section.split(" ")[0])}`, c.quote]].map(([from, text]) => (
+          <div key={from} className="rounded-lg bg-bad-soft px-4 py-3.5 [overflow-wrap:anywhere]">
+            <p className="mb-1 text-[15px] font-semibold">{from}</p>
+            <p className="font-serif">{text}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2.5 text-base text-muted [overflow-wrap:anywhere]">{c.message.replace("Semantischer Konflikt erkannt: ", "")}{c.verifiedBy === "rules" && " Nach Regeln erkannt, nicht von der KI geprüft."}</p>
+      {c.status === "ticket" ? (
+        <p className="mt-1 flex flex-wrap items-center gap-x-4">
+          <strong className={`font-semibold ${c.ticketResolved ? "text-ok" : ""}`}>Aufgabe {c.ticketId} ist {c.ticketResolved ? "erledigt" : "offen"}.</strong>
+          {!c.ticketResolved && <LinkButton onClick={onOpenTasks}>Zu den Aufgaben</LinkButton>}
+        </p>
+      ) : onTicket && <Button variant="outline" className="mt-3" onClick={onTicket} disabled={busy}>Aufgabe anlegen</Button>}
     </div>
   );
 }
+
+const roles = (r: string) => READERS[r as Role] ?? r;
 
 type Seg = { text: string; changed: boolean };
 
@@ -808,41 +698,47 @@ function wordDiff(a: string, b: string): { oldSegs: Seg[]; newSegs: Seg[] } {
   return { oldSegs: merge(oldTok), newSegs: merge(newTok) };
 }
 
-function DiffBlock({ hunk: h, docName }: { hunk: DiffHunk; docName: string }) {
-  const hasOld = h.oldContent !== null;
-  const { oldSegs, newSegs } = hasOld ? wordDiff(h.oldContent!, h.newContent) : { oldSegs: [], newSegs: [{ text: h.newContent, changed: false }] };
+function Changes({ diff, snap }: { diff: StagedDiff; snap: Snapshot | null }) {
+  const mixed = new Set(diff.hunks.map((h) => h.minRole)).size > 1;
+  const compared = diff.hunks.some((h) => h.oldContent !== null) || !!diff.removedChunkIds?.length;
   return (
-    <div className="overflow-hidden rounded-lg border border-line font-mono text-sm shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line bg-surface px-4 py-2 text-xs text-muted">
-        <span className="min-w-0 [overflow-wrap:anywhere]">{h.section}</span>
-        <span className="min-w-0 break-all text-faint">
-          {h.oldDocName ?? "neu"} <span className="text-line-strong">→</span> {docName}
-        </span>
-      </div>
-      {hasOld && <DiffRow kind="old" segs={oldSegs} meta={`${h.oldDocName} · ${h.oldSection?.split(" ")[0]} · gültig`} />}
-      <DiffRow kind="new" segs={newSegs} meta={`${docName} · ${h.section.split(" ")[0]} · neu · lesbar ab ${h.minRole}`} />
+    <div className="space-y-6">
+      {compared && <p className="hidden grid-cols-2 gap-8 text-[15px] font-semibold text-muted md:grid" aria-hidden><span>Bisher</span><span>Neu</span></p>}
+      {diff.hunks.map((h) => <Change key={h.id} hunk={h} compared={compared} role={mixed ? READERS[h.minRole] : ""} />)}
+      {(diff.removedChunkIds?.length ?? 0) > 0 && (
+        <div className="space-y-6" data-testid="removed-clauses">
+          {diff.removedChunkIds!.map((id) => {
+            const old = snap?.chunks.find((c) => c.id === id);
+            return (
+              <Row key={id} title={sectionLabel(old?.section ?? id)}
+                old={<del className="text-bad decoration-2">{old ? old.content : "Text für Sie nicht lesbar."}</del>}
+                fresh={<span className="font-sans font-semibold text-bad">Dieser Abschnitt entfällt.</span>} />
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
-function DiffRow({ kind, segs, meta }: { kind: "old" | "new"; segs: Seg[]; meta: string }) {
-  const isOld = kind === "old";
-  const tone = isOld
-    ? { row: "bg-bad/10 border-bad text-bad-fg", mark: "bg-bad/25" }
-    : { row: "bg-ok/10 border-ok text-ok-fg", mark: "bg-ok/25" };
+function Change({ hunk: h, compared, role }: { hunk: DiffHunk; compared: boolean; role: string }) {
+  const { oldSegs, newSegs } = h.oldContent !== null ? wordDiff(h.oldContent, h.newContent) : { oldSegs: null, newSegs: [{ text: h.newContent, changed: false }] };
+  const words = (segs: Seg[], El: "del" | "ins", cls: string) => segs.map((x, i) => <span key={i}>{i > 0 && " "}{x.changed ? <El className={cls}>{x.text}</El> : x.text}</span>);
   return (
-    <div className={`grid grid-cols-[1.75rem_1fr] border-l-2 ${tone.row}`}>
-      <span className="select-none py-2.5 text-center leading-6">{isOld ? "−" : "+"}</span>
-      <div className="min-w-0 py-2.5 pr-4">
-        <p className="text-[13px] leading-6 [overflow-wrap:anywhere]">
-          {segs.map((s, i) => (
-            <span key={i}>
-              {i > 0 && " "}
-              {s.changed ? <mark className={`rounded px-1 text-inherit ${tone.mark}`}>{s.text}</mark> : s.text}
-            </span>
-          ))}
-        </p>
-        <p className="mt-0.5 break-all text-[10px] text-faint">{meta}</p>
+    <Row title={sectionLabel(h.section)} note={role && `Lesen: ${role}`}
+      old={!compared ? null : oldSegs ? words(oldSegs, "del", "text-bad decoration-2") : <span className="font-sans">Gab es bisher nicht.</span>}
+      fresh={words(newSegs, "ins", "rounded-sm bg-ok-soft px-0.5 font-bold text-ok no-underline")} />
+  );
+}
+
+function Row({ title, note, old, fresh }: { title: string; note?: string; old: ReactNode; fresh: ReactNode }) {
+  const label = "block font-sans text-[15px] font-semibold text-muted md:sr-only";
+  return (
+    <div className="[overflow-wrap:anywhere]">
+      <h4 className="mb-1.5 font-semibold">{title}{note && <span className="font-normal text-muted"> ({note})</span>}</h4>
+      <div className={old === null ? "" : "grid gap-x-8 gap-y-3 md:grid-cols-2"}>
+        {old !== null && <div className="font-serif text-muted"><span className={label}>Bisher</span>{old}</div>}
+        <div className="font-serif">{old !== null && <span className={label}>Neu</span>}{fresh}</div>
       </div>
     </div>
   );

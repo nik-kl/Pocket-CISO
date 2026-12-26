@@ -13,7 +13,7 @@ HEAD = """# Komponenten und Lizenzen
 
 Fremde Pakete und Modelle, die Pocket CISO nutzt. Erzeugt mit `engine/.venv/bin/python scripts/components.py`, nicht von Hand ändern.
 Die Lizenzen sind die Angaben der Pakete selbst, keine Rechtsberatung. Pocket CISO selbst steht unter der Lizenz in `LICENSE`.
-Die Pakete und Modelle liegen nicht im Repository, `npm run setup` und `ollama pull` laden sie von den Anbietern.
+Die Pakete und Modelle liegen nicht im Repository (nur die Schriften), `npm run setup` und `ollama pull` laden sie von den Anbietern.
 
 Zu beachten, wenn das System fertig installiert weitergegeben wird:
 
@@ -30,6 +30,15 @@ Angaben der Modellseiten, geprüft am 26.12.2026. Digests stehen in `docs/OPERAT
 | [Qwen3-30B-A3B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct-2507) | Antwort- und Prüfmodell | Apache-2.0 |
 | [Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) | Ausweichprofil | Apache-2.0 |
 | [bge-m3](https://huggingface.co/BAAI/bge-m3) | Suche (Einbettungen) | MIT |
+
+## Schriften
+
+Liegen als Dateien in `src/app/fonts/`, Lizenztext in `OFL.txt` daneben.
+
+| Name | Lizenz |
+|---|---|
+| [Instrument Sans](https://github.com/Instrument/instrument-sans) | OFL-1.1 |
+| [Source Serif 4](https://github.com/adobe-fonts/source-serif) | OFL-1.1 |
 
 Dazu werden Ollama, Node.js und Python gebraucht; sie werden getrennt installiert und bringen eigene Lizenzen mit.
 """

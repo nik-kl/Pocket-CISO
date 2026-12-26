@@ -32,7 +32,7 @@ Models: `ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M && ollama pull bge-m3`; 
 Demo flags are ignored when production is on. Missing configuration yields a generic 503 `AUTH_CONFIG_MISSING` to clients and the details (variable names) in the server log.
 
 ## Engine modes
-| Sidebar | Retrieval | Answer / diff / conflicts |
+| Shown under account, "Systemstatus" | Retrieval | Answer / diff / conflicts |
 |---|---|---|
 | `KI-Engine bereit` (Python + Ollama) | BM25 + `bge-m3` dense, RRF | `qwen3:30b-a3b-instruct-2507` (fallback `qwen2.5:7b`): one structured answer call + deterministic quote/answer guarantees, rule + LLM conflict verdicts at staging, PDF/DOCX/MD/TXT |
 | `Sprachmodell nicht erreichbar` (Python without Ollama) | BM25 (hash-n-gram embeddings for staging only) | labelled search hits only, rule conflicts, PDF/DOCX/MD/TXT |

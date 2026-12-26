@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import { Archive, ChevronDown, ChevronRight, Loader2, MessageSquareText, Pencil, X } from "lucide-react";
+import { useState } from "react";
+import { X } from "lucide-react";
 import { ROLE_RANK, callApi, formatTime, questionKey, type ApprovedAnswerView, type LiveChunk, type Role, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
-import { Badge, Button, Modal, RowDetail, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { Badge, Button, LinkButton, Modal, Note, READERS, inputCls, sectionLabel, type BadgeTone } from "./ui-primitives";
 import { readableChunk } from "@/lib/plain-text";
 
 export interface Draft {
@@ -26,17 +26,13 @@ export const answerTo = (t: Ticket, all: ApprovedAnswerView[] | null | undefined
   all?.find((a) => a.state !== "ended" && a.questions.some((q) => questionKey(q) === questionKey(askedIn(t))));
 
 const STATE: Record<ApprovedAnswerView["state"], { text: string; tone: BadgeTone }> = {
-  stale: { text: "Quelle geändert, prüfen", tone: "warn" },
-  valid: { text: "gilt", tone: "ok" },
-  ended: { text: "beendet", tone: "neutral" },
+  stale: { text: "Quelle geändert, bitte prüfen", tone: "bad" },
+  valid: { text: "Gilt", tone: "ok" },
+  ended: { text: "Beendet", tone: "neutral" },
 };
 const ORDER = { stale: 0, valid: 1, ended: 2 };
 
-const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
-const td = "border-b border-line px-4 py-2.5 align-top";
-
 export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & { onEdit: (d: Draft) => void }) {
-  const [open, setOpen] = useState<string | null>(null);
   const [ending, setEnding] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,61 +49,39 @@ export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & {
   };
 
   return (
-    <div className="animate-fade-in space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-2xl text-xs leading-5 text-faint">
-          Wer genau eine dieser Fragen stellt, bekommt sofort Ihre Antwort. Ändert sich etwas an einem Quelldokument, wird sie nicht mehr gezeigt, bis Sie sie geprüft haben.
-        </p>
-        <Button onClick={() => onEdit({})}><MessageSquareText size={14} /> Neue Antwort</Button>
-      </div>
-      <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-        <table className="w-full border-separate border-spacing-0 text-xs">
-          <thead><tr><th className={th}>Nummer</th><th className={`${th} min-w-48`}>Frage</th><th className={th}>Lesbar ab</th><th className={th}>Freigegeben</th><th className={th}>Status</th></tr></thead>
-          <tbody>
-            {!list.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-faint">Noch keine freigegebenen Antworten. Offene Fragen stehen unter „Aufgaben &amp; Audit-Log“.</td></tr>}
-            {list.map((a) => (
-              <Fragment key={a.id}>
-                <tr onClick={() => setOpen(open === a.id ? null : a.id)} className="cursor-pointer hover:bg-raised/40">
-                  <td className={`${td} font-mono text-fg`}>
-                    <button aria-expanded={open === a.id} className="flex items-center gap-1.5">{open === a.id ? <ChevronDown size={12} className="text-faint" /> : <ChevronRight size={12} className="text-faint" />} {a.id}</button>
-                  </td>
-                  <td className={`${td} break-words text-fg`}>{a.questions[0]}{a.questions.length > 1 && <span className="text-faint"> (+{a.questions.length - 1})</span>}</td>
-                  <td className={td}><Badge tone={roleTone(a.minRole)}>{a.minRole}</Badge></td>
-                  <td className={`${td} text-muted`}>{formatTime(a.approvedAt)}<div className="text-faint">{a.approvedBy}</div></td>
-                  <td className={td}><Badge tone={STATE[a.state].tone}>{STATE[a.state].text}</Badge></td>
-                </tr>
-                {open === a.id && (
-                  <tr>
-                    <RowDetail span={5}>
-                      <div className="max-w-3xl space-y-3 text-[13px] leading-6">
-                        {a.questions.length > 1 && <ul className="list-disc pl-5 text-muted">{a.questions.map((q) => <li key={q}>{q}</li>)}</ul>}
-                        <p className="whitespace-pre-line break-words text-fg">{a.answer}</p>
-                        <p className="text-xs text-faint">Quellen: {a.sources.map((s) => `${s.docName} ${s.section}`).join("; ")}</p>
-                        {a.state === "ended" ? (
-                          <p className="text-xs text-faint">Beendet am {formatTime(a.endedAt!)} von {a.endedBy}. Der Grund steht im Audit-Log.</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-2">
-                            <Button variant="outline" onClick={() => onEdit({ old: a })}><Pencil size={13} /> {a.state === "stale" ? "Prüfen und neu freigeben" : "Ändern"}</Button>
-                            <Button variant="outline" onClick={() => { setReason(""); setEnding(a.id); }}><Archive size={13} /> Beenden …</Button>
-                          </div>
-                        )}
-                      </div>
-                    </RowDetail>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <Modal open={ending !== null} title={`${ending} beenden`} onClose={() => setEnding(null)}
+    <div className="max-w-4xl">
+      <p className="text-muted">Diese Antworten hat der CISO selbst geschrieben. Wer genau eine dieser Fragen stellt, bekommt sie statt einer KI-Antwort. Ändert sich ein Quelldokument, wird sie nicht mehr gezeigt, bis sie geprüft ist.</p>
+      <Button variant="outline" className="mt-4" onClick={() => onEdit({})}>Neue Antwort schreiben</Button>
+      {!list.length && <p className="mt-6">Noch keine freigegebenen Antworten. Offene Fragen stehen unter Aufgaben.</p>}
+      <ul className="mt-5 grid gap-3">
+        {list.map((a) => (
+          <li key={a.id} className="rounded-lg border border-line bg-canvas px-5 py-4 [overflow-wrap:anywhere]">
+            <Badge tone={STATE[a.state].tone}>{STATE[a.state].text}</Badge>
+            <h2 className="mt-2 font-semibold">{a.questions[0]}</h2>
+            {a.questions.length > 1 && <p className="text-base text-muted">Auch bei: {a.questions.slice(1).join(" / ")}</p>}
+            <p className="mt-1.5 whitespace-pre-line">{a.answer}</p>
+            <p className="mt-2 text-base text-muted">
+              Lesen: {READERS[a.minRole]}. Quelle: {a.sources.map((s) => `${s.docName}, ${sectionLabel(s.section)}`).join("; ")}.<br />
+              {a.state === "ended" ? `Beendet am ${formatTime(a.endedAt!)} von ${a.endedBy}. Der Grund steht im Protokoll.` : `Freigegeben am ${formatTime(a.approvedAt)} von ${a.approvedBy}.`}
+            </p>
+            {a.state !== "ended" && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1">
+                {a.state === "stale" ? <Button onClick={() => onEdit({ old: a })}>Prüfen und neu freigeben</Button> : <LinkButton onClick={() => onEdit({ old: a })}>Ändern</LinkButton>}
+                <LinkButton onClick={() => { setReason(""); setEnding(a.id); }}>Beenden</LinkButton>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <Modal open={ending !== null} title="Antwort beenden" onClose={() => setEnding(null)}
         footer={<>
-          <Button variant="ghost" onClick={() => setEnding(null)}>Abbrechen</Button>
+          <Button variant="outline" onClick={() => setEnding(null)}>Abbrechen</Button>
           <Button variant="danger" onClick={end} disabled={busy || reason.trim().length < 3}>Beenden</Button>
         </>}>
         <p>Die Antwort wird sofort nicht mehr gezeigt. Die Frage läuft danach wieder durch die normale Suche.</p>
-        <label htmlFor="end-reason" className="block text-xs text-faint">Begründung (steht im Audit-Log, lesbar ab L2)</label>
+        <label htmlFor="end-reason" className="block font-semibold">Begründung</label>
         <textarea id="end-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} className={inputCls} />
+        <p className="text-base text-muted">Steht danach im Protokoll. IT und CISO können sie lesen.</p>
       </Modal>
     </div>
   );
@@ -149,61 +123,62 @@ export function AnswerEditor({ draft: { ticket, old }, session, snap, refresh, n
   };
 
   return (
-    <Modal open wide title={old ? `${old.id} ändern` : "Antwort freigeben"} onClose={close}
+    <Modal open wide title={old ? "Antwort ändern" : "Antwort freigeben"} onClose={close}
       footer={<>
-        <Button variant="ghost" onClick={close}>Abbrechen</Button>
-        <Button variant="success" onClick={save} disabled={busy || !lines.length || answer.trim().length < 3 || !sources.length || sources.length > 5}>
-          {busy && <Loader2 size={14} className="animate-spin" />} Freigeben
+        <Button variant="outline" onClick={close}>Abbrechen</Button>
+        <Button onClick={save} disabled={busy || !lines.length || answer.trim().length < 3 || !sources.length || sources.length > 5}>
+          Freigeben
         </Button>
       </>}>
-      <div className="space-y-4" onChange={() => setTouched(true)}>
-        {old?.state === "stale" && <p className="rounded-lg border border-warn/30 bg-warn/5 p-3 text-[13px] leading-5 text-warn-fg">Mindestens ein Quelldokument hat sich geändert. Bitte die Antwort mit dem heutigen Text der Quellen vergleichen. Bisher: {old.sources.map((s) => `${s.docName} ${s.section}`).join("; ")}.</p>}
+      <div className="space-y-5" onChange={() => setTouched(true)}>
+        {old?.state === "stale" && <Note tone="bad">Mindestens ein Quelldokument hat sich geändert. Bitte die Antwort mit dem heutigen Text der Quellen vergleichen. Bisher: {old.sources.map((s) => `${s.docName} ${s.section}`).join("; ")}.</Note>}
         <div>
-          <label htmlFor="aa-questions" className="block text-xs text-faint">Fragen, eine pro Zeile. Die Antwort erscheint nur bei genau diesem Wortlaut; Großschreibung und das Zeichen am Ende sind egal. Bitte keine Namen oder persönlichen Angaben stehen lassen.</label>
+          <label htmlFor="aa-questions" className="mb-1.5 block font-semibold">Fragen, eine pro Zeile</label>
           <textarea id="aa-questions" value={questions} onChange={(e) => setQuestions(e.target.value)} rows={3} className={inputCls} />
+          <p className="mt-1.5 text-base text-muted">Die Antwort erscheint nur bei genau diesem Wortlaut. Bitte keine Namen oder persönlichen Angaben stehen lassen.</p>
         </div>
         <div>
-          <label htmlFor="aa-answer" className="block text-xs text-faint">Ihre Antwort</label>
+          <label htmlFor="aa-answer" className="mb-1.5 block font-semibold">Ihre Antwort</label>
           <textarea id="aa-answer" value={answer} onChange={(e) => setAnswer(e.target.value)} rows={5} maxLength={2000} className={inputCls} />
         </div>
         <div className="space-y-2">
-          <label htmlFor="aa-find" className="block text-xs text-faint">Quellen (mindestens eine, höchstens fünf Abschnitte)</label>
+          <label htmlFor="aa-find" className="mb-1.5 block font-semibold">Quellen, ein bis fünf Abschnitte</label>
           {sources.map((c) => (
-            <div key={c.id} data-testid="aa-source" className="rounded-lg border border-line bg-surface px-3 py-2 text-xs">
+            <div key={c.id} data-testid="aa-source" className="rounded-lg bg-raised py-2 pl-4 pr-1.5">
               <div className="flex items-start gap-2">
-                <span className="min-w-0 flex-1 break-words font-medium text-fg">{c.docName} · {c.section}</span>
-                <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge>
-                <button aria-label={`${c.docName} ${c.section} entfernen`} className="text-faint hover:text-fg" onClick={() => { setTouched(true); setSources((s) => s.filter((x) => x !== c)); }}><X size={14} /></button>
+                <span className="min-w-0 flex-1 pt-2 font-semibold [overflow-wrap:anywhere]">{c.docName}, {sectionLabel(c.section)} <span className="font-normal text-muted">(Lesen: {READERS[c.minRole]})</span></span>
+                <button aria-label={`${c.docName} ${c.section} entfernen`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-canvas" onClick={() => { setTouched(true); setSources((s) => s.filter((x) => x !== c)); }}><X size={20} aria-hidden /></button>
               </div>
-              <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-line leading-5">{readableChunk(c.content)}</p>
+              <p className="max-h-36 overflow-y-auto whitespace-pre-line pr-3 font-serif">{readableChunk(c.content)}</p>
             </div>
           ))}
-          <input id="aa-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Wörter aus Dokument oder Abschnitt …" className={inputCls} />
+          <input id="aa-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Dokument oder Wörter daraus suchen" className={inputCls} />
           {words.length > 0 && (
-            <ul className="max-h-48 divide-y divide-line overflow-y-auto rounded-lg border border-line text-xs">
+            <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded-lg border border-line">
               {found.slice(0, 20).map((c) => (
                 <li key={c.id}>
-                  <button className="w-full px-3 py-2 text-left hover:bg-raised" onClick={() => { setTouched(true); setSources((s) => [...s, c]); setFind(""); }}>
-                    <span className="font-medium text-fg">{c.docName} · {c.section}</span> <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge>
-                    <span className="mt-0.5 line-clamp-2 block text-faint">{readableChunk(c.content)}</span>
+                  <button className="w-full px-4 py-2.5 text-left [overflow-wrap:anywhere] hover:bg-raised" onClick={() => { setTouched(true); setSources((s) => [...s, c]); setFind(""); }}>
+                    <span className="font-semibold">{c.docName}, {sectionLabel(c.section)}</span>
+                    <span className="line-clamp-2 text-base text-muted">{readableChunk(c.content)}</span>
                   </button>
                 </li>
               ))}
-              {found.length > 20 && <li className="px-3 py-2 text-faint">{found.length - 20} weitere, bitte genauer suchen.</li>}
-              {!found.length && <li className="px-3 py-2 text-faint">Kein weiterer Abschnitt mit diesen Wörtern.</li>}
+              {found.length > 20 && <li className="px-4 py-2.5 text-muted">{found.length - 20} weitere, bitte genauer suchen.</li>}
+              {!found.length && <li className="px-4 py-2.5 text-muted">Kein weiterer Abschnitt mit diesen Wörtern.</li>}
             </ul>
           )}
         </div>
         <div>
-          <label htmlFor="aa-role" className="block text-xs text-faint">Wer darf Frage und Antwort lesen?</label>
+          <label htmlFor="aa-role" className="mb-1.5 block font-semibold">Wer darf Frage und Antwort lesen?</label>
           <select id="aa-role" value={minRole} onChange={(e) => setRole(e.target.value as Role)} className={inputCls}>
-            {(["L1", "L2", "L3"] as const).filter((r) => ROLE_RANK[r] >= ROLE_RANK[needed]).map((r) => <option key={r} value={r}>{r === "L1" ? "Alle (L1, ohne Anmeldung)" : r === "L2" ? "Ab IT-Administration (L2)" : "Nur CISO (L3)"}</option>)}
+            {(["L1", "L2", "L3"] as const).filter((r) => ROLE_RANK[r] >= ROLE_RANK[needed]).map((r) => <option key={r} value={r}>{READERS[r]}</option>)}
           </select>
-          {needed !== "L1" && <p className="mt-1 text-xs text-faint">Weniger als {needed} geht nicht: Eine Quelle ist erst ab {needed} lesbar.</p>}
+          {needed !== "L1" && <p className="mt-1.5 text-base text-muted">Mehr Personen geht nicht. Lesen dürfen eine der Quellen: {READERS[needed]}.</p>}
         </div>
         {ticket?.receipts && minRole !== "L1" && (
           <div>
-            <label htmlFor="aa-reply" className="block text-xs text-warn-fg">Wer gefragt hat, war nicht angemeldet und sieht diese Antwort nicht. Rückmeldung an die Person (optional, ohne Anmeldung lesbar):</label>
+            <label htmlFor="aa-reply" className="mb-1.5 block font-semibold">Rückmeldung an die fragende Person (optional)</label>
+            <p className="mb-1.5 text-base text-muted">Wer gefragt hat, war nicht angemeldet und sieht diese Antwort nicht. Die Rückmeldung ist ohne Anmeldung lesbar.</p>
             <textarea id="aa-reply" value={reply} onChange={(e) => setReply(e.target.value)} rows={2} maxLength={500} className={inputCls} />
           </div>
         )}

@@ -74,7 +74,7 @@ export function createTicket(token: string | null, question: string, reason: str
     const cited = wrong && Array.isArray(sources) ? db.live_chunks.filter((c) => sources.includes(c.id) && canRead(a.role, c.minRole)).slice(0, 10) : [];
     const title = `${wrong ? "Antwort prüfen" : "Richtlinien-Anfrage"}: ${q.slice(0, 80)}`;
     const duplicate = db.tickets.find((t) => t.type === "KNOWLEDGE_GAP" && t.title === title && t.status === "open" && t.createdBy === a.email && t.description.endsWith(`„${q}“`));
-    // only without login: L2 and L3 find their question under "Bestand & Audit", and a receipt would show it in this browser after they logged out
+    // only without login: L2 and L3 find their question under "Aufgaben", and a receipt would show it in this browser after they logged out
     const receipt = a.role === "L1" ? crypto.randomUUID() : undefined;
     if (duplicate) {
       if (receipt) duplicate.receipts = [...(duplicate.receipts ?? []), sha256(receipt)].slice(-MAX_RECEIPTS);

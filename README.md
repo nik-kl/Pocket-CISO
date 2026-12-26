@@ -7,7 +7,7 @@ The prototype is designed for a controlled enterprise demo:
 - **Pipeline B — questions (“Fragen”):** stateless, RBAC-filtered retrieval with German and English query support, grounded answers, citations, telemetry, and a hard fallback when evidence is insufficient.
 - **Pipeline A — approval (“Freigabe”):** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
 - **Zero-touch ingestion:** the `data/inbox/` folder (gitignored; sample documents in `dummy-data/comp_1_policy-samples/docs/`) acts as a SharePoint/SMB connector stand-in. Manual sync or an optional polling cycle stages changed files for CISO review.
-- **Closed-loop governance:** internal tasks and their resolution (nothing is sent to Jira or ServiceNow; demo mode shows a sample payload), hash-chained audit logs, JSON/CSV export, and a printable executive summary.
+- **Closed-loop governance:** internal tasks and their resolution (nothing is sent to Jira or ServiceNow), hash-chained audit logs, JSON/CSV export, and a printable executive summary.
 - **Readable without the engine:** if Python is down, reading, search hits, tickets and export go on; new documents and approvals wait until it is back.
 
 > **Disclaimer:** Pocket CISO is an assistive prototype. It is not legal advice and does not provide legally binding approval. Answers are based only on indexed, approved policy content.
@@ -122,20 +122,19 @@ In demo mode (`POCKET_CISO_DEMO=1`) a local `data/.auth-secret` is generated wit
 
 ### Ask a policy question
 
-1. Select an RBAC role in the sidebar.
-2. Ask a question in **Fragen**.
-3. Review the question parts, RBAC filter, retrieval score, lexical support, verification (span verifier, or "nicht verifiziert" for search hits), engine mode, and latency under **Details zur Prüfung** (L2 and L3). The retrieval score is a raw similarity, not a probability.
-4. Open a citation to inspect the exact source chunk, SHA-256, approval metadata, and similarity.
-5. Results are one of three kinds: a verified **answer**, labelled **search hits** (sources found but not confirmed as an answer, including "Mögliche Widersprüche" between documents), or a **fallback** ("Keine belegbare Antwort im freigegebenen Bestand.") with a CISO-office ticket.
+1. Ask a question in **Fragen**. Without a login you ask as an employee (L1); **Anmelden** at the top right signs you in as IT administration (L2) or CISO (L3).
+2. Read the answer on the left and the passage of the original on the right, with the key sentence marked. Numbers in the answer switch between its sources; **Ganzes Dokument** opens the whole document.
+3. Review the question parts, RBAC filter, retrieval score, lexical support, verification (span verifier, or "Nicht geprüft, keine Antwort" for search hits), chunk hash, engine mode, and latency under **Details zur Prüfung** (L2 and L3). The retrieval score is a raw similarity, not a probability.
+4. Results are one of three kinds: a verified **answer**, labelled **search hits** (sources found but not confirmed as an answer, including "Mögliche Widersprüche" between documents), or a **fallback** ("Keine belegbare Antwort im freigegebenen Bestand.") with a CISO-office ticket.
 
 ### Stage and approve a policy update
 
 1. Open **Freigabe**.
 2. Click **Dokument einreichen** to upload a PDF/DOCX/Markdown/TXT file or paste policy text.
-3. Choose the minimum clearance and optional replacement document. If a similar document is in force, the CISO decides before the approval whether the draft replaces it.
-4. Review semantic red/green hunks and cross-document conflict alerts.
-5. Create a task per conflict (**Aufgabe anlegen**) and resolve it under **Bestand & Audit**, or tick **Trotz Konflikt freigeben** and give a reason (≥ 10 characters; audited with the conflict ids).
-6. Approve and merge: changed clauses replace their predecessors, clauses that no longer exist are removed, and the replaced version stays readable for the CISO (**Alte Fassungen**). A stale base (live data changed since staging) is rejected.
+3. Choose who may read it and an optional replacement document. If a similar document is in force, the CISO decides before the approval whether the draft replaces it.
+4. Go through the document from top to bottom: what it replaces, what changes (old and new side by side), conflicts with other documents, who may read it. The bar at the bottom always says what is still open.
+5. Create a task per conflict (**Aufgabe anlegen**) and resolve it under **Bestand**, **Aufgaben**, or choose **Trotzdem freigeben** and give a reason (≥ 10 characters; audited with the conflict ids).
+6. Approve and merge: changed clauses replace their predecessors, clauses that no longer exist are removed, and the replaced version stays readable for the CISO (**Frühere Fassungen** in the document). A stale base (live data changed since staging) is rejected.
 
 ### Sync the watched inbox
 
@@ -149,13 +148,13 @@ Use **Eingangsordner lesen** beside the staging button, or enable `AUTO_SYNC=1`.
 
 ### Resolve tickets and export evidence
 
-In **Bestand & Audit**:
+In **Bestand** (tabs **Dokumente**, **Antworten**, **Aufgaben**, **Protokoll**):
 
-- expand a task to resolve it; as CISO, confirm a document at its yearly review, withdraw it, and read old versions (**Alte Fassungen**);
+- as CISO, open a document to confirm it at its yearly review, withdraw it, and read earlier versions;
 - resolve tickets as an L2/L3 user with a resolution note;
-- as L3, answer an open question once with its source (**Antwort für alle freigeben**): everybody with the reading role who asks exactly that question gets it at once, until a source document changes;
+- as L3, answer an open question once with its source (**Frage beantworten**): everybody with the reading role who asks exactly that question gets it at once, until a source document changes;
 - export the NIS-2 audit report as JSON or CSV;
-- open **Drucken / PDF** to print the governance summary.
+- open **Audit-Bericht drucken oder als PDF** to print the governance summary.
 
 The report includes active policies with recomputed content hashes, the hash-chain status, recent approvals, a policy-set hash, and a report hash over the whole report (policies, audit log, tickets). The audit log is hash-chained and anchored with an HMAC, which makes tampering detectable — it is not append-only storage and not a legal certification.
 

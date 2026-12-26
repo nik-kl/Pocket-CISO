@@ -370,27 +370,6 @@ export const citationLabel = (c: Pick<LiveChunk, "docName" | "section">) => `${c
 export const formatTime = (iso: string) =>
   new Date(iso).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
 
-// Enterprise webhook body that the Jira / ServiceNow connector would send for a ticket (shown in demo mode only: there is no such connector yet).
-export function buildTicketPayload(t: Ticket): Record<string, unknown> {
-  const sla = t.slaDue ?? new Date(new Date(t.createdAt).getTime() + (t.type === "POLICY_SYNC" ? 5 : 2) * 86_400_000).toISOString();
-  return {
-    endpoint: t.system === "ServiceNow" ? "POST /api/now/table/incident" : "POST /rest/api/3/issue",
-    system: t.system === "ServiceNow" ? "ServiceNow" : "Jira",
-    projectKey: "SEC",
-    issueType: t.type === "POLICY_SYNC" ? "Policy-Conflict" : "Knowledge-Gap",
-    summary: t.title,
-    description: t.description,
-    queue: t.queue,
-    reporter: t.createdBy,
-    sha256: t.sha256 ?? null,
-    conflictingDoc: t.targetDoc,
-    stagingRef: t.ref,
-    priority: t.type === "POLICY_SYNC" ? "High" : "Medium",
-    slaDue: sla,
-    status: t.status,
-  };
-}
-
 export const shortHash = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
 
 export const QUICK_ACTIONS: { input: string; domain: string; minRole: Role; fallback?: boolean }[] = [
