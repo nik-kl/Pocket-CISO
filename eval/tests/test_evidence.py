@@ -186,6 +186,11 @@ class StructuredAnswer(unittest.TestCase):
             with mock.patch.object(rag.OLLAMA, "chat", return_value=reply) as chat:
                 self.assertEqual(quote_answers(en, "How are company cars booked?", ["Fuhrpark › Dienstwagen\nDienstwagen werden über das Buchungsportal reserviert."]), ok)
         self.assertIn(f"Frage: {en}\nTeilfrage: How are company cars booked?\nZitat: Fuhrpark › Dienstwagen\n", chat.call_args.args[1])
+        with mock.patch("engine.answer.structured.CHECK_CHOICE", True):  # candidate N: two statements, only B (the second) passes
+            for reply, ok in (("B", True), ("A", False), ("Beides", False), (None, False)):
+                with mock.patch.object(rag.OLLAMA, "chat", return_value=reply) as chat:
+                    self.assertEqual(quote_answers(en, "How are company cars booked?", ["Fuhrpark › Dienstwagen\nDienstwagen werden über das Buchungsportal reserviert."]), ok)
+            self.assertLess(chat.call_args.args[1].index("A: Das Zitat behandelt ein verwandtes Thema"), chat.call_args.args[1].index("B: Das Zitat enthält die Antwort"))
         self.assertEqual(chat.call_args.kwargs["max_tokens"], 3)
 
     def test_answer_problems(self) -> None:

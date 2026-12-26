@@ -35,6 +35,7 @@ First-time setup: `npm run setup` (packages, build, `.env` with random secrets; 
 | `LLM_NUM_CTX` (4096), `LLM_KEEP_ALIVE` (30m) | Python | Chat context size and model residency in Ollama (7B: 4.8 GB) |
 | `OLLAMA_NUM_PARALLEL=1` | Ollama server | **Operating requirement:** one request at a time; with parallel slots identical prompts gave different outputs (1/40 dev); with it H50/ChemAlp were deterministic over 2 passes |
 | `CONFLICT_SIM` (0.68), `ALIGN_SIM` (0.60) | Python | Staging conflict / series alignment thresholds (query gate values are constants in `engine/answer/gate.py`, see Pipelines) |
+| `CHECK_CHOICE=1` | Python | Candidate N, off, not measured yet (`eval/prereg/N-check-choice.md`): the check call chooses between two statements instead of answering yes/no |
 | `LLM_QUEUE_WAIT` (60 s), `LLM_PARALLEL` (1) | both, Python | Queue in front of the model: longest wait of a question; calls at once |
 | `LLM_TIMEOUT` (14 s), `EMBED_TIMEOUT` (20 s per 16 texts), `CONFLICT_LLM_TIMEOUT` | Python | Timeouts; the conflict scan stops after 55 s |
 | `AUTO_SYNC=1`, `AUTO_SYNC_SECONDS` (30) | Python | Background inbox scan |

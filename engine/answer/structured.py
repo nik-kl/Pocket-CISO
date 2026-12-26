@@ -8,7 +8,7 @@ import unicodedata
 from typing import Any
 
 from .verify import answer_problems, has_value, value_dim
-from ..config import LLM_TIMEOUT
+from ..config import CHECK_CHOICE, LLM_TIMEOUT
 from ..llm import OLLAMA
 from .gate import GATE_COVERAGE
 from ..search.lexical import RoleView, coverage, key_terms
@@ -105,7 +105,12 @@ def quote_answers(asked: str, question: str, passages: list[str]) -> bool:
     """Separate check call (temp 0, seed 7, ≤ 3 tokens): do the quoted passages (outline path + sentences) answer exactly this
     sub-question — not a similar question about a related topic, subject, office or process? The whole question is given
     as well (a sub-question such as "and who signs it off?" points back into it). Only JA passes; no reply = no."""
-    out = OLLAMA.chat("", f"Frage: {asked}\nTeilfrage: {question}\nZitat: {chr(10).join(passages)}\nBeantwortet das Zitat genau diese "
+    head = f"Frage: {asked}\nTeilfrage: {question}\nZitat: {chr(10).join(passages)}\n"
+    if CHECK_CHOICE:  # a yes/no question is agreed to too often; of two statements the model leans to the first, so the rejecting one is first
+        out = OLLAMA.chat("", head + "Was trifft zu?\nA: Das Zitat behandelt ein verwandtes Thema, beantwortet aber diese Teilfrage nicht.\n"
+                          "B: Das Zitat enthält die Antwort auf genau diese Teilfrage.\nAntworte nur A oder B.", max_tokens=3)
+        return bool(re.match(r"\s*B\b", out or "", re.I))
+    out = OLLAMA.chat("", head + "Beantwortet das Zitat genau diese "
                       "Teilfrage – nicht eine ähnliche Frage zu einem verwandten Thema, einem anderen Gegenstand, einer anderen Stelle "
                       "oder einem anderen Vorgang? Antworte nur JA oder NEIN.", max_tokens=3)
     return bool(re.match(r"\s*JA", out or "", re.I))
