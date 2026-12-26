@@ -1202,3 +1202,15 @@ class NothingGetsLost(unittest.TestCase):
         out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=split, min_role="L1")
         self.assertEqual(out["diff"]["unreadablePages"], [1, 2])
         self.assertIn("nicht lesbar: Seite 1, 2", rag.read_db()["audit_logs"][-1]["detail"])
+
+    def test_a_number_that_says_something_is_no_list_mark(self) -> None:
+        def text(*lines: str) -> str:
+            return " ".join(c["content"] for c in rag.chunk_document("## Haus\n" + "\n".join(lines) + "\n")[1])
+
+        for date in ("04. April 2031", "4. Okt. 2031", "31. 12. 2031", "1. 5. 31", "3. March 2031", "24. Dezember: geschlossen"):
+            self.assertIn(date, text("Hausordnung, Fassung 4.0", "", date, "", "Besucher melden sich an."))
+        steps = text("1. Schritt: Tor schließen", "2. Schritt: Licht löschen", "", "3. Schritt: Alarm einschalten")
+        for step in ("1. Schritt: Tor schließen.", "2. Schritt: Licht löschen.", "3. Schritt: Alarm einschalten."):
+            self.assertIn(step, steps)
+        self.assertEqual(text("1. Schlüssel abgeben", "2. Marke abgeben"), "Schlüssel abgeben. Marke abgeben.")  # a list as before
+        self.assertEqual(text("1. 24 Stunden Frist", "2. 12 Stunden Frist"), "24 Stunden Frist. 12 Stunden Frist.")

@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 from ..config import MAX_CHUNK_CHARS
 from .clean import TABLE_ROW, clean_lines
 from .parse import TextBudget
-from ..search.normalize import INVISIBLE, MONTHS, UNIT_CANON, fold, split_sentences
+from ..search.normalize import INVISIBLE, MONTH_ABBREV, MONTHS, UNIT_CANON, fold, split_sentences
 
 
 MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently
@@ -70,6 +70,10 @@ def is_quantity_heading(number: str, title: str) -> bool:
 NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*(?:[a-z](?![\w.]))?)\.?\s*[:–-]?\s*(.*)$")  # "§ 3a": a section added between § 3 and § 4
 BULLET = re.compile(r"^\s*(?:[-*•◦▪■●○‣➢➔\uf000-\uf0ff]|[xo](?=\s)|\d+[.)])\s+")  # U+F0xx: symbol-font bullets of Word PDFs
 MONTH_TITLE = re.compile("^" + MONTHS + r"(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
+# "04. April 2019", "4. Okt.", "31. 12. 2026" at the start of a line: the number is the day, not the mark of a list item
+DATE_START = re.compile(r"^\s*(?:0?[1-9]|[12]\d|3[01])\.\s+(?:" + MONTHS + r"|(?:" + "|".join(m.capitalize() for m in MONTH_ABBREV)
+                        + r")\b|(?:0?[1-9]|1[0-2])\.(?:\s*(?:\d{4}|\d{2})\b|\s*$|\s+[^\W\d]))")
+ORDINAL_LABEL = re.compile(r"^\s*\d+\.\s+[^\W\d_]+:")  # "2. Schritt: …": without its number the label says less
 
 
 ITEM_NO = re.compile(r"^\s*(\d{1,9})[.)]\s+(.*)")
@@ -158,11 +162,11 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if not ln.strip():
             flush()
             continue
-        if BULLET.match(ln) and not _wrapped_number(buf[-1] if buf else "", ln, number):
+        if BULLET.match(ln) and not DATE_START.match(ln) and not _wrapped_number(buf[-1] if buf else "", ln, number):
             end_item()
             in_item = True
             number = int(m[1]) if (m := ITEM_NO.match(ln)) else None
-            ln = BULLET.sub("", ln)
+            ln = ln if ORDINAL_LABEL.match(ln) else BULLET.sub("", ln)
         buf.append(ln.strip())
     flush()
     return [re.sub(r"\s+", " ", p).strip() for p in paras if p.strip()]
