@@ -583,6 +583,19 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn("nach 12 Stunden", seen("L2"))
             self.assertIn("nach 12 Stunden", seen("L3"))
 
+    def test_l2_sees_its_own_rejected_drafts_only(self) -> None:
+        with self.gateway(ev.PASSWORDS, engine=True) as (post, _):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            for who, doc in (("L2", "Empfang.md"), ("L3", "Lager.md")):
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": "## §1 Zugang\nBesucher warten am Empfang.", "minRole": "L1"}, tok[who])[1]["diff"]["id"]
+                self.assertEqual(post({"action": "reject", "diffId": diff, "reason": "nicht nötig"}, tok["L3"])[0], 200)
+
+            def seen(who: str) -> list[str]:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[who]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return sorted(d["docName"] for d in json.loads(r.read())["diffs"])
+            self.assertEqual((seen("L2"), seen("L3")), (["Empfang.md"], ["Empfang.md", "Lager.md"]))
+
     def test_a_withdrawn_document_comes_back_with_its_role(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
             tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
