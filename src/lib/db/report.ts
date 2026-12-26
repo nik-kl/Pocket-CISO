@@ -40,6 +40,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
     // a version that only drops sections has no hunks: L3 decides on it, L2 sees it when it may read one of them
     const onlyRemoves = new Set(db.staged_diffs.filter((d) => !d.hunks.length && (a.role === "L3" ||
       d.removedChunkIds?.some(readable))).map((d) => d.id));
+    const asked = a.role === "L3" ? db.denied_questions ?? [] : [];
     const names = new Set(db.live_chunks.map((c) => c.docName));
     const visibleDiffs = priv
       ? db.staged_diffs
@@ -68,8 +69,8 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       chunks,
       lastReviews: priv ? lastReviews(db, chunks) : null,
       diffs: visibleDiffs,
-      audit: priv ? db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT) : null,
-      auditTotal: priv ? db.audit_logs.length : null,
+      audit: priv ? [...db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT), ...asked].sort((x, y) => (x.timestamp < y.timestamp ? -1 : x.timestamp > y.timestamp ? 1 : 0)).slice(-AUDIT_SNAPSHOT_LIMIT) : null,
+      auditTotal: priv ? db.audit_logs.length + asked.length : null,
       tickets: priv ? db.tickets.filter((t) => canSeeTicket(db, a.role, t)) : null,
       integrity: priv ? verifyAudit(db) : null,
     };
@@ -88,6 +89,7 @@ export function exportReport(token: string | null): Promise<R<{ report: AuditRep
     const readable = db.live_chunks.filter((c) => canRead(a.role, c.minRole));
     const omittedPolicies = db.live_chunks.length - readable.length;
     const tickets = db.tickets.filter((t) => canSeeTicket(db, a.role, t));
+    const denied = a.role === "L3" && db.denied_questions?.length ? { deniedQuestions: db.denied_questions } : {};
     const activePolicies = [...readable]
       .sort((x, y) => x.docName.localeCompare(y.docName) || x.section.localeCompare(y.section))
       .map((c) => ({
@@ -102,14 +104,14 @@ export function exportReport(token: string | null): Promise<R<{ report: AuditRep
     const generatedAt = nowIso();
     const reportHash = sha256(canonical({
       schema, generatedAt, collection: COLLECTION, liveVersion: db.meta.liveVersion,
-      chain, policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, tickets,
+      chain, policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, ...denied, tickets,
     }));
     return {
       ok: true as const,
       report: {
         schema, generatedAt, generatedBy: { email: a.email, role: a.role }, collection: COLLECTION, liveVersion: db.meta.liveVersion,
         chain: { valid: chain.valid, entries: chain.entries, headHash, algorithm: "v2: sha256(JSON[prevHash,id,timestamp,actor,role,action,target,status,detail]) (Einträge ohne v: Legacy-\"|\"-Format) + HMAC-Anker über Anzahl|Head-Hash" },
-        policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, tickets, reportHash,
+        policySetHash, activePolicies, ...(omittedPolicies ? { omittedPolicies } : {}), auditLogs: db.audit_logs, ...denied, tickets, reportHash,
       },
     };
   });
@@ -125,7 +127,7 @@ export function resetDemo(token: string | null): Promise<R<object>> {
     if (isFail(a)) return a;
     const fresh = seedDb();
     appendAudit(fresh, { actor: a.email, role: a.role, action: "DEMO_RESET", target: COLLECTION, status: "INFO", detail: "Datenbank auf Seed-Zustand zurückgesetzt" });
-    Object.assign(db, { accounts: undefined }, fresh);
+    Object.assign(db, { accounts: undefined, denied_questions: undefined }, fresh);
     return { ok: true as const };
   });
 }

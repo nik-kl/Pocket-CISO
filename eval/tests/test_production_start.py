@@ -596,6 +596,28 @@ class ProductionStart(unittest.TestCase):
                     return sorted(d["docName"] for d in json.loads(r.read())["diffs"])
             self.assertEqual((seen("L2"), seen("L3")), (["Empfang.md"], ["Empfang.md", "Lager.md"]))
 
+    def test_denied_questions_are_for_l3(self) -> None:
+        for engine in (True, False):  # each engine notes them itself
+            with self.subTest(engine=engine), self.gateway(ev.PASSWORDS, engine=engine) as (post, data):
+                tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+                store = data / "pocket-ciso-db.json"
+                db = json.loads(store.read_text(encoding="utf-8"))
+                db["live_chunks"] = [{"id": "chk-1", "docName": "Vorstand.md", "section": "§1 Tresor", "minRole": "L3", "content": "Der Tresorcode wird alle 30 Tage geändert.", "updatedAt": "2026-01-01T00:00:00.000Z", "sha256": "0" * 64}]
+                store.write_text(json.dumps(db), encoding="utf-8")
+
+                def seen(who: str) -> tuple:
+                    req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[who]}"})
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        s = json.loads(r.read())
+                    return [e for e in s["audit"] if e["action"] != "LIVE_BASELINE"], s["auditTotal"], s["integrity"]["entries"]
+                before = seen("L2")
+                self.assertEqual(post({"action": "query", "question": "Wie oft wird der Tresorcode geändert?"}, tok["L2"])[0], 200)
+                self.assertEqual(seen("L2"), before)
+                self.assertEqual([(e["action"], e["target"]) for e in seen("L3")[0]][-1], ("RBAC_DENIED", "Vorstand.md"))
+                reports = {r: post({"action": "export_report"}, tok[r])[1]["report"] for r in ("L2", "L3")}
+                self.assertEqual([len(reports[r].get("deniedQuestions", [])) for r in ("L2", "L3")], [0, 1])
+                self.assertNotIn("RBAC_DENIED", json.dumps(reports["L2"]))
+
     def test_l2_sees_struck_text_of_its_own_drafts_only(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
             tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}

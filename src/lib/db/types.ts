@@ -46,6 +46,7 @@ export interface Db {
   live_chunks: LiveChunk[];
   staged_diffs: StagedDiff[];
   audit_logs: AuditLog[];
+  denied_questions?: AuditLog[]; // questions refused for the role, for L3; not part of the hash chain
   tickets: Ticket[];
 }
 

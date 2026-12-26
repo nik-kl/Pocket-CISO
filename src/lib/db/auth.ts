@@ -5,7 +5,7 @@ import { accountsHash, accountsIntact, findAccount, hasAccounts, passwordMatches
 import { appendAudit } from "./audit";
 import { MIN_PASSWORD_LENGTH, authSecret, credential } from "./credentials";
 import { transact } from "./store";
-import { Actor, Db, Fail, R, TOKEN_TTL_MS, fail, g, sha256 } from "./types";
+import { Actor, Db, Fail, R, TOKEN_TTL_MS, fail, g, sha256, nowIso } from "./types";
 
 /* ───────────────────────── Auth (HMAC session tokens) ───────────────────────── */
 
@@ -58,7 +58,10 @@ export function appendDenial(db: Db, e: { actor: string; role: AuditLog["role"];
   }
   state[key] = { at: now, n: 0 };
   const dropped = prev?.n ? ` (+${prev.n} gleichartige Ablehnungen unterdrückt)` : "";
-  appendAudit(db, { ...e, status: "DENIED", detail: `${e.detail}${dropped}` });
+  const entry = { ...e, status: "DENIED" as const, detail: `${e.detail}${dropped}` };
+  if (e.action !== "RBAC_DENIED") return void appendAudit(db, entry);
+  const asked = (db.denied_questions ??= []); // a list of its own for L3: every reader of the audit log needs its whole chain
+  asked.push({ id: `DEN-${String(asked.length + 1).padStart(4, "0")}`, timestamp: nowIso(), ...entry, prevHash: "", hash: "" });
 }
 
 // Returns the actor, or a Fail (and an audit entry) when the role is insufficient.

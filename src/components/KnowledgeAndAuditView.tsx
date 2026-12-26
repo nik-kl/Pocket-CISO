@@ -48,7 +48,7 @@ function reportToCsv(r: AuditReport): string {
     "",
     csvRow(["# AUDIT LOG"]),
     csvRow(["id", "timestamp", "actor", "role", "action", "target", "status", "detail", "prevHash", "hash", "hashVersion"]),
-    ...r.auditLogs.map((a) => csvRow([a.id, a.timestamp, a.actor, a.role, a.action, a.target, a.status, a.detail, a.prevHash, a.hash, a.v ?? "legacy"])),
+    ...[...r.auditLogs, ...(r.deniedQuestions ?? [])].map((a) => csvRow([a.id, a.timestamp, a.actor, a.role, a.action, a.target, a.status, a.detail, a.prevHash, a.hash, a.v ?? "legacy"])),
     "",
     csvRow(["# TICKETS"]),
     csvRow(["id", "type", "system", "status", "createdBy", "createdAt", "title", "targetDoc", "sha256", "slaDue", "resolvedBy", "resolutionNote"]),
@@ -418,7 +418,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                           </td>
                           <td className={`${td} text-muted`}>{a.target}</td>
                           <td className={td}><Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge></td>
-                          <td className={`${td} font-mono text-faint`} title={`${a.id}\nprev: ${a.prevHash}\n${a.hash}`}>{shortHash(a.hash)}</td>
+                          <td className={`${td} font-mono text-faint`} title={a.hash ? `${a.id}\nprev: ${a.prevHash}\n${a.hash}` : a.id}>{a.hash ? shortHash(a.hash) : "–"}</td>
                         </tr>
                       ))}
                     </tbody>

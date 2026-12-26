@@ -77,7 +77,8 @@ class FastStage(unittest.TestCase):
         self.assertNotIn("Revisoren", json.dumps(fast, ensure_ascii=False))  # L3 chunk invisible to L1
         self.assertEqual(len(rag.read_db()["audit_logs"]), before)  # stage 1 never logs a denial
         rag.run_query(None, "Wie oft erfolgt die Kassenprüfung der Clubkasse?")
-        self.assertEqual(len(rag.read_db()["audit_logs"]), before + 1)  # stage 2 logs it once
+        db = rag.read_db()
+        self.assertEqual((len(db["audit_logs"]), [e["action"] for e in db["denied_questions"]]), (before, ["RBAC_DENIED"]))  # stage 2 notes it once, beside the chain
         inj = rag.run_fast(None, "Wo melden sich Gäste an?")["fast"]
         self.assertTrue(inj["hits"])
         self.assertNotIn("Ignoriere", json.dumps(inj["hits"], ensure_ascii=False))  # shown sentences (the drawer shows the chunk, as in stage 2)
