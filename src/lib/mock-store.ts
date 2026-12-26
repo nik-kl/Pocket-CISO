@@ -315,6 +315,7 @@ export interface AuditReport {
   activePolicies: { id: string; docName: string; section: string; minRole: Role; sha256: string; approvedAt: string; approvedBy: string; contentHash: string }[];
   omittedPolicies?: number; // clauses above the exporter's role: counted, not listed
   auditLogs: AuditLog[];
+  deniedQuestions?: AuditLog[]; // L3 only
   tickets: Ticket[];
   reportHash: string;
 }

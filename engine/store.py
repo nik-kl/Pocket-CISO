@@ -326,7 +326,12 @@ def append_denial(db: dict[str, Any], actor: str, role: str, action: str, target
         return
     _DENIALS[key] = (now, 0)
     suffix = f" (+{dropped} gleichartige Ablehnungen unterdrückt)" if dropped else ""
-    append_audit(db, actor, role, action, target, "DENIED", detail + suffix)
+    if action != "RBAC_DENIED":
+        append_audit(db, actor, role, action, target, "DENIED", detail + suffix)
+        return
+    asked = db.setdefault("denied_questions", [])  # a list of its own for L3: every reader of the audit log needs its whole chain
+    asked.append({"id": f"DEN-{len(asked) + 1:04d}", "timestamp": now_iso(), "actor": actor, "role": role, "action": action, "target": target,
+                  "status": "DENIED", "detail": detail + suffix, "prevHash": "", "hash": ""})
 
 
 TOKEN_TTL_MS = 8 * 3600 * 1000  # same in src/lib/db/types.ts
