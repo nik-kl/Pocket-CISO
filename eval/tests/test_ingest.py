@@ -214,6 +214,27 @@ else: time.sleep(60)
                     os.kill(pid, signal.SIGKILL)
                     self.fail("the reader is still running")
 
+    def test_a_second_signal_does_not_stop_the_stopping(self) -> None:
+        """Ctrl-C reaches the engine twice (terminal and `npm run serve`): the handler can be interrupted by itself at any line."""
+        import sys
+        import threading
+        from unittest import mock
+        from engine.ingest import isolated
+
+        def again(*_: object) -> object:  # not traced itself
+            isolated.stop_reading()
+            return again
+
+        def interrupted() -> None:
+            sys.settrace(again)
+            isolated.stop_reading()
+            sys.settrace(None)
+        with mock.patch.object(isolated, "STOPPING", type(isolated.STOPPING)()):
+            t = threading.Thread(target=interrupted, daemon=True)
+            t.start()
+            t.join(5)
+            self.assertFalse(t.is_alive(), "waits for itself")
+
     def test_reading_waits_for_a_free_place_only_for_a_while(self) -> None:
         import threading
         from unittest import mock

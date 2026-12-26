@@ -20,13 +20,14 @@ WAIT_SECONDS = 600  # a busy machine: more time than computing time
 SLOT_SECONDS = 30  # a waiting upload holds a thread that queries need too
 SLOTS = threading.BoundedSemaphore(2)  # files read at the same time, each with its own MEMORY_MB
 READERS: set[subprocess.Popen[bytes]] = set()
-STOPPING = threading.Event()
+STOPPING = False  # no threading.Event: its lock would block a signal handler that a second signal interrupts
 FILE_AT_FAULT = {3, -signal.SIGXCPU, -signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS}  # 3: memory limit in __main__.py
 
 
 def stop_reading() -> None:
     """The engine is being stopped: it would otherwise wait for the files being read."""
-    STOPPING.set()
+    global STOPPING
+    STOPPING = True
     for p in list(READERS):
         p.terminate()
 
@@ -35,7 +36,7 @@ def _read(cmd: list[str], data: bytes) -> tuple[int, bytes]:
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=Path(__file__).resolve().parents[2]) as p:
         READERS.add(p)
         try:
-            if STOPPING.is_set():
+            if STOPPING:
                 p.terminate()
             out = p.communicate(data, timeout=WAIT_SECONDS)[0]
         except BaseException:
