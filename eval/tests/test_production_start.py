@@ -394,6 +394,25 @@ class ProductionStart(unittest.TestCase):
             asked = [post({"action": "query", "question": q})[1]["result"] for q in ("Notfallzugang Administratorkonten Tresor", "Papageien Kaugummi Fahrrad")]
             self.assertEqual(*[(r["kind"], r["segments"], sorted(r["trace"]), r["trace"]["topScore"], r["trace"]["confidence"]) for r in asked])
 
+    def test_a_reported_answer_names_its_sources_only_to_who_may_read_them(self) -> None:
+        with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
+            tok = {r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}
+            for doc, role, text in (("Kantine.md", "L1", "Suppe gibt es ab elf Uhr."), ("Tresor.md", "L3", "Der Code liegt beim Vorstand.")):
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": f"## §1 {doc[:3]}\n{text}", "minRole": role}, tok["L3"])[1]["diff"]
+                self.assertEqual(post({"action": "approve", "diffId": diff["id"]}, tok["L3"])[0], 200)
+            ids = {c["docName"]: c["id"] for c in json.loads((data / "pocket-ciso-db.json").read_text(encoding="utf-8"))["live_chunks"]}
+            report = lambda q, tk=None: post({"action": "create_ticket", "question": q, "reason": "WRONG_ANSWER", "sources": [*ids.values(), "x", 5]}, tk)[1]["ticket"]  # noqa: E731
+            anyone, ciso = report("Wann ist offen?"), report("Wann ist der Tresor offen?", tok["L3"])
+            self.assertIn("Kantine.md §1 Kan", anyone["description"])
+            self.assertNotIn("Tresor.md", anyone["description"])  # an id that was guessed names nothing
+            self.assertIn("Tresor.md", ciso["description"])
+            self.assertEqual(report("Wann ist offen?")["id"], anyone["id"])
+            self.assertNotEqual(post({"action": "create_ticket", "question": "Wann ist offen?", "reason": "LOW_CONFIDENCE", "sources": "x"})[1]["ticket"]["id"], anyone["id"])
+            tickets = {r: [t["id"] for t in post({"action": "export_report"}, tok[r])[1]["report"]["tickets"]] for r in tok}
+            self.assertIn(anyone["id"], tickets["L2"])
+            self.assertNotIn(ciso["id"], tickets["L2"])
+            self.assertIn(ciso["id"], tickets["L3"])
+
     def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
             inbox = data.parent / "inbox"

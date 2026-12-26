@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, ChevronDown, ChevronRight, Archive, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
-import { ROLE_RANK, buildTicketPayload, callApi, formatTime, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
+import { L1_SESSION, ROLE_RANK, buildTicketPayload, callApi, formatTime, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
 
 interface Props {
@@ -66,7 +66,7 @@ function download(filename: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const DEFAULT_RESOLUTION = "Dokument angepasst, Konflikt behoben.";
+const person = (actor: string) => (actor === L1_SESSION.email ? "Ohne Anmeldung" : actor); // L1 has no login: its address is a placeholder
 
 const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
 const td = "border-b border-line px-4 py-2.5 align-top";
@@ -104,7 +104,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   }, [snap?.chunks, query]);
   const documentCount = useMemo(() => new Set(snap?.chunks.map((c) => c.docName)).size, [snap?.chunks]);
   const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
-  const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse(), [snap?.tickets]);
+  const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse().sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")), [snap?.tickets]); // open ones first
+  const openTickets = tickets.filter((t) => t.status !== "resolved").length;
 
   const reset = async () => {
     setBusy(true);
@@ -128,7 +129,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 
   const resolveTicket = async (t: Ticket) => {
     setResolving(t.id);
-    const r = await callApi<{ ticket: Ticket; conflictsUpdated: number }>("resolve_ticket", { ticketId: t.id, resolutionNote: notes[t.id] ?? DEFAULT_RESOLUTION }, session.token);
+    const r = await callApi<{ ticket: Ticket; conflictsUpdated: number }>("resolve_ticket", { ticketId: t.id, resolutionNote: notes[t.id] ?? "" }, session.token);
     setResolving(null);
     if (r.ok) notify(`${t.id} erledigt${r.conflictsUpdated ? ` — ${r.conflictsUpdated} Konflikt(e) als adressiert markiert` : ""}.`, "ok");
     else notify(r.error, "bad");
@@ -212,7 +213,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
         </div>
         <div role="tablist" className="flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
           {tabBtn("chunks", "Gültige Dokumente", documentCount)}
-          {tabBtn("audit", "Audit-Log & Aufgaben", privileged ? (snap?.auditTotal ?? snap?.audit?.length) : undefined)}
+          {tabBtn("audit", "Aufgaben & Audit-Log", privileged ? openTickets : undefined)}
           {isCiso && tabBtn("history", "Alte Fassungen")}
         </div>
       </div>
@@ -293,48 +294,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           ) : (
             <div className="animate-fade-in space-y-8">
               <section className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Audit-Log (neueste zuerst)</h2>
-                  {snap?.integrity && (
-                    snap.integrity.valid ? (
-                      <Badge tone="ok"><ShieldCheck size={11} /> Hash-Kette verifiziert · {snap.integrity.entries} Einträge</Badge>
-                    ) : (
-                      <Badge tone="bad"><ShieldAlert size={11} /> Manipulation erkannt bei {snap.integrity.brokenAt}</Badge>
-                    )
-                  )}
-                </div>
-                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
-                  <table className="w-full border-separate border-spacing-0 text-xs">
-                    <thead>
-                      <tr>
-                        <th className={th}>Zeitpunkt</th><th className={th}>Wer</th><th className={th}>Aktion</th><th className={th}>Ziel</th><th className={th}>Status</th><th className={th}>Hash</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {audit.map((a) => (
-                        <tr key={a.id} className="hover:bg-raised/40">
-                          <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(a.timestamp)}</td>
-                          <td className={td}>
-                            <div className="text-fg">{a.actor}</div>
-                            <Badge tone={roleTone(a.role)} className="mt-1">{a.role}</Badge>
-                          </td>
-                          <td className={td}>
-                            <div className="font-medium text-fg" title={a.action}>{ACTION_TEXT[a.action] ?? a.action}</div>
-                            {a.detail && <div className="mt-0.5 max-w-xs break-words text-faint">{a.detail}</div>}
-                          </td>
-                          <td className={`${td} text-muted`}>{a.target}</td>
-                          <td className={td}><Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge></td>
-                          <td className={`${td} font-mono text-faint`} title={`${a.id}\nprev: ${a.prevHash}\n${a.hash}`}>{shortHash(a.hash)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-
-              <section className="space-y-3">
                 <h2 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">
-                  <TicketIcon size={12} /> Aufgaben ({tickets.length})
+                  <TicketIcon size={12} /> Aufgaben ({openTickets} offen, {tickets.length} insgesamt)
                 </h2>
                 <div className="overflow-x-auto rounded-xl border border-line shadow-card">
                   <table className="w-full border-separate border-spacing-0 text-xs">
@@ -357,12 +318,12 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                               </span>
                               <div className="pl-[18px] font-normal text-faint">{t.queue}</div>
                             </td>
-                            <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type === "POLICY_SYNC" ? "Widerspruch" : "Offene Frage"}</Badge></td>
+                            <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type === "POLICY_SYNC" ? "Widerspruch" : t.title.startsWith("Antwort prüfen") ? "Falsche Antwort?" : "Offene Frage"}</Badge></td>
                             <td className={td}>
                               <div className="text-fg">{t.title}</div>
                               <div className="mt-0.5 max-w-md text-faint">{t.description}</div>
                             </td>
-                            <td className={`${td} text-muted`}>{t.createdBy}</td>
+                            <td className={`${td} text-muted`}>{person(t.createdBy)}</td>
                             <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(t.createdAt)}</td>
                             <td className={td}><Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "erledigt" : "offen"}</Badge></td>
                           </tr>
@@ -372,7 +333,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                                 <TicketDetail
                                   ticket={t}
                                   demo={!!snap?.demo}
-                                  note={notes[t.id] ?? DEFAULT_RESOLUTION}
+                                  note={notes[t.id] ?? ""}
                                   onNote={(v) => setNotes((n) => ({ ...n, [t.id]: v }))}
                                   busy={resolving === t.id}
                                   onResolve={() => void resolveTicket(t)}
@@ -381,6 +342,46 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                             </tr>
                           )}
                         </Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Audit-Log (neueste zuerst)</h2>
+                  {snap?.integrity && (
+                    snap.integrity.valid ? (
+                      <Badge tone="ok"><ShieldCheck size={11} /> Hash-Kette verifiziert · {snap.integrity.entries} Einträge</Badge>
+                    ) : (
+                      <Badge tone="bad"><ShieldAlert size={11} /> Manipulation erkannt bei {snap.integrity.brokenAt}</Badge>
+                    )
+                  )}
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-line shadow-card">
+                  <table className="w-full border-separate border-spacing-0 text-xs">
+                    <thead>
+                      <tr>
+                        <th className={th}>Zeitpunkt</th><th className={th}>Wer</th><th className={th}>Aktion</th><th className={th}>Ziel</th><th className={th}>Status</th><th className={th}>Hash</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {audit.map((a) => (
+                        <tr key={a.id} className="hover:bg-raised/40">
+                          <td className={`${td} whitespace-nowrap text-muted`}>{formatTime(a.timestamp)}</td>
+                          <td className={td}>
+                            <div className="text-fg">{person(a.actor)}</div>
+                            <Badge tone={roleTone(a.role)} className="mt-1">{a.role}</Badge>
+                          </td>
+                          <td className={td}>
+                            <div className="font-medium text-fg" title={a.action}>{ACTION_TEXT[a.action] ?? a.action}</div>
+                            {a.detail && <div className="mt-0.5 max-w-xs break-words text-faint">{a.detail}</div>}
+                          </td>
+                          <td className={`${td} text-muted`}>{a.target}</td>
+                          <td className={td}><Badge tone={STATUS_TONE[a.status]}>{STATUS_TEXT[a.status]}</Badge></td>
+                          <td className={`${td} font-mono text-faint`} title={`${a.id}\nprev: ${a.prevHash}\n${a.hash}`}>{shortHash(a.hash)}</td>
+                        </tr>
                       ))}
                     </tbody>
                   </table>
@@ -555,7 +556,7 @@ function TicketDetail({ ticket: t, demo, note, onNote, busy, onResolve }: { tick
         ) : (
           <div className="space-y-2">
             <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log)</label>
-            <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} className={inputCls} />
+            <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} maxLength={500} placeholder={t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"} className={inputCls} />
             <Button variant="success" className="w-full" disabled={busy || note.trim().length < 3} onClick={onResolve}>
               {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} Als erledigt markieren
             </Button>

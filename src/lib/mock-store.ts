@@ -151,7 +151,7 @@ export interface Ticket {
   title: string;
   description: string;
   targetDoc: string | null;
-  minRole?: Role; // role of the clause a POLICY_SYNC ticket names; absent in older tickets
+  minRole?: Role; // role of the clause a POLICY_SYNC ticket names or of the sources of a reported answer; absent in older tickets
   ref: string | null;
   createdBy: string;
   createdAt: string;

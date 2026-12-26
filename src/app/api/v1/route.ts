@@ -302,7 +302,7 @@ export async function POST(req: NextRequest) {
       case "health": return NextResponse.json({ ok: true, backend: await backendStatus(true) }, { headers: NO_STORE });
       case "authenticate": return reply(await db.authenticate(token, s("role"), s("password"), client, s("email"), s("newPassword")));
       case "logout": return reply(await db.logout(token));
-      case "create_ticket": return reply(await db.createTicket(token, s("question"), s("reason")));
+      case "create_ticket": return reply(await db.createTicket(token, s("question"), s("reason"), body.sources));
       case "create_sync_ticket": return reply(await db.createSyncTicket(token, s("diffId"), s("conflictId")));
       case "resolve_ticket": return reply(await db.resolveTicket(token, s("ticketId"), s("resolutionNote")));
       case "reject": return reply(await db.rejectDiff(token, s("diffId"), s("reason")));

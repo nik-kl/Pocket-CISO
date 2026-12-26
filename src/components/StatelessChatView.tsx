@@ -79,11 +79,13 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
   const createTicket = async () => {
     if (!submitted) return;
     setTicketBusy(true);
-    const r = await callApi<{ ticket: Ticket }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : "LOW_CONFIDENCE" }, session.token);
+    const wrong = result && (result.kind === "answer" || result.trace.contradiction);
+    const sources = result?.segments.flatMap((x) => (x.type === "cite" ? [x.chunkId] : []));
+    const r = await callApi<{ ticket: Ticket }>("create_ticket", { question: submitted.text, reason: result?.kind === "denied" ? "RBAC" : wrong ? "WRONG_ANSWER" : "LOW_CONFIDENCE", ...(wrong ? { sources } : {}) }, session.token);
     setTicketBusy(false);
     if (r.ok) {
       setTicket({ nonce: submitted.nonce, data: r.ticket });
-      notify(`Frage als ${r.ticket.id} für das CISO-Office angelegt.`, "ok");
+      notify(`${wrong ? "Antwort" : "Frage"} als ${r.ticket.id} an das CISO-Office gemeldet.`, "ok");
     } else notify(r.error, "bad");
   };
 
@@ -367,9 +369,9 @@ function ResultView(p: ResultProps) {
         {hits.length > 0 && status !== "confirmed" && (
           <p className="mt-3 text-[11px] text-faint">Wörtliche Auszüge aus freigegebenen Dokumenten · {status === "checking" || status === "slow" ? "die Antwort wird noch geprüft" : "keine bestätigte Antwort"}.</p>
         )}
-        {(status === "unconfirmed" || status === "failed") && (
+        {(answer || status === "unconfirmed" || status === "failed") && (
           <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-4">
-            <TicketControl {...p} label="Frage an das CISO-Office weitergeben" />
+            <TicketControl {...p} label={answer ? "Antwort stimmt nicht? Melden" : "Frage an das CISO-Office weitergeben"} />
           </div>
         )}
       </article>
@@ -442,12 +444,12 @@ function Details(p: ResultProps) {
   );
 }
 
-function TicketControl({ ticket, ticketBusy, onCreateTicket, label }: ResultProps & { label: string }) {
+function TicketControl({ ticket, ticketBusy, onCreateTicket, label, role }: ResultProps & { label: string }) {
   if (ticket)
     return (
       <div className="flex items-center gap-2 text-sm text-ok-fg">
         <Check size={15} />
-        <span>Als <span className="font-mono">{ticket.id}</span> für das {ticket.queue} angelegt, sichtbar unter „Bestand &amp; Audit“.</span>
+        <span>Als <span className="font-mono">{ticket.id}</span> an das {ticket.queue} gemeldet{role === "L1" ? "" : ", sichtbar unter „Bestand & Audit“"}.</span>
       </div>
     );
   return (
