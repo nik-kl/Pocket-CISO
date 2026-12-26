@@ -9,9 +9,9 @@ import { Db, R, fail, isFail, nowIso, sha256 } from "./types";
 
 export const canRead = (role: Role, ...needs: (Role | null | undefined)[]) => needs.every((r) => !r || ROLE_RANK[r] <= ROLE_RANK[role]);
 
-// A sync ticket names its target document and clause: only for roles that may read both.
+// A sync ticket names its target document and clause, a reported answer its sources: only for roles that may read them.
 export const canSeeTicket = (db: Db, role: Role, t: Ticket) =>
-  role === "L3" || !t.targetDoc || (canRead(role, t.minRole) && db.live_chunks.some((c) => c.docName === t.targetDoc && canRead(role, c.minRole)));
+  role === "L3" || (canRead(role, t.minRole) && (!t.targetDoc || db.live_chunks.some((c) => c.docName === t.targetDoc && canRead(role, c.minRole))));
 
 const SLA_DAYS: Record<Ticket["type"], number> = { POLICY_SYNC: 5, KNOWLEDGE_GAP: 2 };
 
@@ -54,20 +54,25 @@ export function resolveTicket(token: string | null, ticketId: string, resolution
 
 const MAX_OPEN_L1_TICKETS = 100; // L1 has no login by design, so open tickets from it are capped instead
 
-export function createTicket(token: string | null, question: string, reason: string): Promise<R<{ ticket: Ticket }>> {
+// `sources`: the sections a reported answer cites. The text of the answer is not kept: it comes from the client and may quote what L2 must not read.
+export function createTicket(token: string | null, question: string, reason: string, sources: unknown = []): Promise<R<{ ticket: Ticket }>> {
   return transact((db) => {
     const q = typeof question === "string" ? question.trim().slice(0, 500) : "";
     if (q.length < 3) return fail(400, "BAD_QUESTION", "Frage fehlt.");
     const a = actorFor(db, token);
-    const duplicate = db.tickets.find((t) => t.type === "KNOWLEDGE_GAP" && t.status === "open" && t.createdBy === a.email && t.description.endsWith(`„${q}“`));
+    const wrong = reason === "WRONG_ANSWER";
+    const cited = wrong && Array.isArray(sources) ? db.live_chunks.filter((c) => sources.includes(c.id) && canRead(a.role, c.minRole)).slice(0, 10) : [];
+    const title = `${wrong ? "Antwort prüfen" : "Richtlinien-Anfrage"}: ${q.slice(0, 80)}`;
+    const duplicate = db.tickets.find((t) => t.type === "KNOWLEDGE_GAP" && t.title === title && t.status === "open" && t.createdBy === a.email && t.description.endsWith(`„${q}“`));
     if (duplicate) return { ok: true as const, ticket: duplicate };
     if (a.role === "L1" && db.tickets.filter((t) => t.status === "open" && t.createdBy === a.email).length >= MAX_OPEN_L1_TICKETS)
       return fail(429, "TICKET_LIMIT", "Zu viele offene Anfragen. Bitte das CISO-Office kontaktieren.");
     const ticket = newTicket(db, {
-      type: "KNOWLEDGE_GAP", title: `Richtlinien-Anfrage: ${q.slice(0, 80)}`, targetDoc: null, ref: null, createdBy: a.email,
-      description: `Keine eindeutige Richtlinie gefunden (${reason === "RBAC" ? "RBAC-Sperre" : "Konfidenz < 85%"}). Ursprüngliche Frage: „${q}“`,
+      type: "KNOWLEDGE_GAP", title, targetDoc: null, ref: null, createdBy: a.email,
+      ...(cited.length ? { minRole: cited.reduce<Role>((r, c) => (canRead(r, c.minRole) ? r : c.minRole), "L1") } : {}),
+      description: `${wrong ? `Als falsch gemeldete Antwort. Quellen: ${cited.map((c) => `${c.docName} ${c.section}`).join("; ") || "keine"}.` : reason === "RBAC" ? "Für die Leserolle gesperrt." : "Keine bestätigte Antwort gefunden."} Frage: „${q}“`,
     });
-    appendAudit(db, { actor: a.email, role: a.role, action: "TICKET_CREATED", target: ticket.id, status: "SUCCESS", detail: "Knowledge-Gap an CISO-Office" });
+    appendAudit(db, { actor: a.email, role: a.role, action: "TICKET_CREATED", target: ticket.id, status: "SUCCESS", detail: wrong ? "Antwort als falsch gemeldet" : "Knowledge-Gap an CISO-Office" });
     return { ok: true as const, ticket };
   });
 }
