@@ -35,6 +35,15 @@ class Chunker(unittest.TestCase):
         self.assertEqual([c["section"] for c in chunks], ["§1 Zweck", "§2 Regeln"])
         self.assertIn("erste Regel. zweite Regel.", chunks[1]["content"])
 
+    def test_a_heading_without_text_is_kept(self) -> None:
+        sections = lambda text: [(c["section"], c["content"]) for c in rag.chunk_document(text)[1]]  # noqa: E731
+        ban = ("§2 USB-Sticks sind verboten", "USB-Sticks sind verboten")
+        for text, kept in (("## 1 Zweck\nDiese Regel gilt.\n## 2 USB-Sticks sind verboten\n## 3 Ausweis\nBesucher tragen ihn.", [("§1 Zweck", "Diese Regel gilt."), ban, ("§3 Ausweis", "Besucher tragen ihn.")]),
+                           ("§ 1 Zweck\nDiese Regel gilt.\n§ 2 USB-Sticks sind verboten\n", [("§1 Zweck", "Diese Regel gilt."), ban]),  # the last one
+                           ("## 4 Zugriff\n## 4.1 Kennwort\nEs hat 14 Zeichen.", [("§4.1 Kennwort", "Es hat 14 Zeichen.")]),  # only the head of its parts
+                           ("# Haus\n# Technik\n## Kennwort\nEs hat 14 Zeichen.", [("§2 Kennwort", "Es hat 14 Zeichen.")])):
+            self.assertEqual(sections(text), kept)
+
     def test_numbered_lines_are_not_headings_in_paragraph_documents(self) -> None:
         _, chunks = rag.chunk_document("§ 1 Ablauf\nDie Schritte sind:\n1. Host Isolation\n2. Volatile Capture\n§ 2 Fristen\nInnerhalb von 4 Stunden.\n")
         self.assertEqual([c["section"] for c in chunks], ["§1 Ablauf", "§2 Fristen"])
@@ -934,6 +943,15 @@ class WordStructure(unittest.TestCase):
         head("Ende", 0)
         self.assertEqual([c["section"] for c in self.chunks_of(doc)],
                          ["§1 Zweck", "§2 Tiere", "§2.1 Robben", "§2.2 Becken", "§2.2 Notausgang", "§2 Fische", "§3 Haftung", "§5 Ende"])
+
+    def test_a_heading_without_text_is_kept_by_its_level(self) -> None:
+        from docx import Document
+        doc = Document()
+        for text, level in (("Zugriff", 1), ("Kennwort", 2), ("USB-Sticks sind verboten", 2), ("Ausweis", 1)):
+            doc.add_heading(text, level)
+            if text in ("Kennwort", "Ausweis"):
+                doc.add_paragraph(f"Regel zu {text} gilt immer.")
+        self.assertEqual([c["section"] for c in self.chunks_of(doc)], ["§2 Kennwort", "§3 USB-Sticks sind verboten", "§4 Ausweis"])
 
     def test_table_columns_and_header(self) -> None:
         from docx import Document

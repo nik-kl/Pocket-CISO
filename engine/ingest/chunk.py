@@ -267,6 +267,13 @@ def _para_titles(lines: list[str]) -> list[str]:
     return out
 
 
+def _is_part_of(below: dict[str, Any] | None, sec: dict[str, Any]) -> bool:
+    """The next section stands under this one: "4 Zugriff" above "4.1 Kennwörter", or a heading of a deeper level."""
+    if below is None:
+        return False
+    return below["number"].startswith(f"{sec['number']}.") or bool(sec["depth"] and below["depth"] and below["depth"] > sec["depth"])
+
+
 def plain_text(text: str) -> str:
     """PDF ligatures (ﬁ → fi); no invisible format characters in stored text."""
     text, budget = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""), TextBudget()
@@ -310,13 +317,13 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
     cur: dict[str, Any] | None = None
     pre: list[str] = []
 
-    def start(raw: str, number: str | None = None) -> None:
+    def start(raw: str, number: str | None = None, depth: int | None = None) -> None:
         nonlocal cur
         m = NUM_TITLE.match(raw)
         if number is None and m:
             number, raw = m.group(1), m.group(2)
         label_title = (raw or "Abschnitt").strip(" #*:")
-        cur = {"number": number or str(len(sections) + 1), "title": label_title or "Abschnitt", "lines": []}
+        cur = {"number": number or str(len(sections) + 1), "title": label_title or "Abschnitt", "lines": [], "depth": depth}
         sections.append(cur)
 
     for n, line in enumerate(lines_in):
@@ -325,7 +332,7 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
             if len(md.group(1)) == 1 and title is None and not sections:
                 title = _md_title(md.group(2))
                 continue
-            start(_md_title(md.group(2)))
+            start(_md_title(md.group(2)), depth=len(md.group(1)))
             continue
         pm = _head_para(line)
         if pm:
@@ -347,7 +354,9 @@ def _split(text: str) -> tuple[str | None, list[dict[str, str]], int]:
         sections.insert(0, {"number": "0", "title": "Vorbemerkung", "lines": pre})
 
     chunks: list[dict[str, str]] = []
-    for sec in sections:
+    for sec, below in zip(sections, [*sections[1:], None]):
+        if not any(re.search(r"\w", ln) for ln in sec["lines"]) and not _is_part_of(below, sec):
+            sec["lines"] = [sec["title"]]  # "3 USB-Sticks sind verboten": nothing below it, so the heading is all there is
         parts = [p for p in _pack(_section_paragraphs(sec["lines"], f"§{sec['number']} {sec['title']}", budget)) if re.search(r"\w", p)]
         for k, content in enumerate(parts, start=1):
             suffix = f" (Teil {k})" if k > 1 else ""
