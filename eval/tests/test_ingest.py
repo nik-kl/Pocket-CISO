@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from unittest import mock
 
 from helpers import ROOT, fresh_db, make_pdf, rag, decide, token
 from engine.ingest.clean import clean_lines
@@ -1432,3 +1433,40 @@ class NothingGetsLost(unittest.TestCase):
         text = self.text(self.read(draw))
         for part in ("RAUCHEN VERBOTEN", "Frist 24 Stunden", "ISO27001 und A.8.12", "Betrag 1.250.000 Euro", "Private Kameras sind im Lager nicht erlaubt."):
             self.assertIn(part, text)
+
+    def test_numbers_side_by_side_stay_apart(self) -> None:
+        def draw(c) -> None:
+            self.packed(c, 60, 700, "Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", gap=0.18)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", text)
+
+    def test_spaced_print_beside_packed_print(self) -> None:
+        def draw(c) -> None:
+            x = 60.0
+            for word, space in (("binnen", 0), ("24", 1.6), ("Stunden", 0), ("an", 0), ("Stufe", 1.6), ("drei", 0)):  # 8 pt, no blanks
+                c.setFont("Helvetica", 8)
+                c.drawString(x, 700, word, charSpace=space)
+                x += c.stringWidth(word, "Helvetica", 8) + space * len(word) + 2.8 - space
+            c.setFont("Helvetica", 28)
+            c.drawString(60, 640, "RAUCHEN VERBOTEN", charSpace=3.4)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("RAUCHEN VERBOTEN", text)
+        self.assertNotIn("S t u", text)
+        self.assertNotIn("2 4", text)
+
+    def test_a_damaged_page_does_not_stop_the_import(self) -> None:
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Ort"), (210, 600, "Frist"), (60, 570, "Lager"), (210, 570, "24 Stunden")):
+                c.drawString(x, y, t)
+
+        files: list[bytes] = []
+        self.read(table, fix=lambda data: files.append(data) or data)
+        with mock.patch("pypdf._page.PageObject.extract_text", side_effect=ValueError("damaged")):
+            self.assertIn("| Lager | 24 Stunden |", parse_document("Haus.pdf", files[0]))
