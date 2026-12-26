@@ -90,3 +90,21 @@ export function createSyncTicket(token: string | null, diffId: string, conflictI
     return { ok: true as const, ticket };
   });
 }
+
+// The only decision on a draft taken here: nothing goes live. Everything else about drafts is the Python engine's (engine/staging.py).
+export function rejectDiff(token: string | null, diffId: string, reason: string): Promise<R<object>> {
+  return transact((db) => {
+    const a = authorize(db, token, "L3", "reject", diffId);
+    if (isFail(a)) return a;
+    const diff = db.staged_diffs.find((d) => d.id === diffId && d.status === "pending");
+    if (!diff) return fail(404, "NOT_FOUND", "Pending-Diff nicht gefunden.");
+    const note = String(reason ?? "").trim().slice(0, 500);
+    if (note.length < 3) return fail(400, "BAD_REASON", "Begründung erforderlich.");
+    diff.status = "rejected";
+    diff.decidedAt = nowIso();
+    diff.decidedBy = a.email;
+    diff.decisionNote = note;
+    appendAudit(db, { actor: a.email, role: a.role, action: "REJECTED", target: diff.docName, status: "SUCCESS", detail: note });
+    return { ok: true as const };
+  });
+}

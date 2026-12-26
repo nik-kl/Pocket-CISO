@@ -49,7 +49,7 @@ hat `staged[].truncated`. Der Server gibt nur mit Override und Begründung frei,
 Eine Datei im Inbox-Ordner, die an sich selbst scheitert (leer, defekt, verschlüsselt, zu groß), wird einmal verarbeitet.
 Danach: ein Audit-Eintrag `action: "INBOX_FAILED"`, `status: "FAILED"`, `target` = Dateiname, `detail` = Fehlertext; in der DB
 `meta.failedFiles[<Datei>] = { sha256, error }` (nicht Teil des Snapshots). Der Sync-Bericht nennt sie bei jedem Durchlauf
-weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Python und Node-Ersatz).
+weiter unter `report.failed[] = { file, error }`.
 
 | Feld | Ist | Erwartet |
 |---|---|---|

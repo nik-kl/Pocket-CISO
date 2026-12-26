@@ -13,6 +13,7 @@ interface Props {
   snap: Snapshot | null;
   refresh: () => Promise<void>;
   notify: (text: string, tone?: "ok" | "bad" | "info") => void;
+  engine: boolean; // the Python engine runs: only then documents can be submitted, decided and approved
 }
 
 // Toast text for a watched-inbox scan.
@@ -27,7 +28,7 @@ function syncMessage(r: SyncReport): string {
 }
 
 // Pipeline A UI: staging queue → semantic diff → mandatory conflict resolution → CISO sign-off (real merge via /api/v1).
-export default function CisoDiffDashboard({ session, snap, refresh, notify }: Props) {
+export default function CisoDiffDashboard({ session, snap, refresh, notify, engine }: Props) {
   const diffs = snap?.diffs ?? [];
   const [selectedId, setSelectedId] = useState("");
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -153,14 +154,19 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
             <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Wartet auf Freigabe</h2>
             <Badge tone="warn">{pending.length}</Badge>
           </div>
-          <Button variant="outline" className="w-full !justify-start" onClick={() => setStageOpen(true)}>
+          {!engine && (
+            <p role="status" className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-xs leading-5 text-warn-fg" data-testid="engine-off">
+              Die KI-Engine läuft nicht. Einreichen und Freigeben geht erst wieder, wenn sie läuft.
+            </p>
+          )}
+          <Button variant="outline" className="w-full !justify-start" disabled={!engine} onClick={() => setStageOpen(true)}>
             <Plus size={14} /> Dokument einreichen
           </Button>
           <Button
             variant="outline"
             className="w-full !justify-start"
             onClick={() => void syncInbox()}
-            disabled={busy === "sync"}
+            disabled={!engine || busy === "sync"}
             title="Liest neue und geänderte Dateien aus dem Ordner data/inbox/"
           >
             <RefreshCw size={14} className={busy === "sync" ? "animate-spin" : ""} /> Eingangsordner lesen
@@ -199,7 +205,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                       <dt className="w-32 shrink-0 text-faint"><label htmlFor="replaces-doc">Ersetzt</label></dt>
                       <dd className="min-w-0 flex-1">
                         {/* also for a document whose old version has quite another name */}
-                        <select id="replaces-doc" value={undecided ? "?" : selected.replacesDoc ?? ""} disabled={busy !== null} onChange={(e) => void decide(e.target.value || null)}
+                        <select id="replaces-doc" value={undecided ? "?" : selected.replacesDoc ?? ""} disabled={!engine || busy !== null} onChange={(e) => void decide(e.target.value || null)}
                           className="w-full rounded-md border border-line bg-canvas px-2 py-1 font-mono text-xs text-fg outline-none focus:border-brand">
                           {undecided && <option value="?" disabled>noch nicht entschieden</option>}
                           <option value="">nichts, eigenes Dokument</option>
@@ -226,7 +232,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                     {[null, ...similar].map((name) => {
                       const on = !!selected.replacement && !undecided && selected.replacesDoc === name;
                       return (
-                        <button key={name ?? ""} type="button" role="radio" aria-checked={on} disabled={busy !== null} onClick={() => void decide(name)}
+                        <button key={name ?? ""} type="button" role="radio" aria-checked={on} disabled={!engine || busy !== null} onClick={() => void decide(name)}
                           className={`flex max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors disabled:opacity-60 ${on ? "border-brand bg-brand/10 text-fg" : "border-line-strong bg-canvas text-muted hover:text-fg"}`}>
                           {on && <Check size={12} className="shrink-0" />}
                           {name === null ? "Eigenes Dokument" : <span className="break-all">Ersetzt <span className="font-mono">{name}</span></span>}
@@ -340,7 +346,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                     <Button variant="outline" disabled={!canApprove} onClick={() => setRejectOpen(true)}>
                       <X size={14} /> Ablehnen
                     </Button>
-                    <Button variant="success" disabled={!canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
+                    <Button variant="success" disabled={!engine || !canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
                       {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />} {selected.replacesDoc && !sameName ? `Freigeben, ersetzt ${selected.replacesDoc}` : "Freigeben"}
                     </Button>
                   </div>
@@ -417,7 +423,7 @@ function StageModal({
   const [replaces, setReplaces] = useState("");
   const [minRole, setMinRole] = useState<Role | null>(null); // chosen on purpose, never preset
   const [phase, setPhase] = useState<"form" | "scanning" | "done">("form");
-  const [result, setResult] = useState<{ diff: StagedDiff; stats: StageStats; served?: string } | null>(null);
+  const [result, setResult] = useState<{ diff: StagedDiff; stats: StageStats } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
 
@@ -449,9 +455,9 @@ function StageModal({
             fd.set("file", file!);
             fd.set("minRole", minRole!);
             if (replaces.trim()) fd.set("replaces", replaces.trim());
-            return callApiForm<{ diff: StagedDiff; stats: StageStats; served?: string }>("stage_file", fd, token);
+            return callApiForm<{ diff: StagedDiff; stats: StageStats }>("stage_file", fd, token);
           })()
-        : await callApi<{ diff: StagedDiff; stats: StageStats; served?: string }>("stage_policy", { title, targetDoc, newText, minRole }, token);
+        : await callApi<{ diff: StagedDiff; stats: StageStats }>("stage_policy", { title, targetDoc, newText, minRole }, token);
     if (!r.ok && r.code === "STILL_RUNNING") { // no failure: it appears in the list by itself
       onRunning(r.error);
       return onClose();
@@ -578,7 +584,6 @@ function StageModal({
                 <Badge tone={result.stats.conflicts ? "bad" : "ok"}>{result.stats.conflicts} Konflikt{result.stats.conflicts === 1 ? "" : "e"}</Badge>
               </div>
               <p className="font-mono text-[11px] text-muted">{result.diff.docName} · SHA-256 {result.diff.sha256.slice(0, 16)}…</p>
-              {result.served !== "python" && <p className="text-[11px] text-warn-fg">Ohne KI-Engine eingelesen: Widersprüche wurden nur nach Regeln gesucht.</p>}
               {result.diff.conflicts.length > 0 && (
                 <ul className="space-y-1 border-t border-line pt-2 text-xs text-warn-fg">
                   {result.diff.conflicts.map((c) => (

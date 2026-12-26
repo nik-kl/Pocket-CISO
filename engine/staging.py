@@ -129,7 +129,7 @@ def injection_sentences(text: str, path: str, missed: list[str] | None = None) -
 
 def _base(live: list[dict[str, Any]], docs: list[str]) -> str:
     """What the approver compares a draft with: every live section of the document it replaces, also those above the submitter's role.
-    Any change since makes the draft stale. Byte-identical in the Node engine (JSON.stringify): both read the same drafts."""
+    Any change since makes the draft stale."""
     rows = sorted([c["id"], c["docName"], c["section"], c["minRole"], c["content"]] for c in live if c["docName"] in docs)
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest()
 
@@ -164,7 +164,7 @@ NAME_TAKEN = "„{}“ heißt schon ein gültiges Dokument, das diese Einreichun
 def similar_docs(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[str]:
     """Live documents this draft may be a version of: by name, or because half of the sections of the shorter one stand in the other
     word for word. Of every role, so only for L3. The same file name replaces its document without a question: what is valid beside
-    that one has been decided before. The Node engine finds the same ones."""
+    that one has been decided before."""
     if same_name(diff.get("replacesDoc"), diff["docName"]):
         return []
     mine = [s["content"].strip() for s in submitted_text(diff)]
@@ -645,9 +645,9 @@ def stage_document(
 
 
 def stage_text(token: str | None, *, title: str, target_doc: str, new_text: str, min_role: str = "L1", author: str | None = None) -> dict[str, Any]:
-    """Pasted-text variant (same semantics as the Node fallback): existing target ⇒ next version replaces it, else new document."""
+    """Pasted-text variant (clauses of a document): existing target ⇒ next version replaces it, else new document."""
     target = target_doc.strip()
-    if not 3 <= len(title.strip()) <= 120:  # same limits as stagePolicy in src/lib/db/staging.ts
+    if not 3 <= len(title.strip()) <= 120:
         raise ApiError(400, "BAD_TITLE", "Titel: 3–120 Zeichen.")
     if not re.fullmatch(r"[\w.\-&,() ]{3,120}", target):
         raise ApiError(400, "BAD_TARGET", "Zieldokument: 3–120 Zeichen (Buchstaben, Ziffern, Leerzeichen, . _ - & , ( )).")
@@ -871,6 +871,9 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             refresh_lexical(db["live_chunks"])  # BM25 terms + spans are precomputed here, never per query
             VECTORS.save()
         db["staged_diffs"].pop(idx)
+        for d in db["staged_diffs"]:  # what the CISO is asked about must be what is in force now
+            if d["status"] == "pending":
+                d["similarDocs"] = similar_docs(d, db["live_chunks"])
         db["meta"]["liveVersion"] += 1
         if open_conflicts:
             resolution = f"Override ({len(open_conflicts)} Konflikt akzeptiert: {', '.join(c['id'] for c in open_conflicts)}; Begründung: {override_note})"

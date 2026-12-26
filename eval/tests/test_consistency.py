@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import time
 import unittest
 from unittest import mock
@@ -297,18 +296,6 @@ class NewVersion(unittest.TestCase):
         rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual([(c["docName"], c["content"]) for c in rag.read_db()["live_chunks"]],
                          [("Mail_v2.md", "Mails bleiben 3 Tage."), ("Mail_v2.md", "Mails liegen in Wien."), ("Mail.md", "Mails bleiben 3 Tage.")])  # one draft replaces one document
-
-    def test_the_base_is_the_same_in_both_engines(self) -> None:
-        live = [{"id": "chk-b2", "docName": "Prüf „Ä“.md", "section": "§2 Größe", "minRole": "L3", "content": "Zeile 1\nZeile \"2\"\t\\ Ende\u2028\u0001\u007f \ud800 😀"},
-                {"id": "chk-a1", "docName": "Prüf „Ä“.md", "section": "§1 Übung", "minRole": "L1", "content": "Schlüssel übergeben."},
-                {"id": "chk-c3", "docName": "Anderes.md", "section": "§1", "minRole": "L1", "content": "x"}]
-        node = """const live=JSON.parse(require("fs").readFileSync(0,"utf8"));
-            const rows=live.filter(c=>c.docName===live[0].docName).sort((x,y)=>x.id<y.id?-1:1).map(c=>[c.id,c.docName,c.section,c.minRole,c.content]);
-            process.stdout.write(require("crypto").createHash("sha256").update(JSON.stringify(rows)).digest("hex"))"""
-        out = subprocess.run(["node", "-e", node], input=json.dumps(live), capture_output=True, text=True, check=True).stdout
-        self.assertEqual(staging._base(live, ["Prüf „Ä“.md"]), out)
-        self.assertEqual(out, "88b0d5c9a9ab70b28a98c636ec1ee07d30cd8e6b34d08b5afd6f603d04557d19")
-        self.assertEqual(staging._base(live, []), rag.sha256("[]"))
 
     def test_a_stale_inbox_draft_is_compared_again_and_a_rejected_one_is_not(self) -> None:
         fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])
@@ -640,6 +627,7 @@ class Replacement(unittest.TestCase):
         for i in ids:
             decide(i, "Mail_v1.md")
         rag.approve_diff(token("L3"), ids[0])
+        self.assertEqual(self.draft()["similarDocs"], ["Mail_v2.md"])  # the CISO is asked about what is in force now
         self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), ids[1], **self.REASON)), "STALE_DIFF")
         rag.decide_replacement(token("L3"), ids[1], "", ["Mail_v1.md", "Unbekannt.md"])  # an old view: names that are gone count for nothing
         self.assertEqual(self.refused(lambda: rag.approve_diff(token("L3"), ids[1], **self.REASON)), "REPLACEMENT_UNDECIDED")

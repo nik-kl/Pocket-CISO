@@ -258,7 +258,7 @@ export default function Page() {
 
         <main className="min-h-0 flex-1 overflow-hidden">
           {view === "chat" && <StatelessChatView session={session} snap={snap} notify={notify} onElevate={setElevate} />}
-          {view === "ciso" && <CisoDiffDashboard session={session} snap={snap} refresh={refresh} notify={notify} />}
+          {view === "ciso" && <CisoDiffDashboard session={session} snap={snap} refresh={refresh} notify={notify} engine={backend.mode === "python"} />}
           {view === "kb" && <KnowledgeAndAuditView session={session} snap={snap} refresh={refresh} notify={notify} />}
         </main>
       </div>
