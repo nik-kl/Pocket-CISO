@@ -109,6 +109,7 @@ Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env;
 1. `npm run accounts -- add ciso@firma.at L3` und dasselbe mit `L2` für die IT, während das System läuft. Das ersetzt die gemeinsamen
    Passwörter, die `npm run setup` nur als Platzhalter erzeugt hat.
 2. Die Richtlinien nach `data/inbox/` kopieren und in der Oberfläche unter „Freigabe“ auf *Eingangsordner lesen* klicken.
+   Oder als L2 bzw. L3 unter „Dokument einreichen“ mehrere Dateien auf einmal auswählen; die gewählte Leserolle gilt für alle.
 3. Als CISO jedes Dokument prüfen, die Leserolle wählen und freigeben. Der Eingangsordner schlägt L2 vor; was alle lesen sollen, auf L1 stellen.
 4. Als L1 (ohne Anmeldung) eine Frage stellen. Danach die tägliche Sicherung einrichten (Abschnitt 8).
 

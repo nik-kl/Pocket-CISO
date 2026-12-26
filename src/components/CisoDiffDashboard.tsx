@@ -393,8 +393,9 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
         docs={[...new Set((snap?.chunks ?? []).map((c) => c.docName))]}
         onClose={() => setStageOpen(false)}
         onRunning={(text) => notify(text, "info")}
+        onBatch={refresh}
         onStaged={async (diff, stats) => {
-          notify(`${diff.docName} eingereicht, ${stats.conflicts === 1 ? "1 Konflikt" : `${stats.conflicts} Konflikte`}.`, stats.conflicts ? "info" : "ok");
+          notify(`${diff.docName} eingereicht, ${conflictCount(stats.conflicts)}.`, stats.conflicts ? "info" : "ok");
           await refresh(); // select only after the new diff is part of the snapshot
           setSelectedId(diff.id);
         }}
@@ -406,9 +407,11 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
 const READERS: Record<Role, string> = { L1: "L1 · alle", L2: "L2 · IT und CISO", L3: "L3 · nur CISO" };
 const ACCEPT = ".pdf,.docx,.md,.txt";
 const MAX_BYTES = 10 * 1024 * 1024;
+const STOPS_ALL = ["ENGINE_OFFLINE", "NETWORK", "FORBIDDEN"]; // the next file would fail the same way (FORBIDDEN: the session has ended)
+const conflictCount = (n: number) => (n === 1 ? "1 Konflikt" : `${n} Konflikte`);
 
 function StageModal({
-  open, role, token, docs, onClose, onStaged, onRunning,
+  open, role, token, docs, onClose, onStaged, onBatch, onRunning,
 }: {
   open: boolean;
   role: Role;
@@ -416,10 +419,14 @@ function StageModal({
   docs: string[];
   onClose: () => void;
   onStaged: (diff: StagedDiff, stats: StageStats) => Promise<void>;
+  onBatch: () => Promise<unknown>;
   onRunning: (text: string) => void;
 }) {
   const [tab, setTab] = useState<"file" | "text">("file");
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [batch, setBatch] = useState<{ name: string; text: string; bad?: boolean }[]>([]); // several files: one line each
+  const [stopping, setStopping] = useState(false);
+  const stop = useRef(false);
   const [drag, setDrag] = useState(false);
   const [title, setTitle] = useState("");
   const [targetDoc, setTargetDoc] = useState("");
@@ -433,34 +440,63 @@ function StageModal({
 
   useEffect(() => {
     if (open) {
-      setTab("file"); setFile(null); setTitle(""); setTargetDoc(""); setNewText(""); setReplaces(""); setMinRole(null);
+      setTab("file"); setFiles([]); setBatch([]); setTitle(""); setTargetDoc(""); setNewText(""); setReplaces(""); setMinRole(null);
       setPhase("form"); setResult(null); setError(null);
     }
   }, [open]);
 
-  const pick = (f: File | undefined | null) => {
-    if (!f) return;
-    if (!/\.(pdf|docx|md|txt)$/i.test(f.name)) return setError("Nur .pdf, .docx, .md und .txt werden unterstützt.");
-    if (f.size > MAX_BYTES) return setError("Datei größer als 10 MB.");
-    setError(null);
-    setFile(f);
+  const pick = (list: FileList | null) => {
+    const all = Array.from(list ?? []);
+    if (!all.length) return;
+    const wrong = all.filter((f) => !/\.(pdf|docx|md|txt)$/i.test(f.name));
+    const large = all.filter((f) => !wrong.includes(f) && f.size > MAX_BYTES);
+    setError([
+      wrong.length ? `Nur .pdf, .docx, .md und .txt werden unterstützt: ${wrong.map((f) => f.name).join(", ")}` : "",
+      large.length ? `Größer als 10 MB: ${large.map((f) => f.name).join(", ")}` : "",
+    ].filter(Boolean).join(" · ") || null);
+    const good = all.filter((f) => !wrong.includes(f) && !large.includes(f));
+    if (good.length) setFiles(good);
   };
 
-  const canSubmit = !!minRole && (tab === "file" ? !!file : title.trim().length >= 3 && targetDoc.trim().length >= 3 && newText.trim().length >= 10);
+  const canSubmit = !!minRole && (tab === "file" ? files.length > 0 : title.trim().length >= 3 && targetDoc.trim().length >= 3 && newText.trim().length >= 10);
+
+  const send = (f: File, old = "") => {
+    const fd = new FormData();
+    fd.set("file", f);
+    fd.set("minRole", minRole!);
+    if (old) fd.set("replaces", old);
+    return callApiForm<{ diff: StagedDiff; stats: StageStats }>("stage_file", fd, token);
+  };
+
+  // One after the other: the engine compares one document at a time anyway, and each result is kept even if a later file fails.
+  const submitAll = async () => {
+    const lines: typeof batch = [];
+    const add = (name: string, text: string, bad = false) => { lines.push({ name, text, bad }); setBatch([...lines]); };
+    for (const f of files) {
+      if (stop.current) { add(f.name, "nicht eingereicht", true); continue; }
+      let r = await send(f);
+      while (!r.ok && r.code === "RATE_LIMITED" && !stop.current) {
+        await new Promise((done) => setTimeout(done, 5000));
+        r = await send(f);
+      }
+      if (r.ok) add(f.name, r.stats.conflicts ? conflictCount(r.stats.conflicts) : "eingereicht");
+      else add(f.name, r.error, r.code !== "STILL_RUNNING");
+      if (!r.ok && STOPS_ALL.includes(r.code)) stop.current = true;
+    }
+    setPhase("done");
+  };
 
   const submit = async () => {
     setError(null);
     setPhase("scanning");
-   
+    if (tab === "file" && files.length > 1) {
+      stop.current = false;
+      setStopping(false);
+      return submitAll();
+    }
     const r =
       tab === "file"
-        ? await (() => {
-            const fd = new FormData();
-            fd.set("file", file!);
-            fd.set("minRole", minRole!);
-            if (replaces.trim()) fd.set("replaces", replaces.trim());
-            return callApiForm<{ diff: StagedDiff; stats: StageStats }>("stage_file", fd, token);
-          })()
+        ? await send(files[0], replaces.trim())
         : await callApi<{ diff: StagedDiff; stats: StageStats }>("stage_policy", { title, targetDoc, newText, minRole }, token);
     if (!r.ok && r.code === "STILL_RUNNING") { // no failure: it appears in the list by itself
       onRunning(r.error);
@@ -477,6 +513,7 @@ function StageModal({
 
   const finish = async () => {
     if (result) await onStaged(result.diff, result.stats);
+    else await onBatch();
     onClose();
   };
 
@@ -485,13 +522,17 @@ function StageModal({
       open={open}
       wide
       title="Dokument einreichen"
-      onClose={phase === "scanning" ? () => undefined : onClose}
+      onClose={phase === "scanning" ? () => undefined : phase === "done" ? finish : onClose}
       footer={
         phase === "done" ? (
-          <Button onClick={finish}><FileDiff size={14} /> Änderungen ansehen</Button>
+          <Button onClick={finish}><FileDiff size={14} /> {result ? "Änderungen ansehen" : "Zur Liste"}</Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose} disabled={phase === "scanning"}>Abbrechen</Button>
+            {phase === "scanning" && tab === "file" && files.length > 1 ? (
+              <Button variant="ghost" onClick={() => { stop.current = true; setStopping(true); }} disabled={stopping}>{stopping ? "Hält nach dieser Datei an" : "Nach dieser Datei anhalten"}</Button>
+            ) : (
+              <Button variant="ghost" onClick={onClose} disabled={phase === "scanning"}>Abbrechen</Button>
+            )}
             <Button onClick={submit} disabled={!canSubmit || phase === "scanning"}>
               {phase === "scanning" ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Einreichen
             </Button>
@@ -517,27 +558,27 @@ function StageModal({
                 onClick={() => picker.current?.click()}
                 onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
                 onDragLeave={() => setDrag(false)}
-                onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files[0]); }}
-                aria-label="Datei auswählen oder hier ablegen"
+                onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}
+                aria-label="Dateien auswählen oder hier ablegen"
                 className={`flex w-full flex-col items-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors ${drag ? "border-brand bg-brand/10" : "border-line-strong bg-surface hover:border-brand/60"}`}
               >
-                {file ? <FileText size={22} className="text-brand-fg" /> : <UploadCloud size={22} className="text-faint" />}
-                {file ? (
+                {files.length ? <FileText size={22} className="text-brand-fg" /> : <UploadCloud size={22} className="text-faint" />}
+                {files.length ? (
                   <>
-                    <span className="font-mono text-[13px] text-fg">{file.name}</span>
-                    <span className="text-[11px] text-faint">{(file.size / 1024).toFixed(1)} KB · klicken zum Ändern</span>
+                    <span className="max-h-32 overflow-y-auto break-all font-mono text-[13px] text-fg">{files.map((f) => <span key={f.name} className="block">{f.name}</span>)}</span>
+                    <span className="text-[11px] text-faint">{files.length > 1 ? `${files.length} Dateien, ` : ""}{(files.reduce((n, f) => n + f.size, 0) / 1024).toFixed(1)} KB · klicken zum Ändern</span>
                   </>
                 ) : (
                   <>
                     <span className="text-[13px] font-medium text-fg">PDF, DOCX, Markdown oder TXT hierher ziehen</span>
-                    <span className="text-[11px] text-faint">oder klicken zum Auswählen · max. 10 MB</span>
+                    <span className="text-[11px] text-faint">oder klicken zum Auswählen · auch mehrere · je max. 10 MB</span>
                   </>
                 )}
               </button>
-              <input ref={picker} type="file" accept={ACCEPT} className="hidden" aria-hidden tabIndex={-1} onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
-              <Field label="Ersetzt Dokument (optional)" htmlFor="st-replaces" hint="Leer lassen: Derselbe Dateiname ersetzt die alte Fassung. Bei ähnlichen Namen entscheidet der CISO.">
+              <input ref={picker} type="file" multiple accept={ACCEPT} className="hidden" aria-hidden tabIndex={-1} onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+              {files.length < 2 && <Field label="Ersetzt Dokument (optional)" htmlFor="st-replaces" hint="Leer lassen: Derselbe Dateiname ersetzt die alte Fassung. Bei ähnlichen Namen entscheidet der CISO.">
                 <input id="st-replaces" list="live-docs" value={replaces} onChange={(e) => setReplaces(e.target.value)} className={`${inputCls} font-mono`} placeholder="Passwort_Policy_v2.docx" />
-              </Field>
+              </Field>}
             </>
           ) : (
             <>
@@ -555,7 +596,7 @@ function StageModal({
           <datalist id="live-docs">{docs.map((d) => <option key={d} value={d} />)}</datalist>
 
           <div>
-            <div className="mb-1 text-xs font-medium text-faint">Wer darf das lesen? (bitte wählen)</div>
+            <div className="mb-1 text-xs font-medium text-faint">{tab === "file" && files.length > 1 ? "Wer darf diese Dokumente lesen? Gilt für alle ausgewählten (bitte wählen)" : "Wer darf das lesen? (bitte wählen)"}</div>
             <div role="radiogroup" aria-label="Leserolle" className="inline-flex gap-1 rounded-lg border border-line bg-surface p-0.5">
               {(["L1", "L2", "L3"] as Role[]).map((r) => {
                 const disabled = ROLE_RANK[r] > ROLE_RANK[role];
@@ -575,8 +616,20 @@ function StageModal({
           {phase === "scanning" && (
             <p className="flex items-start gap-2.5 text-[13px]">
               <Loader2 size={15} className="mt-1 shrink-0 animate-spin text-brand-fg" />
-              Das Dokument wird eingelesen und mit dem gültigen Bestand verglichen. Mit KI-Prüfung kann das mehrere Minuten dauern.
+              {tab === "file" && files.length > 1
+                ? `Dokument ${Math.min(batch.length + 1, files.length)} von ${files.length} wird eingelesen und verglichen. Mit KI-Prüfung kann das je Dokument mehrere Minuten dauern. Bitte dieses Fenster offen lassen.`
+                : "Das Dokument wird eingelesen und mit dem gültigen Bestand verglichen. Mit KI-Prüfung kann das mehrere Minuten dauern."}
             </p>
+          )}
+          {batch.length > 0 && (
+            <ul className="max-h-72 space-y-1.5 overflow-y-auto rounded-lg border border-line bg-surface p-3.5 text-xs">
+              {batch.map((b) => (
+                <li key={b.name} className="flex items-start gap-2">
+                  {b.bad ? <X size={13} className="mt-0.5 shrink-0 text-bad-fg" /> : <Check size={13} className="mt-0.5 shrink-0 text-ok-fg" />}
+                  <span className="min-w-0"><span className="break-all font-mono text-fg">{b.name}</span> <span className={b.bad ? "text-bad-fg" : "text-muted"}>{b.text}</span></span>
+                </li>
+              ))}
+            </ul>
           )}
           {phase === "done" && result && (
             <div className="space-y-2 rounded-lg border border-line bg-surface p-3.5">
