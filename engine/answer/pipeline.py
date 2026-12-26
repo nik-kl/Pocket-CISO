@@ -18,9 +18,10 @@ from .gate import (
 )
 from .keysentence import key_sentence, question_kind
 from .structured import ask, checked
+from .. import config
 from ..config import ApiError, ROLE_RANK
 from ..llm import OLLAMA, engine_label, require_models
-from ..search.dense import dense_scores, diversify, fuse
+from ..search.dense import dense_scores, diversify, fuse, section_ranking
 from ..search.facts import values_in
 from ..search.lexical import coverage, doc_title, key_terms, lexical_index
 from ..search.normalize import GENERIC_WORDS, INVISIBLE, fold
@@ -112,6 +113,10 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
     candidate_docs: list[str] = []
     for ptext in texts:
         qt = key_terms(ptext, view)
+        sect = config.SECTION_SEARCH and dense_all is not None
+        text = " ".join([*context, ptext]) if sect else ptext  # the situation described before the question counts in full
+        full = key_terms(text, view) if sect else qt
+        qt = qt if qt.keys else full
         f = fix_function_words(ptext, view)
         part = Part(ptext, qt, bool(VALUE_Q.search(f) or qt.unit_cues), bool(WHO_Q.search(f)), [], flag_text=f)
         if not qt.keys or not view.n:
@@ -121,13 +126,23 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
         weights = dict(ctx_weights)
         for x, w in qt.weights.items():
             weights[x] = max(weights.get(x, 0.0), w)
+        if sect:
+            weights = full.weights
         bm = view.bm25(weights)
-        dense = dense_scores(db, view, [ptext]) if dense_all is not None else None
-        ranked = diversify(idx, fuse(view, bm, dense))
+        dense = dense_scores(db, view, [text]) if dense_all is not None else None
+        if sect and dense:
+            ranked = diversify(idx, section_ranking(db, view, text, weights, bm, dense), per_doc=6)
+        else:
+            ranked = diversify(idx, fuse(view, bm, dense))
         if part.value:  # exact facts first: chunks with a matching fact join the candidates even outside the fused top-k
             ranked += [i for i in fact_chunks(idx, view, part) if i not in ranked]
         candidate_docs += [idx.chunks[i]["docName"] for i in ranked]
         select_windows(idx, view, part, ranked)
+        if sect and context and part.coverage < GATE_COVERAGE:  # the question alone names too little: again with its situation
+            other = Part(ptext, full, part.value, part.who, [], flag_text=f)
+            select_windows(idx, view, other, ranked)
+            if other.windows:
+                part, qt = other, full
         dense_top = max((dense.get(i, 0.0) for w in part.windows for i, _ in w), default=0.0) if dense else None
         best_dense = max(best_dense, dense_top or 0.0)
         got = frozenset().union(*(window_terms(idx, w) for w in part.windows)) if part.windows else frozenset()
@@ -149,7 +164,7 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
         part.capped_only = part.lexical_ok and raw_total > total_w and (total_w - sum(unmatched)) < GATE_COVERAGE * raw_total
         if part.lexical_ok:
             # deterministic contradiction rule (step 4, same with and without LLM): never an answer, shown as search hits
-            part.contradiction = find_contradiction(idx, view, part, ranked) or None
+            part.contradiction = find_contradiction(idx, view, part, diversify(idx, ranked, len(ranked)) if sect else ranked) or None
         # dense path only below the lexical floor: a second judge call after a NEIN on the lexical window gave the 7B judge a
         # second chance to say JA and produced 2 false answers on the dev set (I-1, R-10) → never retried
         if dense and not part.lexical_ok:

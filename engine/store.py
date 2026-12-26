@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import config
 from .config import (
     AUTH_SECRET_PATH, ApiError, DATA_DIR, DB_PATH, DEMO_MODE, GENESIS, HASH_ID, LOCK_DIR,
     ROLE_RANK, VEC_PATH, now_iso, sha256,
@@ -254,9 +255,16 @@ VECTORS = VectorStore()
 EMBED_PORTION = 256  # texts per embed() call when the index is built: what is done survives an outage
 
 
+def window_key(text: str) -> str:
+    return f"win:{sha256(text)[:32]}"  # by content: a changed neighbour makes a new window
+
+
 def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
     """Make vectors.json match the DB (live chunks + pending staged hunks). Returns (engine_id, vectors)."""
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
+    if config.SECTION_SEARCH:  # shortcut: after an approval the first question embeds the new windows, embed them there once this is on by default
+        from .search.dense import section_windows  # dense imports this module
+        needed |= {window_key(t): t for t in section_windows(db["live_chunks"]).values()}
     for d in db["staged_diffs"]:
         if d["status"] == "pending":
             needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}

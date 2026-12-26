@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .verify import entities, numeric_terms
+from .. import config
 from ..search.lexical import KeyTerm, QueryTerms, RoleView, coverage
 from ..search.normalize import ABBREV, FREQ_WORDS, INSTRUCTION_RE, R_STOP, _LEX, _edit_distance, cistem, fold, is_month_abbrev, is_ordinal
 
@@ -167,7 +168,7 @@ def dense_window(idx: "LexIndex", part: Part, dense: dict[int, float]) -> tuple[
         return None
     ks = [k for k in range(len(idx.span_text[i])) if not idx.span_instr[i][k]]
     hit = [k for k in ks if coverage(part.qt, idx.span_terms[i][k]) > 0][:3]
-    w = [(i, k) for k in hit or (ks if len(ks) <= 2 else [])]
+    w = [(i, k) for k in hit or (ks if len(ks) <= 2 or config.SECTION_SEARCH else [])]
     return (w, dense[i]) if w and window_ok(idx, part, w) else None
 
 

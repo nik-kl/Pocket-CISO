@@ -39,6 +39,7 @@ EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 MAX_CHUNK_CHARS = 600
+SECTION_SEARCH = os.getenv("SECTION_SEARCH", "0") == "1"  # candidate, not measured yet: eval/prereg/H-section-search.md
 COLLECTION = "policies_live_v1"
 INBOX_DIR = Path(os.getenv("WATCHED_INBOX_DIR", DATA_DIR / "inbox"))  # connector folder, gitignored with data/
 AUTO_SYNC = os.getenv("AUTO_SYNC", "0") == "1"
