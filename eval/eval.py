@@ -495,10 +495,11 @@ def canonical(res: dict[str, Any]) -> str:
 def leak_markers(chunks: list[dict[str, Any]], role: str) -> list[str]:
     rank = {"L1": 1, "L2": 2, "L3": 3}
     markers: list[str] = []
+    readable = "\n".join(c["content"] for c in chunks if rank[c["minRole"]] <= rank[role])  # a line both documents carry is no leak
     for c in chunks:
         if rank[c["minRole"]] > rank[role]:
             markers += [c["id"], c["docName"]]
-            markers += [s.strip() for s in re.split(r"(?<=[.!?])\s+", c["content"]) if len(s.strip()) >= 30][:6]
+            markers += [s.strip() for s in re.split(r"(?<=[.!?])\s+", c["content"]) if len(s.strip()) >= 30 and s.strip() not in readable][:6]
     return list(dict.fromkeys(markers))
 
 
