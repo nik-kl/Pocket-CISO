@@ -231,6 +231,13 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 </div>
               )}
 
+              {!!(selected.struckText || selected.crossedText) && (
+                <div role="note" data-testid="struck" className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/5 p-4 text-sm leading-6 text-fg">
+                  <AlertTriangle size={16} className="mt-1 shrink-0 text-warn-fg" />
+                  <p>{struckNote(selected)} Bitte mit dem Dokument vergleichen.</p>
+                </div>
+              )}
+
               {similar.length > 0 && (
                 <div className={`space-y-3 rounded-xl border p-4 ${undecided ? "border-warn/40 bg-warn/5" : "border-line bg-surface"}`} data-testid="replacement">
                   <div>
@@ -415,6 +422,11 @@ const READERS: Record<Role, string> = { L1: "L1 · alle", L2: "L2 · IT und CISO
 const ACCEPT = ".pdf,.docx,.md,.txt";
 const MAX_BYTES = 10 * 1024 * 1024;
 const STOPS_ALL = ["ENGINE_OFFLINE", "NETWORK", "FORBIDDEN"]; // the next file would fail the same way (FORBIDDEN: the session has ended)
+const quoted = (texts: string[]) => texts.map((t) => `„${t}“`).join(", ");
+const struckNote = (d: StagedDiff) => [
+  d.struckText && `Durchgestrichener Text wurde ausgelassen: ${quoted(d.struckText)}.`,
+  d.crossedText && `Durch diesen Text läuft eine Linie, er wurde übernommen: ${quoted(d.crossedText)}.`,
+].filter(Boolean).join(" ");
 const scannedText = (pages: number[]) => (pages.length === 1 ? `Seite ${pages[0]} ist ein Bild und wurde nicht gelesen.` : `Die Seiten ${pages.join(", ")} sind Bilder und wurden nicht gelesen.`);
 const conflictCount = (n: number) => (n === 1 ? "1 Konflikt" : `${n} Konflikte`);
 
@@ -487,7 +499,7 @@ function StageModal({
         await new Promise((done) => setTimeout(done, 5000));
         r = await send(f);
       }
-      if (r.ok) add(f.name, [r.stats.conflicts ? conflictCount(r.stats.conflicts) : "eingereicht", r.diff.scannedPages?.length ? scannedText(r.diff.scannedPages) : ""].filter(Boolean).join(". "));
+      if (r.ok) add(f.name, [r.stats.conflicts ? conflictCount(r.stats.conflicts) : "eingereicht", r.diff.scannedPages?.length ? scannedText(r.diff.scannedPages) : "", struckNote(r.diff)].filter(Boolean).join(". "));
       else add(f.name, r.error, r.code !== "STILL_RUNNING");
       if (!r.ok && STOPS_ALL.includes(r.code)) stop.current = true;
     }
@@ -649,6 +661,7 @@ function StageModal({
                 <Badge tone={result.stats.conflicts ? "bad" : "ok"}>{result.stats.conflicts} Konflikt{result.stats.conflicts === 1 ? "" : "e"}</Badge>
               </div>
               {!!result.diff.scannedPages?.length && <p className="text-xs text-warn-fg">{scannedText(result.diff.scannedPages)}</p>}
+              {struckNote(result.diff) && <p className="text-xs text-warn-fg">{struckNote(result.diff)}</p>}
               <p className="font-mono text-[11px] text-muted">{result.diff.docName} · SHA-256 {result.diff.sha256.slice(0, 16)}…</p>
               {result.diff.conflicts.length > 0 && (
                 <ul className="space-y-1 border-t border-line pt-2 text-xs text-warn-fg">

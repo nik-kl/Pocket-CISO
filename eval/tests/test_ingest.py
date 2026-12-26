@@ -445,6 +445,85 @@ class ScannedPages(unittest.TestCase):
         self.assertIn("OCR", ctx.exception.error)
 
 
+class RaisedAndStruckText(unittest.TestCase):
+    """A raised digit never joins the number before it, struck-out text is left out and named."""
+
+    @staticmethod
+    def word(*parts: tuple[str, str], table: bool = False) -> rag.Split:
+        import io
+        from docx import Document
+
+        doc = Document()
+        doc.styles.add_style("Weg", 2).font.strike = True
+        p = doc.add_table(1, 2).rows[0].cells[1].paragraphs[0] if table else doc.add_paragraph()
+        for text, look in parts:
+            run = p.add_run(text)
+            if look == "style":
+                run.style = "Weg"
+            elif look:
+                setattr(run.font, look, True)
+        buf = io.BytesIO()
+        doc.save(buf)
+        return rag.parse_upload("a.docx", buf.getvalue())
+
+    def test_unicode(self) -> None:
+        for raw, stored in (("Höchstens 10⁶ Einträge.", "Höchstens 10^6 Einträge."), ("Binnen 24¹ Stunden.", "Binnen 24 Stunden^1."),
+                            ("Unter 10⁻³ Fehler.", "Unter 10^−3 Fehler."), ("Binnen 1½ Stunden.", "Binnen 1,5 Stunden."), ("Ab 20 m² und 3km³.", "Ab 20 m2 und 3km3."),
+                            ("Schritt 24① folgt.", "Schritt 24 1 folgt."), ("Kennwörter¹ gelten.", "Kennwörter^1 gelten.")):
+            self.assertEqual(rag.chunk_document(f"## 1 Regel\n{raw}\n")[1][0]["content"], stored)
+
+    def test_word(self) -> None:
+        for table in (False, True):
+            split = self.word(("Meldung in 24", ""), ("1", "superscript"), (" Stunden, 10", ""), ("6", "superscript"), (" Einträge. Geräte sind ", ""), ("nicht ", "strike"),
+                              ("erlaubt, Frist ", ""), ("48 ", "double_strike"), ("24 Tage", ""), (" alt", "style"), (".", ""), table=table)
+            self.assertIn("Meldung in 24 Stunden^1, 10^6 Einträge. Geräte sind erlaubt, Frist 24 Tage.", split.chunks[0]["content"])
+            self.assertEqual(split.struck, ["nicht", "48", "alt"])
+
+    @staticmethod
+    def pdf(*rules: tuple[float, float, float], table: bool = False) -> rag.Split:
+        """"Geraete sind nicht erlaubt, …" at 12 pt on y = 700; rules: (x from, x to, height above the baseline)."""
+        import io
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=A4)
+        for y, parts in ((730, [("1 Regel", 12, 0)]), (700, [("Geraete sind nicht erlaubt, Meldung in 24", 12, 0), ("1", 7, 5), (" Stunden, bis 10", 12, 0), ("6", 7, 5), (" Eintraege.", 12, 0)]),
+                         (684, [("Ein Ausweis wird im ganzen Betrieb getragen.", 12, 0)])):
+            t = c.beginText(60, y)
+            for text, size, rise in parts:
+                t.setFont("Helvetica", size)
+                t.setRise(rise)
+                t.textOut(text)
+            c.drawText(t)
+        start = 60 + c.stringWidth("Geraete sind ", "Helvetica", 12)
+        for a, b, up in rules:
+            c.line(start + a, 700 + up, start + b, 700 + up)
+        c.save()
+        return rag.parse_upload("a.pdf", buf.getvalue())
+
+    def test_pdf(self) -> None:
+        text = lambda s: " ".join(c["content"] for c in s.chunks)  # noqa: E731
+        plain = self.pdf()
+        self.assertIn("Geraete sind nicht erlaubt, Meldung in 24 Stunden^1, bis 10^6 Eintraege.", text(plain))
+        self.assertEqual((plain.struck, plain.crossed), ([], []))
+        struck = self.pdf((0, 27, 3.5))
+        self.assertIn("Geraete sind erlaubt, Meldung in 24 Stunden^1", text(struck))
+        self.assertEqual((struck.struck, struck.crossed), (["nicht"], []))
+        for up in (-1.5, 11):  # an underline, a border above
+            self.assertEqual(self.pdf((0, 27, up)), plain)
+        long = self.pdf((-200, 27, 3.5))  # begins far left of the text: named, not left out
+        self.assertEqual((text(long), long.struck, long.crossed), (text(plain), [], ["Geraete sind nicht"]))
+
+    def test_the_draft_names_what_was_left_out(self) -> None:
+        fresh_db([])
+        out = rag.stage_document(token("L2"), doc_name="Haus.docx", text=self.word(("Besucher sind ", ""), ("nicht ", "strike"), ("willkommen.", "")), min_role="L1")
+        self.assertEqual(out["diff"]["struckText"], ["nicht"])
+        detail = rag.read_db()["audit_logs"][-1]["detail"]
+        self.assertIn("ausgelassen: 1 Stelle(n)", detail)
+        self.assertNotIn("nicht", detail)
+
+
 def _grid(data, widths, repeat=1, spans=()):
     from reportlab.lib import colors
     from reportlab.platypus import Table, TableStyle
@@ -850,8 +929,11 @@ class WordStructure(unittest.TestCase):
         head("Notausgang", 2, None)
         head("Fische", 1, "91")  # another list, starts again at 1.1
         head("Haftung", 0)
+        head("Alt", 0)
+        doc.paragraphs[-2].runs[0].font.strike = True  # still counted, as in Word
+        head("Ende", 0)
         self.assertEqual([c["section"] for c in self.chunks_of(doc)],
-                         ["§1 Zweck", "§2 Tiere", "§2.1 Robben", "§2.2 Becken", "§2.2 Notausgang", "§2 Fische", "§3 Haftung"])
+                         ["§1 Zweck", "§2 Tiere", "§2.1 Robben", "§2.2 Becken", "§2.2 Notausgang", "§2 Fische", "§3 Haftung", "§5 Ende"])
 
     def test_table_columns_and_header(self) -> None:
         from docx import Document
