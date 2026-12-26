@@ -173,11 +173,12 @@ async function sequence(seed, stats) {
         roles.push(...now[diff.docName].filter((c) => { const had = base.filter((x) => x.content === c.content).map((x) => x.minRole).sort(); return had.length && had[0] > c.minRole; }));
       }
       if (roles.length) return { why: `${diff.docName} has a reading role nobody chose: ${roles[0].section} ${roles[0].minRole} instead of ${was.minRole ?? was.inbox}`, log };
-      // no sentence of the replaced document ends up on a lower role unless the CISO was told
-      const lowest = {};
-      for (const c of base) for (const x of c.content.split(/(?<=\.) /)) lowest[x] = [lowest[x] ?? "L3", c.minRole].sort()[0];
-      const open = now[diff.docName].find((c) => c.content.split(/(?<=\.) /).some((x) => lowest[x] > c.minRole));
-      if (open && !(diff.conflicts.some((c) => c.kind === "downgrade") && (hidden.length || diff.hunks.some((h) => h.newContent === open.content && h.oldMinRole > h.minRole)))) return { why: `${diff.docName} opens a sentence to a lower role, nobody was told: ${open.section} ${open.minRole}`, log };
+      // no sentence of any document ends up on a lower role unless the CISO was told
+      const lowest = {}, ofBase = new Set(hidden.length ? [] : base.flatMap((c) => c.content.split(/(?<=\.) /)));
+      for (const c of Object.values(docs).flat()) for (const x of c.content.split(/(?<=\.) /)) lowest[x] = [lowest[x] ?? "L3", c.minRole].sort()[0];
+      const opens = (c, among) => c.content.split(/(?<=\.) /).some((x) => lowest[x] > c.minRole && (!among || among.has(x)));
+      const open = now[diff.docName].find((c) => opens(c, ofBase)) ?? now[diff.docName].find((c) => opens(c)); // first those the diff must mark
+      if (open && !(diff.conflicts.some((c) => c.kind === "downgrade") && (!opens(open, ofBase) || diff.hunks.some((h) => h.newContent === open.content && h.oldMinRole > h.minRole)))) return { why: `${diff.docName} opens a sentence to a lower role, nobody was told: ${open.section} ${open.minRole}`, log };
       if (!was.chunks) { // a clause: the rest of the document as its author saw it
         const gone = new Set(diff.hunks.map((h) => h.oldChunkId));
         const want = [...base.filter((c) => !gone.has(c.id)).map((c) => key(c.section, c.content)), ...diff.hunks.map((h) => key(h.section, h.newContent))].sort();
@@ -236,8 +237,9 @@ async function replacement() {
   await live("Vorstand.md", "L3", text(TOPICS.slice(2, 5)));
   const { diff: copy } = await stageDocument("L3", { docName: "Aushang.md", title: "", text: text(TOPICS.slice(2, 4)), minRole: "L1" });
   await decideReplacement("L3", copy.id, null, ["Vorstand.md"]);
-  assert.equal((await approveDiff("L3", copy.id, false)).code, "ROLE_REASON_REQUIRED");
-  assert.equal((await approveDiff("L3", copy.id, false, "Der Vorstand gibt es frei")).ok, true);
+  for (const code of ["CONFLICTS_ADDED", "CONFLICT_UNRESOLVED"]) assert.equal((await approveDiff("L3", copy.id, false)).code, code);
+  assert.equal((await approveDiff("L3", copy.id, true)).code, "OVERRIDE_REASON_REQUIRED");
+  assert.equal((await approveDiff("L3", copy.id, true, "Der Vorstand gibt es frei")).ok, true);
 }
 
 // L3 decides with its own eyes; the L2 author learns nothing from it: same draft, no names, no numbers.
@@ -271,14 +273,16 @@ async function hiddenFromL2() {
 
 // The role belongs to the text, not to the section number: inserted, moved, changed, split and merged sections keep it.
 async function rolesMoveWithTheText() {
-  const [yard, safe, hall] = ["Fahrräder stehen im überdachten Hof.", "Der Tresorcode gilt für die Geschäftsführung. Er wird monatlich geändert.", "Gabelstapler fahren im Schritttempo."];
-  const [a, b] = safe.split(/(?<=\.) /), added = "Besucher warten am Empfang.";
+  const [yard, safe, hall] = ["Fahrräder stehen im überdachten Hof.", "Der Tresorcode gilt für die Geschäftsführung. Er wird monatlich geändert. Der Code hat 12 Zeichen.", "Gabelstapler fahren im Schritttempo."];
+  const [a, b, c] = safe.split(/(?<=\.) /), added = "Besucher warten am Empfang.";
   const cases = {
     inserted: [[added, "L1"], [yard, "L1"], [safe, "L3"], [hall, "L1"]],
     changed: [[added, "L1"], [yard, "L1"], [safe.replace("monatlich", "täglich"), "L3"], [hall, "L1"]],
     moved: [[hall, "L1"], [yard, "L1"], [safe, "L3"]],
-    split: [[a, "L3"], [yard, "L1"], [b, "L3"], [hall, "L1"]],
+    split: [[a, "L3"], [yard, "L1"], [`${b} ${c}`, "L3"], [hall, "L1"]],
     merged: [[`${yard} ${b}`, "L3"], [hall, "L1"]],
+    "another number": [[yard, "L1"], [hall, "L1"], [`${added} ${TOPICS.slice(2, 6).map((t) => t[1]).join(" ")} Der Code hat 16 Zeichen.`, "L3"]],
+    "a semicolon": [[yard, "L1"], [hall, "L1"], [`${TOPICS.slice(2, 6).map((t) => t[1]).join(" ")} ${b.slice(0, -1)}; ${added}`, "L3"]],
     "one sentence in a long section": [[yard, "L1"], [hall, "L1"], [`${added} ${TOPICS.slice(2, 6).map((t) => t[1]).join(" ")} ${b}`, "L3"]],
   };
   for (const [name, parts] of Object.entries(cases)) for (const by of ["inbox", "L3"]) {
@@ -300,6 +304,26 @@ async function rolesMoveWithTheText() {
     await approveDiff("L3", id, true, "für den Test freigegeben");
     assert.deepEqual(db.live_chunks.map((c) => [c.content, c.minRole]).sort(), parts.map(([t, r]) => [t, t === added ? "L3" : r]).sort(), name); // a new section: as strict as the document
   }
+}
+
+// The same text at two roles: a file nobody changed raises nothing. A role chosen at the approval is checked as well.
+async function noRoleByAccident() {
+  db = emptyDb();
+  const body = text([["Zugang", "Der Zugang ist frei für alle."], ["Tresor", "Der Tresor ist verschlossen."], ["Zugang Vorstand", "Der Zugang ist frei für alle."]]);
+  await live("Haus.md", "L1", body);
+  db.live_chunks[2].minRole = "L3";
+  fs.rmSync(INBOX, { recursive: true, force: true });
+  fs.mkdirSync(INBOX);
+  fs.writeFileSync(path.join(INBOX, "Haus.md"), body);
+  assert.equal((await syncWatchedInbox("L2")).report.staged.length, 0);
+  db = emptyDb();
+  await live("Technik.md", "L2", text([["Netz", "Der Wartungszugang läuft über Port neun."]]));
+  const { diff } = await stageDocument("L2", { docName: "Kantine.md", title: "", text: text([["Essen", "Die Küche öffnet mittags für alle."], ["Technik", "Der Wartungszugang läuft über Port neun."]]), minRole: "L2" });
+  await decideReplacement("L3", diff.id, null, ["Technik.md"]);
+  const release = () => approveDiff("L3", diff.id, true, "geprüft und gewollt", "L1");
+  assert.equal((await release()).code, "CONFLICTS_ADDED");
+  assert.deepEqual(db.staged_diffs[0].conflicts.map((c) => [c.kind, c.quote]), [["downgrade", "L2 → L1"]]);
+  assert.equal((await release()).ok, true);
 }
 
 // What only L3 may know is said to L3 only: protected text in a draft of L2, and the document a ticket is about.
@@ -379,6 +403,7 @@ async function asInPython() {
   await asInPython();
   await rolesMoveWithTheText();
   await saidToL3Only();
+  await noRoleByAccident();
 
   const stats = {}, kinds = {};
   let first = null, bad = 0;

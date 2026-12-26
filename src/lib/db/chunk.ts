@@ -35,7 +35,7 @@ function mdTitle(raw: string): string {
   return text.slice(0, to).trimEnd() || text;
 }
 
-const splitSentences = (t: string) => t.split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„"(])/).map((x) => x.trim()).filter(Boolean);
+export const splitSentences = (t: string) => t.split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„"(])/).map((x) => x.trim()).filter(Boolean);
 
 function packChunks(paragraphs: string[]): string[] {
   const pieces: string[] = [];

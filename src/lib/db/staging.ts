@@ -2,7 +2,7 @@
 import { ROLE_RANK, type StageStats, type Conflict, type DiffHunk, type LiveChunk, type Role, type StagedDiff, type Submitted } from "../mock-store";
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { actorFor, authorize } from "./auth";
-import { chunkDocument } from "./chunk";
+import { chunkDocument, splitSentences } from "./chunk";
 import { archive, withdrawn } from "./history";
 import { INSTRUCTION, LOCAL_ENGINE, STOP, norm, tokenize } from "./search";
 import { transact } from "./store";
@@ -165,21 +165,58 @@ function authorLabel(a: Actor, p: StageInput): string {
 
 // A heading without its number, part and spelling: "§4 Erlaubt" = "7. ERLAUBT:", but not "§4 Verboten".
 const headingWords = (section: string) => (norm(section.replace(/^§\S+\s*/, "").replace(/\s*\(Teil \d+\)$/, "")).match(/[\p{L}\p{N}\p{S}]+/gu) ?? []).join(" ");
-// Whole sentences, no left-over heading or single word; without the label of a table row: it holds the number of the section.
-const sentences = (text: string) => new Set(text.split(/(?<=[.!?;])\s+|\n+/).map((x) => x.replace(/\s+/g, " ").trim().replace(/^Tabelle \[[^\]]*\]: /, "")).filter((x) => (x.match(/[\p{L}\p{N}_]+/gu) ?? []).length >= 3));
+// The words alone: a full stop that became a semicolon does not hide a sentence. Without the label of a table row and the number of a section.
+const wordsOf = (text: string): string[] => text.replace(/Tabelle \[.*?\]: |^§\S+ | \(Teil \d+\)$/g, " ").toLowerCase().match(/\d+(?:[.,]\d+)*|[\p{L}\p{N}_]+/gu) ?? [];
+const anyNumber = (words: string[]) => words.map((w) => w.replace(/\d+(?:[.,]\d+)*/g, "#"));
 const highest = (roles: Role[]) => roles.reduce<Role | null>((x, y) => (x && ROLE_RANK[x] >= ROLE_RANK[y] ? x : y), null);
 
-/** The role that protects a text in the document it comes from, wherever it stands there now: that of the same text, else the highest of
- *  the section it replaces, of every similar one and of the sentences it takes over (split, merged). Mirrors source_role in engine/staging.py. */
-function sourceRole(sections: LiveChunk[]): (text: string, match?: LiveChunk) => Role | null {
-  const old = sections.map((c) => ({ role: c.minRole, text: c.content.trim(), said: sentences(c.content), words: contentTokens(c.content) }));
-  return (text, match) => {
-    const same = old.filter((c) => c.text === text.trim());
-    if (same.length) return highest(same.map((c) => c.role));
-    const mine = sentences(text), words = contentTokens(text);
-    const taken = [...mine].map((x) => old.filter((c) => c.said.has(x)).map((c) => c.role)) // a sentence is readable from the lowest role it stands at
-      .filter((roles) => roles.length).map((roles) => roles.reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x)));
-    return highest([...taken, ...(match ? [match.minRole] : []), ...old.filter((c) => overlapOf(words, c.words) >= 0.5).map((c) => c.role)]);
+/** Word sequences of the live sections → the lowest role that reads them today: whole sentences and items of a list, and of the documents
+ *  `near` also headings, table cells and the same words with another number. Returns the roles of those that stand in a text; with another
+ *  number only where the text itself is not live. Mirrors protected_text and taken_roles in engine/staging.py. */
+function protectedText(live: LiveChunk[], near: Set<string | null>): (text: string) => Role[] {
+  const known = new Map<string, Role>(), lengths = new Map<string, Set<number>>(); // lengths: by the first two words
+  for (const c of live) {
+    const nearBy = near.has(c.docName);
+    // shortcut: no list of abbreviations as in Python, so a sentence counts whole and in its pieces: stricter, never looser
+    const whole = [...splitSentences(c.content), ...c.content.split(/(?<=[.!?])\s+|\n+|\s+(?=Tabelle \[)/)];
+    const parts = [...(nearBy ? [c.section] : []), ...whole.flatMap((x) => x.split(/[;\n•]|: /))];
+    if (nearBy) whole.push(...whole.filter((x) => x.startsWith("Tabelle [")).flatMap((x) => x.split(" | ")));
+    // two words are a sentence ("Boni entfallen."), but as a part only with a number ("Es gilt: …", "Allgemeine Hinweise")
+    for (const words of [...whole.map(wordsOf).filter((w) => w.length > 1), ...parts.map(wordsOf).filter((w) => w.length > 2 || (w.length === 2 && w.some((x) => /^\d/.test(x))))])
+      for (const w of nearBy ? [words, anyNumber(words)] : [words]) {
+        const key = w.join(" "), start = `${w[0]} ${w[1]}`, role = known.get(key);
+        if (!role || ROLE_RANK[c.minRole] < ROLE_RANK[role]) known.set(key, c.minRole);
+        lengths.set(start, (lengths.get(start) ?? new Set()).add(w.length));
+      }
+  }
+  return (text) => {
+    const words = wordsOf(text), blurred = anyNumber(words), out: Role[] = [];
+    for (let i = 0; i < words.length - 1; i++)
+      for (const n of new Set([words, blurred].flatMap((w) => [...(lengths.get(`${w[i]} ${w[i + 1]}`) ?? [])]))) {
+        const role = known.get(words.slice(i, i + n).join(" ")) ?? known.get(blurred.slice(i, i + n).join(" "));
+        if (role) out.push(role);
+      }
+    return out;
+  };
+}
+
+/** The role that protects a text in the document it comes from (`series`), wherever it stands there now. The same text: that of its section.
+ *  A changed one: the highest of the section it replaces, the most similar one and everything it takes over word for word. Mirrors source_role. */
+function sourceRole(series: LiveChunk[], taken: (text: string) => Role[]): (section: string, text: string, match?: LiveChunk) => Role | null {
+  const old = series.map((c) => ({ role: c.minRole, text: c.content.trim(), words: contentTokens(c.content) }));
+  return (section, text, match) => {
+    const same = old.filter((c) => c.text === text.trim()).map((c) => c.role);
+    let roles: Role[];
+    if (match?.content.trim() === text.trim()) {
+      roles = [match.minRole];
+      if (wordsOf(match.section).join(" ") === wordsOf(section).join(" ")) return match.minRole;
+    } else if (same.length) roles = [same.reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x))];
+    else {
+      const words = contentTokens(text);
+      const near = old.map((c) => ({ role: c.role, sim: overlapOf(words, c.words) })), top = near.reduce((x, c) => Math.max(x, c.sim), 0.5);
+      roles = [...(match ? [match.minRole] : []), ...near.filter((c) => c.sim === top).map((c) => c.role), ...taken(text)];
+    }
+    return highest([...roles, ...taken(section)]);
   };
 }
 
@@ -209,10 +246,8 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
     series.forEach((old, j) => {
       const num = /^§(\d+(?:\.\d+)*)/.exec(old.section)?.[1];
       const sameNumber = num !== undefined && num === /^§(\d+(?:\.\d+)*)/.exec(ch.section)?.[1];
-      if (old.content.trim() === ch.content.trim()) return pairs.push([sameNumber ? 4 : 3, i, j]);
-      if (sameNumber) return pairs.push([2, i, j]);
-      const ov = overlapOf(mine, tokens[j]);
-      if (ov >= 0.5) pairs.push([ov, i, j]);
+      const sameText = old.content.trim() === ch.content.trim(), ov = overlapOf(mine, tokens[j]);
+      if (sameText || sameNumber || ov >= 0.5) pairs.push([4 * Number(sameText) + 2 * Number(sameNumber) + ov, i, j]); // the parts of a long section share a number
     });
   });
   pairs.sort((x, y) => y[0] - x[0]);
@@ -223,12 +258,12 @@ function compare(db: Db, by: Role, { docName, title, trusted, submitted }: Submi
   const hunks: DiffHunk[] = [];
   let unchanged = 0;
   let roleChanges = 0;
-  const roleOf = sourceRole(series);
+  const roleOf = sourceRole(series, protectedText(series, new Set(baseDocs)));
   const seriesRoles = series.map((c) => c.minRole).sort((x, y) => ROLE_RANK[x] - ROLE_RANK[y]);
   sections.forEach((ch, i) => {
     const old = match.has(i) ? series[match.get(i)!] : undefined;
     // role that protects this text today; a clause new to an existing document: the document's lowest
-    const protectedBy = roleOf(ch.content, old);
+    const protectedBy = roleOf(ch.section, ch.content, old);
     const oldMinRole = protectedBy ?? seriesRoles[0] ?? null;
     // the inbox names no role: a new version keeps the role of what it replaces
     const minRole = trusted ? (protectedBy ?? seriesRoles.at(-1) ?? submitted.minRole) : submitted.minRole;
@@ -419,9 +454,9 @@ export function approveDiff(token: string | null, diffId: string, override: bool
     for (const h of diff.hunks) // against every role: only L3 approves, and the snapshot hides conflicts with clauses above the reader's role
       for (const c of detectConflicts(db, h.newContent, skip, new Set(), ROLE_RANK.L3))
         if (!found.has(c.chunkId) || found.get(c.chunkId)!.similarity < c.similarity) found.set(c.chunkId, { ...c, hunkId: h.id });
-    // the submitter could not see that this text is protected here: L3 is told once
-    const roleOf = sourceRole(db.live_chunks.filter((c) => own.has(c.docName)));
-    const rose = diff.hunks.map((h) => ({ now: h.minRole, was: roleOf(h.newContent) })).filter((x): x is { now: Role; was: Role } => !!x.was && ROLE_RANK[x.was] > ROLE_RANK[x.now]);
+    // text that only a stricter role reads today, in this document or another: neither the comparison nor the submitter need have seen it
+    const roleOf = sourceRole(db.live_chunks.filter((c) => own.has(c.docName)), protectedText(db.live_chunks, new Set([...own, ...similarIn(db.live_chunks)(diff)])));
+    const rose = diff.hunks.map((h) => ({ now: (minRole || h.minRole) as Role, was: roleOf(h.section, h.newContent, db.live_chunks.find((c) => c.id === h.oldChunkId)) })).filter((x): x is { now: Role; was: Role } => !!x.was && ROLE_RANK[x.was] > ROLE_RANK[x.now]);
     const was = highest(rose.map((x) => x.was)), told = highest(diff.conflicts.filter((c) => c.kind === "downgrade").map((c) => c.minRole ?? "L1"));
     if (was && ROLE_RANK[was] > ROLE_RANK[told ?? "L1"])
       found.set("role", downgrade(diff.docName, rose.length, was, rose.map((x) => x.now).reduce((x, y) => (ROLE_RANK[y] < ROLE_RANK[x] ? y : x))));
