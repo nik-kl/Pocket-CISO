@@ -1188,20 +1188,24 @@ class NothingGetsLost(unittest.TestCase):
             strange(c, 310, 570, "24")
 
         def mark(c) -> None:
-            strange(c, 60, 700, "x")
-            c.drawString(80, 700, "Kameras sind im Lager verboten.")
+            for y, rule in ((700, "Kameras sind im Lager verboten."), (680, "Fotos macht nur die Leitung.")):
+                strange(c, 60, y, "x")
+                c.drawString(80, y, rule)
 
         split = self.read(words, cell, mark, lambda c: None, fix=self.nameless)
         text = self.text(split)
-        self.assertEqual(split.unread, [1, 2])
+        self.assertEqual(split.unread, [1, 2, 3])
         self.assertNotIn("cid", text)
         self.assertIn("Kameras sind \ufffd im Lager erlaubt.", text)
         self.assertIn("Ort: Lager | Regel: Abholung | Frist: \ufffd", text)
         self.assertIn("Kameras sind im Lager verboten.", text)
+        self.assertEqual(text.count("\ufffd"), 4)  # it could be a digit as well: only a symbol font has list marks
+        marks = self.read(mark, fix=lambda data: self.nameless(data).replace(b"HeiseiMin-W3", b"Wingdings-W3"))
+        self.assertEqual((marks.unread, self.text(marks).count("\ufffd")), ([], 0))
         fresh_db([])
         out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=split, min_role="L1")
-        self.assertEqual(out["diff"]["unreadablePages"], [1, 2])
-        self.assertIn("nicht lesbar: Seite 1, 2", rag.read_db()["audit_logs"][-1]["detail"])
+        self.assertEqual(out["diff"]["unreadablePages"], [1, 2, 3])
+        self.assertIn("nicht lesbar: Seite 1, 2, 3", rag.read_db()["audit_logs"][-1]["detail"])
 
     def test_a_number_that_says_something_is_no_list_mark(self) -> None:
         def text(*lines: str) -> str:
@@ -1263,3 +1267,74 @@ class NothingGetsLost(unittest.TestCase):
         text = self.text(self.read(draw))
         self.assertIn("Ort: Lager Sued | Regel fuer Besucher: Zutritt nur mit Begleitung | Frist der Meldung: 48 Stunden.", text)
         self.assertIn("Besucher tragen im gesamten Betrieb einen Ausweis", text)
+
+    def test_words_stay_apart_without_blanks_in_the_file(self) -> None:
+        """LaTeX writes gaps, no blank characters."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            x = 60.0
+            for word in "Private Kameras sind im Lager nicht erlaubt.".split():
+                c.drawString(x, 700, word)
+                x += stringWidth(word, "Helvetica", 8) + 2.2
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
+        self.assertIn("Lageplan", text)
+
+    def test_a_negative_font_size_turns_the_letters_back(self) -> None:
+        def draw(c) -> None:
+            c.saveState()
+            c.transform(-1, 0, 0, -1, 60, 700)
+            c.setFont("Helvetica", -11)
+            c.drawString(0, 0, "Private Kameras sind im Lager nicht erlaubt.")
+            c.restoreState()
+
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", self.text(self.read(draw)))
+
+    def test_turned_row_labels_stay_in_their_row(self) -> None:
+        def draw(c) -> None:
+            c.grid([60, 90, 300, 500], [500, 560, 620, 650])
+            for x, y, t in ((64, 630, "Art"), (100, 630, "Regel"), (310, 630, "Frist"), (100, 590, "Akten einsperren"), (310, 590, "sofort"),
+                            (100, 530, "Akten schreddern"), (310, 530, "10 Jahre")):
+                c.drawString(x, y, t)
+            self.turned(c, 80, 563, 90, "Verschluss")
+            self.turned(c, 80, 499, 90, "Vernichtung")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Art: Verschluss | Regel: Akten einsperren", text)
+        self.assertIn("Art: Vernichtung | Regel: Akten schreddern", text)
+
+    def test_turned_margin_text_leaves_the_page_edges_alone(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                for k in range(8):
+                    c.drawString(60, 700 - 34 * k, f"Punkt {'ABCDEFGH'[k]} auf Blatt {'ABCD'[n]} gilt im ganzen")
+                    c.drawString(60, 688 - 34 * k, "Haus und auf dem Hof.")
+                c.drawString(60, 400, "Die Leitung sorgt fuer die Umset-" if n == 3 else "Das gilt immer.")
+                self.turned(c, 30, 300, 90, "Bereich " + ("Lager", "Tor", "Halle", "Hof")[n])
+                c.drawString(60, 30, "Hausordnung")
+                c.drawString(500, 30, str(n + 1))
+            return draw
+
+        def last(c) -> None:
+            c.drawString(60, 700, "Ende.")
+
+        text = self.text(self.read(*(page(n) for n in range(4)), last))
+        self.assertEqual(text.count("Hausordnung"), 1)
+        for part in ("Bereich Lager", "Bereich Tor", "Bereich Halle", "Bereich Hof"):
+            self.assertEqual(text.count(part), 1, part)
+        self.assertNotIn("Umset- Bereich", text)
+
+    def test_a_form_with_a_shifted_box_is_read(self) -> None:
+        def draw(c) -> None:
+            c.beginForm("foot", -60, -30, 300, 50)
+            c.setFont("Helvetica", 11)
+            c.drawString(200, 20, "Stand: April 2031")
+            c.endForm()
+            c.doForm("foot")
+
+        self.assertIn("Stand: April 2031", self.text(self.read(draw)))

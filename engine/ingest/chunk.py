@@ -71,7 +71,7 @@ NUM_TITLE = re.compile(r"^§?\s*(\d+(?:\.\d+)*(?:[a-z](?![\w.]))?)\.?\s*[:–-]?
 BULLET = re.compile(r"^\s*(?:[-*•◦▪■●○‣➢➔\uf000-\uf0ff]|[xo](?=\s)|\d+[.)])\s+")  # U+F0xx: symbol-font bullets of Word PDFs
 MONTH_TITLE = re.compile("^" + MONTHS + r"(?:\s+\d{4}\b|$)")  # "04. April 2019" is a date, not section 4
 # "04. April 2019", "4. Okt.", "31. 12. 2026" at the start of a line: the number is the day, not the mark of a list item
-DATE_START = re.compile(r"^\s*(?:0?[1-9]|[12]\d|3[01])\.\s+(?:" + MONTHS + r"|(?:" + "|".join(m.capitalize() for m in MONTH_ABBREV)
+DATE_START = re.compile(r"^\s*(?:0?[1-9]|[12]\d|3[01])\.\s+(?:" + MONTHS + r"(?!-)|(?:" + "|".join(m.capitalize() for m in MONTH_ABBREV)
                         + r")\b|(?:0?[1-9]|1[0-2])\.(?:\s*(?:\d{4}|\d{2})\b|\s*$|\s+[^\W\d]))")
 ORDINAL_LABEL = re.compile(r"^\s*\d+\.\s+[^\W\d_]+:")  # "2. Schritt: …": without its number the label says less
 
@@ -162,11 +162,12 @@ def _body_paragraphs(lines: list[str]) -> list[str]:
         if not ln.strip():
             flush()
             continue
-        if BULLET.match(ln) and not DATE_START.match(ln) and not _wrapped_number(buf[-1] if buf else "", ln, number):
-            end_item()
-            in_item = True
-            number = int(m[1]) if (m := ITEM_NO.match(ln)) else None
-            ln = ln if ORDINAL_LABEL.match(ln) else BULLET.sub("", ln)
+        if BULLET.match(ln) and not _wrapped_number(buf[-1] if buf else "", ln, number):
+            date, no = DATE_START.match(ln), int(m[1]) if (m := ITEM_NO.match(ln)) else None
+            if not date or not buf or number is not None and no == number + 1:  # else a date within the text
+                end_item()
+                in_item, number = True, no
+            ln = ln if date or ORDINAL_LABEL.match(ln) else BULLET.sub("", ln)
         buf.append(ln.strip())
     flush()
     return [re.sub(r"\s+", " ", p).strip() for p in paras if p.strip()]

@@ -481,6 +481,7 @@ def _is_scan(page: Any, words: list[dict[str, Any]]) -> bool:
 
 
 CID = re.compile(r"\(cid:\d+\)")  # what pdfminer writes for a glyph without a letter
+SYMBOL_FONT = re.compile(r"symbol|dingbats|wingdings|webdings", re.I)
 RAISED = str.maketrans("0123456789+-−()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁽⁾")  # plain_text() keeps them apart from the number before them: 10⁶ is not 106
 
 
@@ -536,28 +537,42 @@ def _drop_struck(page: Any, struck: list[str], crossed: list[str]) -> bool:
     return bool(gone)
 
 
-def _mark_unread(page: Any) -> bool:
-    """Glyphs of a font that does not say which letters they are become "\ufffd", never a code or a guessed letter. True if any is left:
-    a single one at the start of a line, set apart from the text behind it, is a list mark ("•")."""
-    found = [c for c in page.chars if CID.fullmatch(c["text"]) or c["text"] == "\ufffd"]
-    for c in found:
-        c["text"] = "\ufffd"
-    marks = 0
-    if 0 < len(found) <= 500:  # shortcut: more on one page are never looked at one by one, the page is named
-        words = page.extract_words()
-        for c in found:
-            y = (c["top"] + c["bottom"]) / 2
-            line = [w for w in words if w["top"] < y < w["bottom"]]
-            right = [w["x0"] - c["x1"] for w in line if w["x0"] >= c["x1"] - 1]
-            if right and min(right) > 0.6 * c["size"] and not any(w["x0"] < c["x0"] - 1 for w in line):
-                c["text"] = "•"
-                marks += 1
-    return len(found) > marks
+def _mark_unread(page: Any, tables: list[Any]) -> bool:
+    """Glyphs of a font that does not say which letters they are become "\ufffd", never a code or a guessed letter. True if any is left.
+    Only the mark of a list becomes "•": the one such glyph of a symbol font on this page, more than once, always first in its line
+    with a gap behind it, and in no table (there it may be a tick)."""
+    fonts: dict[str, list[dict[str, Any]]] = {}
+    for c in page.chars:
+        if CID.fullmatch(c["text"]) or c["text"] == "\ufffd":
+            fonts.setdefault(c["fontname"], []).append(c)
+    marks = [f for f, cs in fonts.items() if SYMBOL_FONT.search(f) and 1 < len(cs) <= 200 and len({c["text"] for c in cs}) == 1]
+    grids = [t.bbox for t in tables if len(t.cells) > 1]
+    words = page.extract_words() if marks else []
+
+    def leads(c: dict[str, Any]) -> bool:
+        x, y = (c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2
+        line = [w for w in words if w["top"] < y < w["bottom"]]
+        right = [w["x0"] - c["x1"] for w in line if w["x0"] >= c["x1"] - 1]
+        return bool(right) and min(right) > 0.6 * c["size"] and not any(w["x0"] < c["x0"] - 1 for w in line) and \
+            not any(b[0] < x < b[2] and b[1] < y < b[3] for b in grids)
+
+    left = False
+    for f, cs in fonts.items():
+        mark = f in marks and all(leads(c) for c in cs)
+        for c in cs:
+            c["text"] = "•" if mark else "\ufffd"
+        left = left or not mark
+    return left
+
+
+def _mirrored(c: dict[str, Any]) -> bool:
+    a, b, cc, d, _, _ = c["matrix"]
+    return a * d - b * cc < 0
 
 
 def _angle(c: dict[str, Any]) -> int:
-    """Direction the text runs in, in degrees against the clock. 0 too for a slightly crooked scan."""
-    a = round(math.degrees(math.atan2(c["matrix"][1], c["matrix"][0]))) % 360
+    """Direction the text runs in, in degrees against the clock (a negative font size turns it round). 0 too for a slightly crooked scan."""
+    a = round(math.degrees(math.atan2(c["matrix"][1], c["matrix"][0])) + (180 if c["adv"] < 0 else 0)) % 360
     near = round(a / 90) * 90
     return near % 360 if abs(a - near) <= 10 else a
 
@@ -571,19 +586,21 @@ def _set_upright(page: Any, angle: int) -> Any:
     return Page(page.pdf, obj, page.page_number, page.initial_doctop)
 
 
-def _take_turned(page: Any) -> tuple[list[dict[str, Any]], bool]:
+def _take_turned(page: Any, tables: list[Any]) -> tuple[list[dict[str, Any]], bool]:
     """Takes turned text out of the page → its lines in reading order: text, centre (x, y), angle, position along (start, end) and
     across the reading direction, size. True: letters that each stand at an angle of their own (text on a curve) have no order that
     is certain, "\ufffd" stands for them."""
     groups: dict[int, list[tuple[float, float, float, dict[str, Any]]]] = {}
     for c in page.chars:
         if angle := _angle(c):
-            a, b, _, _, e, f = c["matrix"]
+            a, b, _, _, e, f = c["matrix"] if c["adv"] >= 0 else [-v for v in c["matrix"][:4]] + list(c["matrix"][4:])
             scale = math.hypot(a, b) or 1.0
             start, wide = (e * a + f * b) / scale, abs(c["adv"]) * scale
             cos, sin = abs(a) / scale, abs(b) / scale  # the box of a turned letter → its font size
             c["size"] = (c["width"] - wide * cos) / sin if sin > cos else (c["height"] - wide * sin) / cos
-            groups.setdefault(angle, []).append(((f * a - e * b) / scale, start, start + wide, c))
+            groups.setdefault(angle, []).append(((f * a - e * b) / scale * (-1 if _mirrored(c) else 1), start, start + wide, c))
+    for c in page.chars:
+        c["upright"] = True  # those that stay: pdfminer takes rounding errors in the matrix for turned text
     if not groups:
         return [], False
     page.objects["char"] = [c for c in page.chars if not _angle(c)]
@@ -600,7 +617,10 @@ def _take_turned(page: Any) -> tuple[list[dict[str, Any]], bool]:
             row.sort(key=lambda x: x[1])
             pieces: list[list[tuple[float, float, float, dict[str, Any]]]] = []
             for x in row:
-                if pieces and x[1] - pieces[-1][-1][2] <= 1.5 * x[3]["size"]:
+                gap = x[1] - pieces[-1][-1][2] if pieces else 0.0
+                if not x[3]["text"].strip():
+                    continue
+                if pieces and (gap <= 0.1 * x[3]["size"] or gap <= 1.5 * x[3]["size"] and _cell_of(tables, x[3]) == _cell_of(tables, pieces[-1][-1][3])):
                     pieces[-1].append(x)
                 else:
                     pieces.append([x])
@@ -612,8 +632,9 @@ def _take_turned(page: Any) -> tuple[list[dict[str, Any]], bool]:
                 if not (text := " ".join(text.split())):
                     continue
                 cs = [x[3] for x in piece]
-                line = {"text": text, "x": (min(c["x0"] for c in cs) + max(c["x1"] for c in cs)) / 2, "angle": angle, "across": piece[0][0],
-                        "y": (min(c["top"] for c in cs) + max(c["bottom"] for c in cs)) / 2, "start": piece[0][1], "end": end, "size": cs[0]["size"]}
+                box = {"x0": min(c["x0"] for c in cs), "x1": max(c["x1"] for c in cs), "top": min(c["top"] for c in cs), "bottom": max(c["bottom"] for c in cs)}
+                line = {"text": text, "cell": _cell_of(tables, box), "x": round(box["x0"]), "y": round(box["top"]), "angle": angle, "across": piece[0][0],
+                        "start": piece[0][1], "end": end, "size": cs[0]["size"]}
                 (single if angle % 90 and len(text) == 1 else lines).append(line)
     if len(single) > 2:
         lines.append({**single[0], "text": "\ufffd"})
@@ -621,30 +642,41 @@ def _take_turned(page: Any) -> tuple[list[dict[str, Any]], bool]:
     return lines + single, False
 
 
-def _turned_in_cells(table: Any, raw: list[list[str | None]], turned: list[dict[str, Any]]) -> set[int]:
-    """Adds turned lines to the cells of `raw` they stand in (column heads) → ids of these lines."""
-    placed: set[int] = set()
-    x0, top, x1, bottom = table.bbox
+def _cell_of(tables: list[Any], box: dict[str, Any]) -> tuple[int, int, int] | None:
+    """(table, row, column) the middle of the box stands in."""
+    x, y = (box["x0"] + box["x1"]) / 2, (box["top"] + box["bottom"]) / 2
+    for n, t in enumerate(tables):
+        x0, top, x1, bottom = t.bbox
+        if x0 <= x <= x1 and top <= y <= bottom:
+            for i, row in enumerate(t.rows):
+                if row.bbox[1] <= y <= row.bbox[3]:
+                    for k, c in enumerate(row.cells):
+                        if c and c[0] <= x <= c[2] and c[1] <= y <= c[3]:
+                            return n, i, k
+    return None
+
+
+def _with_turned(text: str, turned: list[dict[str, Any]], seen: set[tuple[Any, ...]]) -> str:
+    """Page text with its turned lines outside of tables, lines close to each other as a paragraph. They go between two paragraphs
+    near the middle: at the page edges clean.py looks for running lines and for text that goes on over the page break.
+    The same line at the same place of several pages stays once."""
+    add: list[str] = []
+    last: dict[str, Any] | None = None
     for ln in turned:
-        if x0 < ln["x"] < x1 and top < ln["y"] < bottom:
-            for i, row in enumerate(table.rows):
-                k = next((k for k, c in enumerate(row.cells) if c and c[0] <= ln["x"] <= c[2] and c[1] <= ln["y"] <= c[3]), None)
-                if k is not None:
-                    raw[i][k] = f"{raw[i][k] or ''}\n{ln['text']}".strip()
-                    placed.add(id(ln))
-                    break
-    return placed
-
-
-def _turned_text(lines: list[dict[str, Any]]) -> str:
-    """Turned lines outside of tables, below the text of the page: lines close to each other are a paragraph."""
-    out, last = "", None
-    for ln in lines:
+        key = (ln["text"], ln["angle"], ln["x"] // 4, ln["y"] // 4)
+        if key in seen:
+            continue
+        seen.add(key)
         near = last and ln["angle"] == last["angle"] and 0 < last["across"] - ln["across"] < 1.8 * ln["size"] and \
             ln["start"] < last["end"] and last["start"] < ln["end"]
-        out += ("\n" if near else "\n\n") + ln["text"]
+        add += [ln["text"]] if near else ["", ln["text"]]
         last = ln
-    return out
+    if not add:
+        return text
+    lines = text.split("\n")
+    gaps = [i for i, ln in enumerate(lines) if not ln.strip() and any(x.strip() for x in lines[:i]) and any(x.strip() for x in lines[i:])]
+    at = min(gaps, key=lambda i: abs(i - len(lines) / 2), default=len(lines))
+    return "\n".join([*lines[:at], *add, "", *lines[at:]])
 
 
 def _runs(chars: list[dict[str, Any]], ids: set[int]) -> list[str]:
@@ -663,41 +695,48 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
     import pdfplumber
 
     out: list[str] = []
+    seen: set[tuple[Any, ...]] = set()  # turned lines of the pages before
     prev: dict[str, Any] | None = None  # last table of the previous page: header + column x positions
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for n, page in enumerate(pdf.pages[: len(pypdf_pages)]):
             if n:
                 pdf.pages[n - 1].close()  # frees its characters and lines; the next page needs only `prev`
-            angles = Counter(_angle(c) for c in page.chars if c["text"].strip())
+            letters = [c for c in page.chars if c["text"].strip()]
+            angles = Counter(_angle(c) for c in letters if not _mirrored(c))
             most = max(angles, key=angles.__getitem__, default=0)
-            if most in (90, 180, 270) and angles[most] > angles.total() / 2:  # the page lies on its side: read it from there
+            if most in (90, 180, 270) and angles[most] > len(letters) / 2:  # the page lies on its side: read it from there
                 page.close()
                 page = pdf.pages[n] = _set_upright(page, most)
-            scan = _is_scan(page, page.extract_words())
-            turned, unsafe = _take_turned(page)
-            unknown = _mark_unread(page) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
+            else:
+                most = 0
+            if _is_scan(page, page.extract_words()):
+                scans.append(n + 1)
+            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
+            found = sorted(page.find_tables(LINES), key=lambda t: t.bbox[1])
+            turned, unsafe = _take_turned(page, found)
+            unknown = _mark_unread(page, found) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
             if unknown:
                 unread.append(n + 1)
-            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
             tables, words = [], page.extract_words()
-            if scan:
-                scans.append(n + 1)
-            for t in sorted(page.find_tables(LINES), key=lambda t: t.bbox[1]):
+            for t in found:
                 raw = t.extract()
-                placed = _turned_in_cells(t, raw, turned)
+                here = [ln for ln in turned if ln["cell"] and found[ln["cell"][0]] is t]
+                for ln in here:
+                    _, i, k = ln["cell"]
+                    raw[i][k] = f"{raw[i][k] or ''}\n{ln['text']}".strip()
                 rows = _table_rows(raw, _spans_down(t))
                 if len(rows) < 2 or len(rows[0]) < 2:
                     continue  # a single ruled box (callout) is running text
                 if any(t.bbox[1] < (w["top"] + w["bottom"]) / 2 < t.bbox[3] and (w["x0"] > t.bbox[2] or w["x1"] < t.bbox[0]) for w in words):
                     continue  # text beside the boxes (only the label column is ruled): as a table that text would be lost
-                turned = [ln for ln in turned if id(ln) not in placed]
+                turned = [ln for ln in turned if ln not in here]
                 cols = [round(c[0]) for c in t.rows[0].cells if c is not None]
                 tables.append((t.bbox, rows, cols, _differ(_look(page, t.rows[0]), _look(page, t.rows[1]), len(rows[0]) == 2)))
             if not tables:
                 runs = _column_runs(page)
-                own = unknown or any(marked_up) or angles.total() > angles[0] or _has_form_text(page)  # what pypdf does not know or leaves out
-                text = _columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page)
-                out.append(text + _turned_text(turned))
+                own = unknown or any(marked_up) or most or _has_form_text(page) or len(letters) > angles[0] or any(c["adv"] < 0 for c in letters)  # what pypdf does not know or leaves out
+                text = _columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page, bool(own))
+                out.append(_with_turned(text, turned, seen))
                 prev = None
                 continue
             parts: list[str] = []
@@ -722,12 +761,13 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
             if below.strip():
                 parts.append(below)
                 prev = None  # running text after the table: the next page's table is a new one
-            out.append("\n".join(parts) + _turned_text(turned))
+            out.append(_with_turned("\n".join(parts), turned, seen))
     return [re.sub("\ufffd(?: ?\ufffd)+", "\ufffd", t) for t in out]
 
 
 def _has_form_text(page: Any) -> bool:
-    """Is there text in a form object (footers, drawings, placed pages)? pypdf's layout mode skips those without notice."""
+    """Is there text in a form object (footers, drawings, placed pages)? pypdf's layout mode skips those without notice.
+    shortcut: text cut off by the box of its form is read too; pdfminer gives that box wrong, and no visible text may get lost."""
     from pdfminer.layout import LTChar, LTFigure
 
     todo = [o for o in page.layout if isinstance(o, LTFigure)]
@@ -741,20 +781,20 @@ def _has_form_text(page: Any) -> bool:
 
 
 def _all_text(pypdf_page: Any) -> str:
-    """Page without pdfplumber: the layout text, but plain text when the page has form objects (see _has_form_text)."""
-    try:
-        objects = pypdf_page["/Resources"]["/XObject"]
-        forms = any(objects[k]["/Subtype"] == "/Form" for k in objects)
-    except KeyError:
-        forms = False
-    return (pypdf_page.extract_text() or "") if forms else _pdf_page_text(pypdf_page)
+    """Page without pdfplumber: the layout text, below it the lines only the plain text has (form objects, see _has_form_text)."""
+    text = _pdf_page_text(pypdf_page)
+    have = re.sub(r"\W+", "", text)
+    more = [ln for ln in (pypdf_page.extract_text() or "").splitlines() if (s := re.sub(r"\W+", "", ln)) and s not in have]
+    return "\n".join([text, "", *more]) if more else text
 
 
-def _whole_words(pypdf_page: Any, page: Any) -> str:
+def _whole_words(pypdf_page: Any, page: Any, own: bool) -> str:
     """Page without tables or columns: pypdf's layout text can tear words apart ("Betriebsst örung"), pdfplumber's words can
-    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf."""
+    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf.
+    own: pypdf lacks something of this page; the words are found once more with a gap that suits small letters."""
     plain = set(re.findall(r"[^\W_]{2,}", pypdf_page.extract_text() or ""))
-    texts = [_pdf_page_text(pypdf_page), _band_text(page, 0, page.height)]
+    texts = [_band_text(page, 0, page.height)]
+    texts = [*texts, _band_text(page, 0, page.height, gap=0.15)] if own else [_pdf_page_text(pypdf_page), *texts]
     return min((t for t in texts if t.strip()), default="", key=lambda t: sum(w not in plain for w in re.findall(r"[^\W_]{2,}", t)))
 
 
@@ -838,14 +878,14 @@ def _columns_text(page: Any, runs: list[tuple[float, float, float]]) -> str:
     return "\n\n".join(parts)
 
 
-def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None) -> str:
+def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None, gap: float | None = None) -> str:
     """Text of a horizontal band as layout text for _layout_md: words placed at column x / median character width (a gap
     below 0.6 × font height is one space), lines by word top (± 3 pt), a blank line where the gap exceeds 1.5 × the usual
     line pitch (paragraph break), as in pypdf's layout mode."""
     if bottom - top < 1:
         return ""
     band = page.crop((left, max(0.0, top), page.width if right is None else right, min(page.height, bottom)))
-    words = band.extract_words()
+    words = band.extract_words(x_tolerance_ratio=gap)  # None: a gap of 3 pt
     if not words:
         return ""
     widths = sorted((c["x1"] - c["x0"]) for c in page.chars if c.get("text", " ").strip()) or [5.0]
