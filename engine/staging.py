@@ -293,6 +293,11 @@ def check_conflict(a: dict[str, str], b: dict[str, str]) -> tuple[dict[str, Any]
     """Verification cascade → (verdict, verifier). Rules give precise numeric evidence; the LLM (temp 0.0, strict JSON)
     judges non-numeric contradictions and is only trusted when the two rules share real topical vocabulary."""
     rules = _rule_conflict(a["text"], b["text"])
+    # LLM-only verdicts need numeric context or very strong topical overlap: without that the model is not asked, its reply would be dropped
+    ov = topical_overlap(a["text"], b["text"])
+    counts = ov >= 0.70 or (ov >= 0.30 and bool(quantities(a["text"]).keys() & quantities(b["text"]).keys()))
+    if not rules["has_conflict"] and not counts:
+        return rules, "skipped"
     llm: dict[str, Any] | None = None
     if OLLAMA.llm_model():
         prompt = (
@@ -314,10 +319,7 @@ def check_conflict(a: dict[str, str], b: dict[str, str]) -> tuple[dict[str, Any]
     if rules["has_conflict"]:
         return rules, "llm+rules" if llm and llm["has_conflict"] else "rules"
     if llm and llm["has_conflict"]:
-        ov = topical_overlap(a["text"], b["text"])
-        shared_unit = bool(quantities(a["text"]).keys() & quantities(b["text"]).keys())
-        if (shared_unit and ov >= 0.30) or ov >= 0.70:  # LLM-only verdicts need numeric context or very strong topical overlap
-            return llm, "llm"
+        return llm, "llm"
     return {"has_conflict": False, "severity": "Medium", "explanation": "", "conflicting_quote": ""}, "llm" if llm else "rules"
 
 
