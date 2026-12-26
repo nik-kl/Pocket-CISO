@@ -244,8 +244,7 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
     for d in db["staged_diffs"]:
         if d["status"] == "pending":
-            for h in d["hunks"]:
-                needed[f"stg:{h['id']}"] = h["newContent"]
+            needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}
     with VECTORS.lock:
         for attempt in range(2):
             eid = HASH_ID if (force_hash or attempt == 1) else EMBEDDER.engine_id()

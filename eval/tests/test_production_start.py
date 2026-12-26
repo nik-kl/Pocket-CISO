@@ -473,12 +473,36 @@ class ProductionStart(unittest.TestCase):
                                        "hunks": [{"id": "h-1", "section": "§1 Boni", "minRole": "L2", "oldChunkId": None, "oldDocName": None, "oldSection": None, "oldContent": None, "newContent": "Boni betragen 10 Prozent."}],
                                        "removedChunkIds": [], "conflicts": [{"id": "cf-1", "chunkId": "chk-v1", "docName": "Vorstand_Boni.md", "section": "§1 Boni", "quote": secret,
                                                                              "message": "Konflikt", "similarity": 0.9, "severity": "high", "status": "open", "ticketId": None}]})
+            # both roles see this notice, only L3 the section it points to
+            db["staged_diffs"][-1]["hunks"].append({**db["staged_diffs"][-1]["hunks"][0], "id": "h-2", "minRole": "L3"})
+            db["staged_diffs"][-1]["conflicts"] += [{**db["staged_diffs"][-1]["conflicts"][0], "id": f"cf-{h}", "kind": "downgrade", "chunkId": "", "quote": "L2", "hunkId": h} for h in ("h-1", "h-2")]
+            db["staged_diffs"][-1] |= {"base": "2" * 64, "baseDocs": ["Boni_Regel.md"]}
+            # a version that only drops the section above: no hunks, L3 must see it to decide on it
+            db["staged_diffs"].append({**db["staged_diffs"][-1], "id": "diff-t2", "docName": "Vorstand_Boni.md", "hunks": [], "conflicts": [], "removedChunkIds": ["chk-v1"]})
+            # L3 has decided that a draft L2 may read replaces a document L2 may not
+            db["staged_diffs"].append({**db["staged_diffs"][0], "id": "diff-t3", "author": "admin@company.at (L2)", "docName": "Boni_v2.md", "replacesDoc": "Vorstand_Boni.md", "submitterRole": "L3", "replacement": "replaces", "similarDocs": ["Vorstand_Boni.md"],
+                                       "ownBeside": ["Vorstand_Boni.md"], "summary": "7 entfallen", "hunks": [], "removedChunkIds": ["chk-v1"], "submitted": {"minRole": "L2", "partial": False, "sections": [{"id": "h-1", "section": "§1", "content": "Text"}]},
+                                       "conflicts": [{**db["staged_diffs"][0]["conflicts"][0], "id": "cf-3", "kind": "downgrade", "chunkId": "", "quote": "L3 → L2", "minRole": "L3"}]})
             path.write_text(json.dumps(db), encoding="utf-8")
             self.assertEqual(post({"action": "create_sync_ticket", "diffId": "diff-t1", "conflictId": "cf-1"}, l3)[0], 200)
             req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {l2}"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 snap = json.loads(r.read())
-            self.assertEqual([d["id"] for d in snap["diffs"]], ["diff-t1"])  # control: L2 sees the pending diff
+            self.assertEqual([d["id"] for d in snap["diffs"]], ["diff-t1", "diff-t3"])  # control: L2 sees the pending diff
+            req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {l3}"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                full = json.loads(r.read())["diffs"]
+            self.assertEqual([d["id"] for d in full], ["diff-t1", "diff-t2", "diff-t3"])
+            points = lambda d: {c["id"]: c.get("hunkId") for c in d["conflicts"] if c.get("kind")}  # noqa: E731
+            self.assertEqual(points(full[0]), {"cf-h-1": "h-1", "cf-h-2": "h-2"})
+            self.assertEqual(points(snap["diffs"][0]), {"cf-h-1": "h-1", "cf-h-2": None})
+            self.assertEqual([("base" in d, "baseDocs" in d) for d in (full[0], snap["diffs"][0])], [(True, True), (False, False)])
+            self.assertEqual((full[2]["similarDocs"], full[2]["replacement"], full[2]["replacesDoc"], "submitted" in full[2]), (["Vorstand_Boni.md"], "replaces", "Vorstand_Boni.md", False))
+            decided = snap["diffs"][1]
+            self.assertEqual((decided["replacesDoc"], decided["removedChunkIds"], decided["conflicts"], decided["summary"]), (None, [], [], "1 Abschnitt(e) eingereicht"))
+            self.assertEqual([(h["id"], h["newContent"], h["oldContent"]) for h in decided["hunks"]], [("h-1", "Text", None)])  # as submitted
+            self.assertFalse({"submitted", "similarDocs", "replacement", "ownBeside", "submitterRole"} & set(decided))
+            self.assertNotIn("Vorstand_Boni", json.dumps(decided, ensure_ascii=False))
             self.assertNotIn("40 Prozent", json.dumps(snap, ensure_ascii=False))
             self.assertEqual(snap["tickets"], [])  # the ticket names a document L2 may not see
 

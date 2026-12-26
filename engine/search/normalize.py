@@ -47,6 +47,27 @@ SENT_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ0-9„\"(])")
 # Abbreviations after which a period does not end a sentence ("z. B.", "bzw.", "Art. 33", "max. 90 Tage", "e.g.").
 ABBREV = frozenset("z b bzw ca inkl exkl nr art abs max min mind ggf evtl vgl u a d h e g i s etc usw sog zzgl gem lt str dr st vs no "
                    "approx incl resp cf fig sec bspw ff".split())
+MONTH_ABBREV = "jan feb mar apr jun jul aug sep sept okt oct nov dez dec".split()  # "5. Okt. 2026": only after a number
+MONTHS = (r"(?:Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|January|February|"
+          r"March|May|June|July|October|December)\b")
+_ORDINAL = re.compile(r"\b\d{1,2}\.$")
+_NEW_SENTENCE = re.compile(r"(?:Der|Die|Das|Den|Dem|Ein|Eine|Er|Sie|Es|Wir|Ich|Man|Dies\w*|W(?:er|as|ann|o|ie|elche\w*)|The|A|It|This|They|We|Wh\w+|How)\b")
+_BEFORE_ORDINAL = re.compile(r"\b(?:der|die|das|dem|den|des|im|am|vom|zum|zur|beim|ins|jede[mnrs]?)\s+\d{1,2}\.$", re.I)
+
+
+def is_month_abbrev(before: str) -> bool:
+    return bool(re.search(r"\d\.?\s+(?:" + "|".join(MONTH_ABBREV) + r")\.$", before, re.I))
+
+
+def rules_version(*files: str) -> str:
+    """Changes with the code of the given modules: what they computed and stored before is computed again."""
+    return hashlib.sha256(b"".join(Path(f).read_bytes() for f in files)).hexdigest()[:12]
+
+
+def is_ordinal(before: str, after: str) -> bool:
+    """"31." + "Dezember", "im 3." + "Quartal": the full stop belongs to the number, the sentence goes on."""
+    return bool(_ORDINAL.search(before) and (re.match(MONTHS + r"|(?:" + "|".join(m.capitalize() for m in MONTH_ABBREV) + r")\b", after)
+                                             or (_BEFORE_ORDINAL.search(before) and not _NEW_SENTENCE.match(after))))
 
 
 def split_sentences(text: str) -> list[str]:
@@ -56,10 +77,15 @@ def split_sentences(text: str) -> list[str]:
         return [s for p in pieces for s in split_sentences(p)]
     out: list[str] = []
     start = 0
+    last_cell = text.rfind(" | ") if text.startswith("Tabelle [") else -1  # a full stop inside a table row does not end the row
     for m in SENT_BREAK.finditer(text):
-        before = text[max(start, m.start() - 40) : m.start()]  # both checks look at the last word only
+        before = text[max(start, m.start() - 40) : m.start()]  # all checks look at the last word only
+        if text.startswith("(Fußnote: ", m.end()):  # the import puts a note after a stop only where the sentence goes on ("inkl.", "31.")
+            continue
+        if m.start() <= last_cell or is_ordinal(before, text[m.end() : m.end() + 12]):
+            continue
         word = re.search(r"([A-Za-zÄÖÜäöüß]+)\.$", before)
-        if word and (word.group(1).lower() in ABBREV or len(word.group(1)) == 1):
+        if word and (word.group(1).lower() in ABBREV or len(word.group(1)) == 1 or is_month_abbrev(before)):
             continue
         if re.search(r"(?:^|[:|]\s*)\d{1,3}\.$", before):  # enumeration "Action: 1. Host …"
             continue

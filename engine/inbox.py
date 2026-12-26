@@ -12,7 +12,7 @@ from .config import (
 from .ingest.isolated import parse_upload
 from .ingest.parse import ALLOWED_EXT, safe_doc_name
 from .llm import engine_label
-from .staging import name_words, same_series, stage_document
+from .staging import drop_stale_connector_drafts, same_series, stage_document, stale_connector_draft
 from .store import append_audit, authorize, locked_db, read_db
 
 
@@ -30,8 +30,9 @@ def _inbox_files() -> list[Path]:
     )
 
 
-def _remember_ingested(file: str, digest: str) -> None:
+def _remember_ingested(file: str, digest: str, doc_name: str) -> None:
     with locked_db() as db:
+        drop_stale_connector_drafts(db, doc_name)
         db["meta"].setdefault("ingestedFiles", {})[file] = digest
 
 
@@ -39,6 +40,7 @@ def _remember_failed(file: str, digest: str, error: str) -> str:
     """The file itself is the problem: remembered with its hash and audited once, tried again only after it changes."""
     with locked_db() as db:
         db["meta"].setdefault("failedFiles", {})[file] = {"sha256": digest, "error": error}
+        db["meta"].get("ingestedFiles", {}).pop(file, None)
         append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", file, "FAILED", error)
     return error
 
@@ -47,7 +49,7 @@ def _inbox_role(db: dict[str, Any], doc_name: str) -> str:
     """L3 when the file name belongs to an L3 document (live or pending): its new version keeps that role."""
     l3 = {c["docName"] for c in db["live_chunks"] if c["minRole"] == "L3"}
     l3 |= {d["docName"] for d in db["staged_diffs"] if d["status"] == "pending" and any(h["minRole"] == "L3" for h in d["hunks"])}
-    return "L3" if any(same_series(n, doc_name) or name_words(n) == name_words(doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
+    return "L3" if any(same_series(n, doc_name) for n in l3) else CONNECTOR_ACTOR["role"]
 
 
 def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
@@ -60,9 +62,11 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
     digest = f"size:{size}" if big else hashlib.sha256(data).hexdigest()
 
     db = read_db()
-    if db["meta"].get("ingestedFiles", {}).get(name) == digest:
+    # a draft of this file compared with a live version that is gone: compared again; a rejected one is no longer pending and stays away
+    refresh = any(stale_connector_draft(d, doc_name, db["live_chunks"]) for d in db["staged_diffs"])
+    if not refresh and db["meta"].get("ingestedFiles", {}).get(name) == digest:
         return "skipped", "unverändert seit dem letzten Sync"
-    if any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
+    if not refresh and any(d["status"] == "pending" and d["docName"] == doc_name for d in db["staged_diffs"]):
         return "skipped", "bereits in der Staging-Queue"
     known = db["meta"].get("failedFiles", {}).get(name)
     if known and known["sha256"] == digest:
@@ -89,7 +93,7 @@ def _ingest_file(path: Path, trigger: str) -> tuple[str, Any]:
                     with locked_db() as db:
                         append_audit(db, CONNECTOR_ACTOR["email"], CONNECTOR_ACTOR["role"], "INBOX_FAILED", name, "FAILED", e.error)
             return "failed", e.error
-        _remember_ingested(name, digest)
+        _remember_ingested(name, digest, doc_name)
         return "skipped", "identisch mit der Live-Version"
     return "staged", result["diff"]
 

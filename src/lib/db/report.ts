@@ -14,22 +14,41 @@ const oldRole = (h: DiffHunk) => (h.oldMinRole === undefined && h.oldChunkId ? "
 // nobody chose the L2 of a new document from the inbox: until the CISO decides, only L3 reads it
 const undecided = (d: StagedDiff, h: DiffHunk) => d.author === CONNECTOR_AUTHOR && !h.oldMinRole && !h.oldChunkId;
 
+// after a decision L2 sees the draft as it was submitted: missing sections or numbers would tell of hidden text
+function asSubmitted(d: StagedDiff, hunks: DiffHunk[]): Partial<StagedDiff> {
+  if (!d.ownBeside || !d.submitted) return d.submitterRole === "L3" ? { summary: `${hunks.length} Abschnitt(e) sichtbar` } : {};
+  // the text of an L3 author may stay hidden since it replaces a hidden one: then nothing of it is shown
+  const own = /^\S+ \(L2\)/.test(d.author);
+  const sections = canRead("L2", d.submitted.minRole) && (own || (d.author !== CONNECTOR_AUTHOR && hunks.length === d.hunks.length)) ? d.submitted.sections : [];
+  return {
+    hunks: sections.map((s) => ({ id: s.id, section: s.section, minRole: d.submitted!.minRole, oldChunkId: null, oldDocName: null, oldSection: null, oldContent: null, newContent: s.content })),
+    removedChunkIds: [], replacesDoc: null, summary: `${sections.length} Abschnitt(e) eingereicht`,
+  };
+}
+
 export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backend">> {
   return transact((db) => {
     const a = actorFor(db, token);
     const user = db.users.find((u) => u.role === a.role)!;
     const priv = ROLE_RANK[a.role] >= ROLE_RANK.L2;
+    // a version that only drops sections has no hunks: L3 decides on it, L2 sees it when it may read one of them
+    const onlyRemoves = new Set(db.staged_diffs.filter((d) => !d.hunks.length && (a.role === "L3" ||
+      db.live_chunks.some((c) => d.removedChunkIds?.includes(c.id) && canRead(a.role, c.minRole)))).map((d) => d.id));
     const visibleDiffs = priv
       ? db.staged_diffs
         .map((d) => {
           const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, undecided(d, h) ? "L3" : oldRole(h)));
           const conflicts = d.conflicts.filter((c) => {
             const target = db.live_chunks.find((chunk) => chunk.id === c.chunkId)?.minRole;
-            return !!c.kind || canRead(a.role, c.minRole ?? target ?? "L3", target); // a replaced target keeps its role
-          });
-          return { ...d, hunks, conflicts };
+            return (!!c.kind && !c.minRole) || canRead(a.role, c.minRole ?? target ?? "L3", target); // a replaced target keeps its role
+          }).map((c) => (hunks.some((h) => h.id === c.hunkId) ? c : { ...c, hunkId: undefined })); // a hidden section is not named
+          if (a.role === "L3") return { ...d, hunks, conflicts, submitted: undefined };
+          // the base, the similar documents and what L3 decided and compared may tell of sections above the reader's role
+          const removedChunkIds = (d.removedChunkIds ?? []).filter((id) => db.live_chunks.some((c) => c.id === id && canRead(a.role, c.minRole)));
+          const replacesDoc = db.live_chunks.some((c) => c.docName === d.replacesDoc && canRead(a.role, c.minRole)) ? d.replacesDoc : null;
+          return { ...d, hunks, conflicts, removedChunkIds, replacesDoc, ...asSubmitted(d, hunks), base: undefined, baseDocs: undefined, submitted: undefined, similarDocs: undefined, replacement: undefined, ownBeside: undefined, submitterRole: undefined };
         })
-        .filter((d) => d.hunks.length > 0)
+        .filter((d) => d.hunks.length > 0 || (onlyRemoves.has(d.id) && (a.role === "L3" || !d.summary.endsWith("eingereicht"))))
       : null;
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },

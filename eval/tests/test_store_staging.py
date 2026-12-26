@@ -10,7 +10,7 @@ import unittest
 import httpx
 from unittest import mock
 
-from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, token
+from helpers import ROOT, SECRET, fresh_db, rag, split_sentences, decide, token
 from engine import store
 from engine.config import CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DB_PATH, INBOX_DIR
 
@@ -90,7 +90,8 @@ class Approval(unittest.TestCase):
     def test_full_upload_lists_and_removes_dropped_clauses(self) -> None:
         text = "## §1 Zweck\nDiese Richtlinie regelt Backups.\n\n## §2 Fristen\nBackups werden stündlich erstellt.\n"
         out = rag.stage_document(token("L2"), doc_name="Backup_Richtlinie_v2.md", text=text, min_role="L2")
-        removed = out["diff"]["removedChunkIds"]
+        self.assertEqual(out["diff"]["removedChunkIds"], [])  # nothing until L3 says so
+        removed = decide(out["diff"]["id"], "Backup_Richtlinie.md")["removedChunkIds"]
         live = {c["id"]: c for c in rag.read_db()["live_chunks"]}
         self.assertEqual([live[i]["section"] for i in removed], ["§3 Aufbewahrung"])
         rag.approve_diff(token("L3"), out["diff"]["id"])
@@ -103,6 +104,7 @@ class Approval(unittest.TestCase):
             diff = rag.stage_document(token("L2"), doc_name=name, text=body, min_role="L2")["diff"]
             self.assertEqual((diff["replacesDoc"], diff["removedChunkIds"]), (None, []), name)  # nothing aligned or removed
             self.assertEqual(diff["conflicts"][0]["kind"], "draft")
+        decide(diff["id"])
         with self.assertRaises(rag.ApiError) as ctx:  # never approved without an override reason
             rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual(ctx.exception.code, "CONFLICT_UNRESOLVED")
@@ -134,7 +136,7 @@ class RoleChanges(unittest.TestCase):
         rag.approve_diff(token("L3"), self.stage("Werkstatt_v1.md", self.DOC, role)["id"])
 
     def stage(self, name: str, text: str, role: str, who: str = "L3") -> dict:
-        return rag.stage_document(token(who), doc_name=name, text=text, min_role=role)["diff"]
+        return rag.stage_document(token(who), doc_name=name, text=text, min_role=role, replaces="Werkstatt_v1.md" if name == "Werkstatt_v2.md" else None)["diff"]
 
     def roles(self) -> list[str]:
         return [c["minRole"] for c in rag.read_db()["live_chunks"]]
@@ -168,7 +170,9 @@ class RoleChanges(unittest.TestCase):
     def test_inbox_keeps_the_role_of_the_replaced_document(self) -> None:
         self.live("L1")
         diff = rag.stage_document(None, doc_name="Werkstatt_v2.md", text=self.DOC.replace("Karte", "Ausweis"), min_role="L2",
-                                  as_actor={"email": "auto-connector@watched_inbox", "role": "L2"}, connector={"file": "Werkstatt_v2.md", "sha256": "0" * 64, "trigger": "t"})["diff"]
+                                  as_actor={"email": "auto-connector@watched_inbox", "role": "L2"}, connector={"file": "Werkstatt_v2.md", "sha256": "0" * 64, "trigger": "t"}, author=CONNECTOR_AUTHOR)["diff"]
+        self.assertEqual({h["minRole"] for h in diff["hunks"]}, {"L2"})
+        diff = decide(diff["id"], "Werkstatt_v1.md")
         self.assertEqual([(h["minRole"], h["oldMinRole"]) for h in diff["hunks"]], [("L1", "L1")])
 
 
@@ -208,11 +212,14 @@ class FirstImport(unittest.TestCase):
     def test_two_drafts_of_the_same_new_document_do_not_both_go_live(self) -> None:
         a = self.stage("Besucher.md", "## §1 Empfang\nBesucher melden sich am Empfang an.\n")
         b = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n")
-        time.sleep(0.002)  # staging and approval in the same millisecond would look simultaneous
         rag.approve_diff(token("L3"), a)
         with self.assertRaises(rag.ApiError) as ctx:
             rag.approve_diff(token("L3"), b, override=True, override_reason="Beide freigeben")
-        self.assertEqual(ctx.exception.code, "STALE_DIFF")
+        self.assertEqual(ctx.exception.code, "NAME_TAKEN")
+        with self.assertRaises(rag.ApiError) as ctx:
+            decide(b)
+        self.assertEqual(ctx.exception.code, "NAME_TAKEN")
+        self.assertEqual(decide(b, "Besucher.md")["replacesDoc"], "Besucher.md")
         again = self.stage("Besucher.md", "## §1 Empfang\nBesucher werden am Tor abgeholt.\n\n## §2 Ausweis\nBesucher tragen einen Ausweis.\n")
         rag.approve_diff(token("L3"), again)  # staged again: a new version that replaces the first
         self.assertEqual(sorted(c["section"] for c in rag.read_db()["live_chunks"]), ["§1 Empfang", "§2 Ausweis"])
@@ -252,7 +259,6 @@ class FirstImport(unittest.TestCase):
         rag.sync_watched_inbox(token("L2"))
         diffs = {d["docName"]: d for d in rag.read_db()["staged_diffs"]}
         self.assertEqual({n: d["hunks"][0]["minRole"] for n, d in diffs.items()}, {"Vorstandsregel_v2.md": "L3", "Besucher.md": "L2"})
-        self.assertEqual(diffs["Vorstandsregel_v2.md"]["replacesDoc"], "Vorstandsregel_v1.md")
 
     def test_inbox_keeps_the_role_of_a_document_with_a_general_name(self) -> None:
         old = "## §1 Besuch\nBesucher tragen einen Ausweis.\n"
