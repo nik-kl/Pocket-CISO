@@ -708,8 +708,9 @@ def _docx_paragraph_line(p: Any, styles: _DocxStyles, numbers: _DocxNumbers) -> 
     if style == "Title":
         return f"# {txt}"
     if style.startswith("Heading"):
-        number = numbers.heading(p, int(re.sub(r"\D", "", style) or 1))
-        return f"## {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"## {number} {txt}"
+        depth = int(re.sub(r"\D", "", style) or 1)
+        number, mark = numbers.heading(p, depth), "#" * min(depth + 1, 6)
+        return f"{mark} {txt}" if not number or re.match(r"§|\d+[.)\s]", txt) else f"{mark} {number} {txt}"
     numbers.count(p)
     ppr = [x.pPr for x in (p, *styles.chain(p)[:1]) if x.pPr is not None]
     if "List" in style or any(x.numPr is not None for x in ppr):  # bullet or number set by hand or by the style
