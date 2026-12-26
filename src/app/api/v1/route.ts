@@ -1,14 +1,13 @@
 // Unified REST gateway. GET = state snapshot, POST = { action, ...payload } (JSON) or multipart (stage_file).
 //
-// Hybrid resilience: query / stage / sync_inbox / approve are first proxied to the Python FastAPI + Ollama backend
-// (PYTHON_BACKEND_URL, default http://127.0.0.1:8000). If it is not running, the identical action is served by the
-// local TypeScript engine in src/lib/db/, so the UI works out-of-the-box with or without Python/Ollama.
-// Authentication, tickets (create/resolve), reject, audit export and snapshots always run locally (same JSON DB, shared via file lock).
+// Documents (stage, sync_inbox, decide_replacement, approve) are the Python engine's alone (PYTHON_BACKEND_URL, default
+// http://127.0.0.1:8000); while it is off they answer 503 ENGINE_OFFLINE. Questions then get search hits from src/lib/db/search.ts.
+// Authentication, tickets (create/resolve), reject, withdraw, audit export and snapshots always run locally (same JSON DB, shared via file lock).
 import http from "node:http";
 import https from "node:https";
 import { NextResponse, type NextRequest } from "next/server";
 import * as db from "@/lib/db";
-import { FALLBACK_BACKEND, type BackendStatus, type Role } from "@/lib/mock-store";
+import { FALLBACK_BACKEND, type BackendStatus } from "@/lib/mock-store";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -200,7 +199,7 @@ const configurationReply = (error: unknown): NextResponse | null => {
 
 /**
  * Try the Python backend. Returns a response when Python handled the request (success or authoritative error),
- * or null when the caller should use the local engine.
+ * or null when it is not running (or, with `retryLocal`, did not answer).
  * `retryLocal`: whether a timeout / 5xx may be re-served locally (safe for read-only queries only).
  */
 async function viaPython(path: string, init: RequestInit, timeoutMs: number, retryLocal: boolean): Promise<NextResponse | null> {
@@ -223,6 +222,9 @@ async function viaPython(path: string, init: RequestInit, timeoutMs: number, ret
   if (!body || typeof body.ok !== "boolean") return reply({ ok: false, status: 502, code: "PYTHON_BAD_RESPONSE", error: "Ungültige Antwort des Python-Backends." }, "python");
   return reply({ ...(body as { ok: boolean }), status: r.status } as { ok: boolean; status: number }, "python");
 }
+
+// Submitting, deciding and approving need the Python engine: one set of rules, not two that can differ.
+const engineOff = () => reply({ ok: false, status: 503, code: "ENGINE_OFFLINE", error: "Die KI-Engine ist nicht erreichbar. Lesen und Suchen geht weiter, Einreichen und Freigeben erst wieder, wenn sie läuft." });
 
 const jsonInit = (token: string | null, body: unknown): RequestInit => ({
   method: "POST",
@@ -264,19 +266,7 @@ async function stageFile(form: FormData, token: string | null): Promise<NextResp
   fwd.set("docName", String(form.get("docName") ?? "Eingefuegter_Text.md"));
   for (const [k, v] of [["minRole", minRole], ["replaces", replaces], ["title", title], ["author", author]] as const) if (v) fwd.set(k, v);
 
-  const proxied = await viaPython("/stage-file", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fwd }, STAGE_TIMEOUT_MS, false);
-  if (proxied) return proxied;
-
-  // Local engine: plain-text formats only (PDF/DOCX parsing lives in the Python backend).
-  let content = text;
-  let docName = String(form.get("docName") ?? "Eingefuegter_Text.md");
-  if (isFile) {
-    docName = db.safeDocName(file.name.replace(/\\/g, "/").split("/").pop()!);
-    if (!/\.(md|txt)$/i.test(docName))
-      return reply({ ok: false, status: 415, code: "NEEDS_PYTHON", error: "PDF/DOCX-Parsing benötigt das Python-Backend (python -m engine.api). Offline werden .md und .txt unterstützt." });
-    content = await file.text();
-  }
-  return reply(await db.stageDocument(token, { docName, title, text: content, minRole: minRole as Role, replaces: replaces || null, author: author || undefined }));
+  return (await viaPython("/stage-file", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fwd }, STAGE_TIMEOUT_MS, false)) ?? engineOff();
 }
 
 /* ── POST ── */
@@ -337,22 +327,19 @@ export async function POST(req: NextRequest) {
 
       case "stage_policy": {
         const payload = { title: s("title"), targetDoc: s("targetDoc"), newText: s("newText"), minRole: s("minRole") };
-        return (await viaPython("/stage-file", jsonInit(token, payload), STAGE_TIMEOUT_MS, false)) ?? reply(await db.stagePolicy(token, payload));
+        return (await viaPython("/stage-file", jsonInit(token, payload), STAGE_TIMEOUT_MS, false)) ?? engineOff();
       }
 
       case "sync_inbox":
-        return (await viaPython("/sync-inbox", jsonInit(token, {}), SYNC_TIMEOUT_MS, false)) ?? reply(await db.syncWatchedInbox(token));
+        return (await viaPython("/sync-inbox", jsonInit(token, {}), SYNC_TIMEOUT_MS, false)) ?? engineOff();
 
       case "approve":
-        return (
-          (await viaPython(`/approve/${encodeURIComponent(s("diffId"))}`, jsonInit(token, { override: body.override === true, overrideReason: s("overrideReason"), minRole: s("minRole") }), APPROVE_TIMEOUT_MS, false)) ??
-          reply(await db.approveDiff(token, s("diffId"), body.override === true, s("overrideReason"), s("minRole")))
-        );
+        return (await viaPython(`/approve/${encodeURIComponent(s("diffId"))}`, jsonInit(token, { override: body.override === true, overrideReason: s("overrideReason"), minRole: s("minRole") }), APPROVE_TIMEOUT_MS, false)) ?? engineOff();
 
       case "decide_replacement": {
         const beside = Array.isArray(body.beside) ? body.beside.filter((x): x is string => typeof x === "string") : [];
         const payload = { replaces: s("replaces"), beside };
-        return (await viaPython(`/decide-replacement/${encodeURIComponent(s("diffId"))}`, jsonInit(token, payload), APPROVE_TIMEOUT_MS, false)) ?? reply(await db.decideReplacement(token, s("diffId"), payload.replaces, beside));
+        return (await viaPython(`/decide-replacement/${encodeURIComponent(s("diffId"))}`, jsonInit(token, payload), APPROVE_TIMEOUT_MS, false)) ?? engineOff();
       }
 
       default: return reply({ ok: false, status: 400, code: "UNKNOWN_ACTION", error: "Unbekannte Aktion." });

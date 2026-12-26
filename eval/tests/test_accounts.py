@@ -1,4 +1,4 @@
-"""Personal accounts: commands of engine/accounts.py and the checks both engines share (gateway part: test_production_start.py)."""
+"""Personal accounts: commands of engine/accounts.py and the checks Python and Node share (gateway part: test_production_start.py)."""
 from __future__ import annotations
 
 import base64

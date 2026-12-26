@@ -8,7 +8,7 @@ Unternehmens beantwortet – nur aus freigegebenen Dokumenten, mit wörtlichem Z
 rechtsverbindliche Freigabe.
 
 **Architektur in fünf Zeilen.**
-1. Next.js-Gateway (Login, Rollen, Rate-Limits) vor einer Python-Engine (FastAPI); fällt Python aus, übernimmt eine einfachere TypeScript-Engine.
+1. Next.js-Gateway (Login, Rollen, Rate-Limits) vor einer Python-Engine (FastAPI); fällt Python aus, bleiben Lesen, Stichwortsuche, Tickets und Export; Importe und Freigaben warten.
 2. Import: PDF/DOCX/MD/TXT → Abschnitte → Staging mit Diff, Konflikt- und Injection-Prüfung → Freigabe durch L3 (CISO).
 3. Suche: BM25 und Einbettungen (bge-m3), zusammengeführt, je Rolle vorgefiltert; Stufe 1 zeigt Fundstellen in < 0,1 s.
 4. Antwort: ein Modellaufruf auf höchstens 8 Textstellen, danach Prüfungen im Code (Zitat wörtlich, Zahlen, Verneinung, Rollen) und ein Prüfaufruf.

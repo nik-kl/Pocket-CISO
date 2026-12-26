@@ -22,7 +22,7 @@ export interface Meta {
   failedFiles?: Record<string, { sha256: string; error: string }>; // watched_inbox files that failed on their own content
   auditAnchor?: string; // HMAC(secret, count|headHash): makes truncating the audit tail detectable without the secret
   passwordMarks?: Partial<Record<Role, { mark: string; since: number }>>; // scrypt of the role password; a session issued before `since` has ended
-  revokedTokens?: Record<string, number>; // SHA-256 of a logged-out token → its expiry (ms); read by both engines
+  revokedTokens?: Record<string, number>; // SHA-256 of a logged-out token → its expiry (ms); read by Python and Node
   unknownLoginAt?: number; // last failed login without a known account
   anchorBroken?: string; // set when an append found anchor and head apart: the anchor is no longer re-signed
 }
@@ -78,7 +78,6 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.POCKE
 export const DEMO_MODE = !IS_PRODUCTION && (process.env.POCKET_CISO_DEMO === "1" || process.env.POCKET_CISO_DEMO_MODE === "1");
 
 export const sha256 = (s: string) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
-export const uid = (prefix: string) => `${prefix}-${crypto.randomBytes(4).toString("hex")}`;
 export const nowIso = () => new Date().toISOString();
 export const ago = (hours: number) => new Date(Date.now() - hours * 3600 * 1000).toISOString();
 
