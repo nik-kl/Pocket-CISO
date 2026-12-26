@@ -427,6 +427,24 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual(seen(first["ticket"]["id"], *again["ticket"]["receipts"], 5, None), [])  # neither the number nor the stored hash opens it
             self.assertEqual(seen(other["receipt"])[0]["reply"], None)
             self.assertEqual(post({"action": "ticket_replies", "receipts": "x"})[1]["replies"], [])
+            signed_in = post({"action": "create_ticket", "question": "Wer hat den Tresorcode?", "reason": "LOW_CONFIDENCE"}, l2)[1]
+            self.assertEqual((signed_in.get("receipt"), "receipts" in signed_in["ticket"]), (None, False))  # else it is readable in this browser after logging out
+
+    def test_a_version_that_only_drops_sections_counts_as_reviewed(self) -> None:
+        with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
+            l3 = post({"action": "authenticate", "role": "L3", "password": ev.PASSWORDS["L3"]})[1]["token"]
+            inbox = data.parent / "inbox"
+            inbox.mkdir(exist_ok=True)
+            stay = "## §1 Zweck\nDiese Ordnung gilt im gesamten Betrieb.\n"
+            for text in (stay + "## §2 Hunde\nHunde sind im Lager verboten.\n", stay):
+                (inbox / "Ordnung.md").write_text(text, encoding="utf-8")
+                [draft] = post({"action": "sync_inbox"}, l3)[1]["report"]["staged"]
+                self.assertEqual(post({"action": "approve", "diffId": draft["diffId"]}, l3)[0], 200)
+            req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {l3}"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                snap = json.loads(r.read())
+            [chunk] = snap["chunks"]
+            self.assertGreater(snap["lastReviews"]["Ordnung.md"], chunk["updatedAt"])
 
     def test_documents_imported_together_are_checked_at_approval_and_get_their_role(self) -> None:
         with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
@@ -495,12 +513,13 @@ class ProductionStart(unittest.TestCase):
                 req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {token}"} if token else {})
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return json.loads(r.read())
-            released = snapshot(tok["L3"])["lastReviews"][name]
-            self.assertEqual(released, snapshot(tok["L3"])["chunks"][0]["updatedAt"])
+            before = snapshot(tok["L3"])
+            released, written = before["lastReviews"][name], before["chunks"][0]["updatedAt"]
+            self.assertGreaterEqual(released, written)  # the time of the approval entry, milliseconds after the text
             self.assertEqual([post({"action": "review", "docName": n}, t)[0] for n, t in ((name, None), (name, tok["L2"]), ("Fehlt.md", tok["L3"]), (name, tok["L3"]))], [403, 403, 404, 200])
             after = snapshot(tok["L3"])
             self.assertGreater(after["lastReviews"][name], released)
-            self.assertEqual((after["integrity"]["valid"], after["chunks"][0]["updatedAt"]), (True, released))  # confirmed, not released again
+            self.assertEqual((after["integrity"]["valid"], after["chunks"][0]["updatedAt"]), (True, written))  # confirmed, not released again
             self.assertEqual((snapshot(tok["L2"])["lastReviews"], snapshot(None)["lastReviews"]), ({}, None))  # an L3 document is not named
 
             reason = "Ersatzlos gestrichen; alte Fassung " + "0" * 64  # free text that looks like a record

@@ -82,11 +82,11 @@ export function reviewDocument(token: string | null, docName: string): Promise<R
   });
 }
 
-/** Per document the last time somebody released a section of it or confirmed it. */
+/** Per document the last time somebody released a version of it (also one that only drops sections) or confirmed it. */
 export function lastReviews(db: Db, chunks: LiveChunk[]): Record<string, string> {
   const last = new Map<string, string>();
   const see = (name: string, at: string) => { if (at > (last.get(name) ?? "")) last.set(name, at); };
   for (const c of chunks) see(c.docName, c.updatedAt);
-  for (const e of db.audit_logs) if (e.action === "DOCUMENT_REVIEWED" && last.has(e.target)) see(e.target, e.timestamp);
+  for (const e of db.audit_logs) if ((e.action === "DOCUMENT_REVIEWED" || e.action === "APPROVED_AND_MERGED") && last.has(e.target)) see(e.target, e.timestamp);
   return Object.fromEntries(last);
 }
