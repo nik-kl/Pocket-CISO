@@ -16,12 +16,14 @@ interface Props {
   engine: boolean; // the Python engine runs: only then documents can be submitted, decided and approved
 }
 
+const authorName = (author: string) => (author.startsWith("Auto-Connector") ? "Eingangsordner" : author);
+
 // Toast text for a watched-inbox scan.
 function syncMessage(r: SyncReport): string {
   const parts: string[] = [];
   if (r.staged.length) {
     const conflicts = r.staged.reduce((n, x) => n + x.conflicts, 0);
-    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen: ${r.staged.map((x) => x.file).join(", ")} (${conflicts} Konflikt${conflicts === 1 ? "" : "e"})`);
+    parts.push(`${r.staged.length} Dokument${r.staged.length === 1 ? "" : "e"} eingelesen${r.staged.length === 1 ? `: ${r.staged[0].file}` : ""}${conflicts ? `, ${conflicts} Konflikt${conflicts === 1 ? "" : "e"}` : ""}`);
   }
   if (r.failed.length) parts.push(`${r.failed.length} fehlgeschlagen — ${r.failed[0].file}: ${r.failed[0].error}`);
   return parts.length ? parts.join(" · ") : "Eingangsordner geprüft, keine neuen oder geänderten Dateien";
@@ -68,6 +70,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
 
   const canApprove = session.role === "L3";
   const pending = diffs.filter((d) => d.status === "pending");
+  const elsewhere = (snap?.pendingCount ?? 0) - pending.length; // L2 does not see new documents from the inbox
   const rejected = diffs.filter((d) => d.status === "rejected");
   // A conflict only counts as handled once its Sync-Ticket is resolved (the server enforces the same rule).
   const openConflicts = selected?.conflicts.filter((c) => c.status === "open" || !c.ticketResolved) ?? [];
@@ -147,8 +150,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden md:flex-row">
-      <aside className="max-h-64 shrink-0 space-y-5 overflow-y-auto border-b md:max-h-none md:w-80 md:border-b-0 md:border-r border-line bg-surface/60 p-4">
+    <div className="flex h-full flex-col overflow-hidden lg:flex-row">
+      <aside className="max-h-64 shrink-0 space-y-5 overflow-y-auto border-b lg:max-h-none lg:w-80 lg:border-b-0 lg:border-r border-line bg-surface/60 p-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Wartet auf Freigabe</h2>
@@ -172,7 +175,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             <RefreshCw size={14} className={busy === "sync" ? "animate-spin" : ""} /> Eingangsordner lesen
             <span className="ml-auto font-mono text-[10px] font-normal text-faint">data/inbox/</span>
           </Button>
-          {pending.length === 0 && <div className="rounded-lg border border-dashed border-line-strong p-4 text-center text-xs text-faint">Nichts wartet auf Freigabe.</div>}
+          {pending.length === 0 && !elsewhere && <div className="rounded-lg border border-dashed border-line-strong p-4 text-center text-xs text-faint">Nichts wartet auf Freigabe.</div>}
+          {elsewhere > 0 && <p className="rounded-lg border border-dashed border-line-strong px-3 py-2 text-xs leading-5 text-faint">{pending.length ? "Dazu " : ""}{elsewhere === 1 ? "1 Dokument, das" : `${elsewhere} Dokumente, die`} nur der CISO sieht, bis er entschieden hat, wer sie lesen darf.</p>}
           {pending.map((d) => (
             <QueueItem key={d.id} diff={d} active={d.id === selected?.id} onClick={() => setSelectedId(d.id)} />
           ))}
@@ -193,8 +197,8 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             <div className="animate-fade-in max-w-5xl space-y-6 p-4 md:p-8" key={selected.id}>
               <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
                 <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-5 py-4">
-                  <FileDiff size={16} className="text-brand-fg" />
-                  <h2 className="font-mono text-sm font-semibold text-fg">{selected.docName}</h2>
+                  <FileDiff size={16} className="shrink-0 text-brand-fg" />
+                  <h2 className="min-w-0 break-all font-mono text-sm font-semibold text-fg">{selected.docName}</h2>
                   <StatusBadge status={selected.status} />
                 </div>
                 <p className="px-5 pt-4 text-sm leading-6 text-muted">{selected.summary}</p>
@@ -214,7 +218,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                       </dd>
                     </div>
                   ) : <Meta label="Ersetzt" value={selected.replacesDoc ?? "nichts, neues Dokument"} mono />}
-                  <Meta label="Eingereicht von" value={selected.author} />
+                  <Meta label="Eingereicht von" value={authorName(selected.author)} />
                   <Meta label="Eingereicht am" value={formatTime(selected.uploadedAt)} />
                   <Meta label="SHA-256" value={shortHash(selected.sha256)} mono />
                 </dl>
@@ -270,7 +274,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                   {selected.removedChunkIds!.map((id) => {
                     const old = snap?.chunks.find((c) => c.id === id);
                     return (
-                      <p key={id} className="text-[13px] text-muted">
+                      <p key={id} className="text-[13px] text-muted [overflow-wrap:anywhere]">
                         <span className="font-mono text-bad-fg">− {old ? `${old.docName} ${old.section}` : id}</span>
                         {old && <span className="block pl-4 text-faint">{old.content.slice(0, 220)}{old.content.length > 220 ? "…" : ""}</span>}
                       </p>
@@ -329,12 +333,12 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs">
                     {canApprove && undecided ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
+                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><AlertTriangle size={12} className="shrink-0" /> Bitte oben entscheiden: neue Fassung oder eigenes Dokument.</span>
                     ) : !canApprove ? (
-                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
+                      <span className="inline-flex items-center gap-1.5 text-warn-fg"><Lock size={12} className="shrink-0" /> Nur lesen: Freigeben und ablehnen darf der CISO.</span>
                     ) : openConflicts.length ? (
                       <span className="inline-flex items-center gap-1.5 text-warn-fg">
-                        <AlertTriangle size={12} /> {openConflicts.length === 1 ? "1 offener Konflikt" : `${openConflicts.length} offene Konflikte`}: Aufgabe anlegen und erledigen oder trotzdem freigeben.
+                        <AlertTriangle size={12} className="shrink-0" /> {openConflicts.length === 1 ? "1 offener Konflikt" : `${openConflicts.length} offene Konflikte`}: Aufgabe anlegen und erledigen oder trotzdem freigeben.
                       </span>
                     ) : selected.conflicts.length ? (
                       <span className="inline-flex items-center gap-1.5 text-ok-fg"><Check size={12} /> Alle Konflikte erledigt.</span>
@@ -637,7 +641,7 @@ function QueueItem({ diff, active, onClick }: { diff: StagedDiff; active: boolea
       className={`w-full rounded-lg border p-3.5 text-left transition-colors ${active ? "border-line-strong bg-raised" : "border-line bg-canvas hover:border-line-strong hover:bg-raised/50"}`}
     >
       <div className="truncate font-mono text-[13px] font-medium text-fg">{diff.docName}</div>
-      <div className="mt-1 truncate text-[11px] text-faint">{diff.author}</div>
+      <div className="mt-1 truncate text-[11px] text-faint">{authorName(diff.author)}</div>
       <div className="font-mono text-[11px] text-faint">{formatTime(diff.uploadedAt)}</div>
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         <StatusBadge status={diff.status} />
@@ -668,15 +672,15 @@ function ConflictCallout({
       <table className="w-full border-t border-line text-xs">
         <tbody className="divide-y divide-line">
           <tr>
-            <th scope="row" className="w-44 bg-canvas/50 px-4 py-2.5 text-left align-top font-medium text-faint">Neuer Text</th>
-            <td className="px-4 py-2.5 text-fg">
+            <th scope="row" className="w-28 bg-canvas/50 sm:w-44 px-4 py-2.5 text-left align-top font-medium text-faint">Neuer Text</th>
+            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
               <span className="block font-mono text-[11px] text-ok-fg">{stagedFile}</span>
               {stagedRule}
             </td>
           </tr>
           <tr>
             <th scope="row" className="bg-canvas/50 px-4 py-2.5 text-left align-top font-medium text-faint">Gültiger Text</th>
-            <td className="px-4 py-2.5 text-fg">
+            <td className="px-4 py-2.5 text-fg [overflow-wrap:anywhere]">
               <span className="block font-mono text-[11px] text-bad-fg">{c.docName}, {c.section.split(" ")[0]}</span>
               {c.quote}
             </td>
@@ -734,9 +738,9 @@ function DiffBlock({ hunk: h, docName }: { hunk: DiffHunk; docName: string }) {
   const { oldSegs, newSegs } = hasOld ? wordDiff(h.oldContent!, h.newContent) : { oldSegs: [], newSegs: [{ text: h.newContent, changed: false }] };
   return (
     <div className="overflow-hidden rounded-lg border border-line font-mono text-sm shadow-card">
-      <div className="flex items-center justify-between gap-4 border-b border-line bg-surface px-4 py-2 text-xs text-muted">
-        <span className="truncate">{h.section}</span>
-        <span className="shrink-0 text-faint">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line bg-surface px-4 py-2 text-xs text-muted">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{h.section}</span>
+        <span className="min-w-0 break-all text-faint">
           {h.oldDocName ?? "neu"} <span className="text-line-strong">→</span> {docName}
         </span>
       </div>
@@ -763,7 +767,7 @@ function DiffRow({ kind, segs, meta }: { kind: "old" | "new"; segs: Seg[]; meta:
             </span>
           ))}
         </p>
-        <p className="mt-0.5 text-[10px] text-faint">{meta}</p>
+        <p className="mt-0.5 break-all text-[10px] text-faint">{meta}</p>
       </div>
     </div>
   );

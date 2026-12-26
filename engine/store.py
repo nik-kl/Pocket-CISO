@@ -97,7 +97,7 @@ def read_db() -> dict[str, Any]:
     except FileNotFoundError:
         if not DEMO_MODE and ((DATA_DIR / ".db-initialized").exists() or VEC_PATH.exists()):  # marker: src/lib/db/store.ts
             raise ApiError(503, "DB_MISSING", "Datenbank fehlt, obwohl der Datenordner schon benutzt wurde — Datenordner prüfen oder Sicherung einspielen.")
-        raise ApiError(503, "DB_NOT_READY", "Datenbank noch nicht initialisiert — Web-App einmal öffnen (GET /api/v1).")
+        raise ApiError(503, "DB_NOT_READY", "Es gibt noch keine Datenbank. Sie entsteht beim ersten Start: zuerst `npm run serve`.")
     except ValueError:  # no JSON or no UTF-8
         raise ApiError(500, "DB_CORRUPT", "pocket-ciso-db.json ist beschädigt.")
     if "meta" not in db or "live_chunks" not in db:

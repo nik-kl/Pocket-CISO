@@ -1,10 +1,8 @@
 #!/bin/sh
-# Engine and gateway together in production mode with the values from .env. If one of them ends, the other is stopped too:
+# `npm run serve`: engine and gateway together in production mode. If one of them ends, the other is stopped too:
 # launchd (docs/OPERATIONS.md, section 6) then starts both again.
 cd "$(dirname "$0")/.." || exit 1
 set -a
-env_file="${POCKET_CISO_ENV_FILE:-./.env}"  # the tests must not touch the real data
-if [ -f "$env_file" ]; then . "$env_file" || exit 1; fi
 POCKET_CISO_ENV=production
 PORT="${PORT:-3000}"
 ENGINE_PORT="${ENGINE_PORT:-8000}"

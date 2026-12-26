@@ -19,13 +19,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 import engine as rag
-from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, OLLAMA_BASE_URL
+from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, INBOX_DIR, OLLAMA_BASE_URL
 from engine.model_queue import QUEUE
 from engine.store import actor_for, locked_db
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if "WATCHED_INBOX_DIR" not in os.environ:  # the folder the screen tells people to use
+        INBOX_DIR.mkdir(parents=True, exist_ok=True)
     stop = rag.start_inbox_watcher()  # only runs with AUTO_SYNC=1
     yield
     if stop:
@@ -121,7 +123,7 @@ def service_status() -> dict:
     return {
         "ok": True, "status": "db_error" if db_error else "config_error" if missing else "ok", "service": "pocket-ciso-rag", "version": rag.VERSION, "python": True,
         **({"error": " ".join(errors)} if errors else {}),
-        "dbReady": db is not None,
+        "dbReady": db is not None, "accounts": len(db.get("accounts", [])) if db else 0,
         "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or [],
                    "missingModels": missing},
         "engineMode": rag.engine_label(), "vectorCount": rag.VECTORS.count(), "vectorEngine": rag.VECTORS.engine,

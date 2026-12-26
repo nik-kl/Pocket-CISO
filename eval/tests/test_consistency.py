@@ -140,6 +140,26 @@ class Values(unittest.TestCase):
         self.assertEqual(base("730 days"), base("24 months"))
         self.assertNotEqual(base("364 Tage"), base("1 Jahr"))
 
+    def test_two_documents_differ_in_number_date_and_version_without_a_conflict(self) -> None:
+        head = "Dokument-Nr.: NWL-ISMS-RL-{} | Version: {} | Stand: {} | Verantwortlich: IT-Leitung | Klassifizierung: INTERN."
+        self.assertFalse(staging._rule_conflict(head.format("004", "1.4", "10.06.2025"), head.format("012", "2.3", "8 April 2024"))["has_conflict"])
+        self.assertFalse(staging._rule_conflict("Diese Richtlinie ersetzt Version 1.3 (§ 9 Zugriff).", "Diese Richtlinie ersetzt Version 3.1 (§ 12 Zugriff).")["has_conflict"])
+        for text, x, y in (("Die Regel steht in Kapitel {} zum Zugriff.", "4", "7"), ("Siehe Abschnitt {} Zugriff.", "4.2", "5.1"), ("Zugriff nach Nr. {} der Liste.", "4", "9"),
+                           ("Die Richtlinie gilt ab {}.", "1. Mai", "8. Juni"), ("Die Richtlinie gilt seit {}.", "2024", "2025"), ("See page {} of the access policy.", "3", "5"),
+                           ("Die Richtlinie RL-{} regelt Zugriffe.", "12", "14"), ("Diese Richtlinie folgt ISO {}.", "27001", "22301")):
+            self.assertFalse(staging._rule_conflict(text.format(x), text.format(y))["has_conflict"], text)
+
+    def test_a_number_without_a_unit_is_compared_by_the_word_beside_it(self) -> None:
+        for text, x, y, word in (("Webdienste nutzen mindestens TLS {} zur Verschlüsselung.", "1.2", "1.3", "TLS"), ("Datenträger werden mit AES-{} verschlüsselt.", "128", "256", "AES"),
+                                 ("Die Freigabe erteilen {} Personen gemeinsam.", "2", "3", "Personen"), ("Shared rooms are released by {} persons together.", "2", "3", "persons"),
+                                 ("Die PIN der Karte ist {}-stellig.", "12", "14", ""), ("Erlaubt sind {} aktive Sitzungen je Konto.", "3", "5", "Sitzungen"),
+                                 ("Der Serverraum gehört zu Stufe {}.", "2", "3", "Stufe"), ("Kundendaten gehören zur Klasse {}.", "1", "2", "Klasse"), ("Anzahl der Prüfer: {}", "2", "4", "Prüfer"),
+                                 ("Die Freigabe erteilen {} Personen innerhalb von 3 Tagen.", "2", "4", "Personen")):
+            out = staging._rule_conflict(text.format(x), text.format(y))
+            self.assertTrue(out["has_conflict"], text)
+            self.assertIn(f"neu {x} ↔ bestehend {y} ({word}", out["explanation"])
+        self.assertFalse(staging._rule_conflict("Die Freigabe erteilen 2 Personen.", "Die Freigabe erteilen 2 Personen und 1 Prüfer.")["has_conflict"])
+
     def test_import_and_question_know_the_same_units(self) -> None:
         for a, b in (("Accounts are locked after 24 hours of inactivity.", "Accounts are locked after 48 hours of inactivity."),
                      ("Konten werden nach 24 h Inaktivität gesperrt.", "Konten werden nach 48 Stunden Inaktivität gesperrt.")):
@@ -296,6 +316,12 @@ class NewVersion(unittest.TestCase):
         rag.approve_diff(token("L3"), diff["id"])
         self.assertEqual([(c["docName"], c["content"]) for c in rag.read_db()["live_chunks"]],
                          [("Mail_v2.md", "Mails bleiben 3 Tage."), ("Mail_v2.md", "Mails liegen in Wien."), ("Mail.md", "Mails bleiben 3 Tage.")])  # one draft replaces one document
+
+    def test_an_unreachable_inbox_is_not_an_empty_one(self) -> None:
+        fresh_db([])
+        with mock.patch.object(inbox, "INBOX_DIR", inbox.INBOX_DIR / "getrennt" / "laufwerk"), self.assertRaises(rag.ApiError) as ctx:
+            rag.sync_watched_inbox(token("L2"))
+        self.assertEqual(ctx.exception.code, "INBOX_MISSING")
 
     def test_a_stale_inbox_draft_is_compared_again_and_a_rejected_one_is_not(self) -> None:
         fresh_db([("Mail.md", "§1 Zugang", "L1", "Der Zugang ist frei.")])

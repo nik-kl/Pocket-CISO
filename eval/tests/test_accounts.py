@@ -4,8 +4,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
+import subprocess
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
 import helpers
 import engine as rag
@@ -17,6 +21,28 @@ from engine.store import accounts_hash, accounts_intact, actor_for, locked_db
 def session(role: str, email: str) -> str:
     payload = f"{role}.{int(time.time() * 1000) + 8 * 3600 * 1000 + 5}.{base64.urlsafe_b64encode(email.encode()).decode().rstrip('=')}"
     return f"{payload}.{hmac.new(helpers.SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()}"
+
+
+class EnvFile(unittest.TestCase):
+    def run_env(self, text: str | None, **env: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "env"
+            if text is not None:
+                file.write_text(text, encoding="utf-8")
+            clean = {k: v for k, v in os.environ.items() if not k.startswith("POCKET_CISO")}
+            return subprocess.run(["sh", str(Path(__file__).parents[2] / "scripts/env.sh"), "sh", "-c", 'echo "$POCKET_CISO_DATA_DIR|$LLM_MODEL"'],
+                                  env={**clean, "POCKET_CISO_ENV_FILE": str(file), **env}, capture_output=True, text=True)
+
+    def test_values_come_from_the_file_unless_already_set(self) -> None:
+        text = "POCKET_CISO_DATA_DIR=/echt\nLLM_MODEL='a b'\n"
+        self.assertEqual(self.run_env(text).stdout, "/echt|a b\n")
+        self.assertEqual(self.run_env(text, POCKET_CISO_DATA_DIR="/kopie mit 'Leer$zeichen").stdout, "/kopie mit 'Leer$zeichen|a b\n")
+
+    def test_no_file_or_placeholders_stop_the_command(self) -> None:
+        for text, hint in ((None, "npm run setup"), ("POCKET_CISO_SECRET=<hier eintragen>\n", "Platzhalter")):
+            r = self.run_env(text)
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertIn(hint, r.stderr)
 
 
 class Accounts(unittest.TestCase):
