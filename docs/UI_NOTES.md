@@ -4,6 +4,10 @@ Die Sperre der UI ist seit dem 25.12.2026 aufgehoben. Hier steht, wo sie auf neu
 Geprüft am 14.12.2026 mit Headless-Chromium gegen `next start` (Produktionsmodus, Build von `engine-v3`).
 Screenshots: [`docs/ui-shots/`](ui-shots/) – nur erfundene Inhalte (leere Test-DB, erzeugtes „Grosses_Handbuch.md“).
 
+Am 26.12.2026 zusätzlich mit WebKitGTK 2.52 (die Engine hinter Safari, aber nicht Safari selbst) bei 1360 und 390 px
+geprüft, ohne Sprachmodell: Anmeldung, Einreichen, Freigabe, neue Fassung, Frage, alte Fassungen, Zurückziehen, Bericht.
+Nicht geprüft: echtes Safari auf macOS und iOS, der Ausdruck selbst.
+
 **Stand 25.12.2026, erledigt:** 202 ist ein Hinweis, die Freigabeliste lädt alle 15 s nach (Abschnitt 1); `DB_MISSING`/`DB_CORRUPT` zeigen den Text der
 Antwort (5); Überlast (6); alte Fassungen (7); Entwürfe ohne geänderte Abschnitte (8). Beispielfragen, Demo-Passwörter und Zurücksetzen erscheinen nur
 im Demo-Modus (`snapshot.demo`). Entfernt, weil es nicht stimmte: OIDC-Gruppen, Jira-Versand, erfundene Zeilennummern und Fortschrittsschritte.

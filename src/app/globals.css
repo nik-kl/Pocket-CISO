@@ -81,6 +81,11 @@ body {
   scrollbar-color: var(--line-strong) transparent;
 }
 
+/* Safari on iPhone and iPad zooms into a field with smaller text and stays zoomed. */
+@media (pointer: coarse) {
+  input, select, textarea { font-size: 16px; }
+}
+
 @keyframes slide-in-right {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }

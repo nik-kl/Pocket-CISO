@@ -237,7 +237,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
             )}
           </div>
         </div>
-        <div role="tablist" className="flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
+        <div role="tablist" className="flex flex-wrap gap-x-6 gap-y-3 whitespace-nowrap border-b border-line">
           {tabBtn("chunks", "Gültige Dokumente", documentCount)}
           {tabBtn("audit", "Aufgaben & Audit-Log", privileged ? openTickets : undefined)}
           {isCiso && tabBtn("answers", "Freigegebene Antworten", staleAnswers || undefined)}
@@ -285,17 +285,16 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                             <button aria-expanded={open} className="flex items-center gap-1.5 text-left">
                               {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />} {name}
                             </button>
-                          </td>
-                          <td className={`${td} text-muted`}>{sections.length === 1 ? "1 Abschnitt" : `${sections.length} Abschnitte`}</td>
-                          <td className={td}>{[...new Set(sections.map((c) => c.minRole))].sort().map((r) => <Badge key={r} tone={roleTone(r)} className="mr-1">{r}</Badge>)}</td>
-                          <td className={td}>
                             {isCiso && open && (
-                              <div className="flex flex-wrap gap-2">
+                              <div className="mt-2 flex flex-wrap gap-2 font-sans">
                                 <Button variant="outline" disabled={busy} onClick={(e) => { e.stopPropagation(); void confirmReview(name); }}><CheckCircle2 size={13} /> Geprüft, gilt weiter</Button>
                                 <Button variant="outline" onClick={(e) => { e.stopPropagation(); setReason(""); setWithdraw(name); }}><Archive size={13} /> Zurückziehen …</Button>
                               </div>
                             )}
                           </td>
+                          <td className={`${td} text-muted`}>{sections.length === 1 ? "1 Abschnitt" : `${sections.length} Abschnitte`}</td>
+                          <td className={td}>{[...new Set(sections.map((c) => c.minRole))].sort().map((r) => <Badge key={r} tone={roleTone(r)} className="mr-1">{r}</Badge>)}</td>
+                          <td className={td} />
                           <td className={`${td} whitespace-nowrap text-muted`}>
                             {formatTime(sections[0].updatedAt)}
                             {last && last > sections[0].updatedAt && formatTime(last) !== formatTime(sections[0].updatedAt) && !query.trim() && <div className="text-faint">geprüft {formatTime(last)}</div>}
@@ -654,7 +653,7 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
     <div id="nis2-print-root" role="dialog" aria-modal="true" aria-label="Audit-Bericht" className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
       <style>{PRINT_CSS}</style>
       <div className="mx-auto max-w-4xl overflow-hidden rounded-xl bg-white text-zinc-900 shadow-pop print:max-w-none print:rounded-none print:shadow-none">
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-6 py-3 print:hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3 sm:px-6 print:hidden">
           <span className="text-sm font-semibold">Audit-Bericht · Vorschau</span>
           <div className="flex items-center gap-2">
             <Button onClick={() => window.print()}><Printer size={14} /> Drucken / Als PDF speichern</Button>
@@ -662,14 +661,14 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
           </div>
         </div>
 
-        <div className="space-y-6 px-8 py-8 text-[13px] leading-6">
-          <header className="flex items-start justify-between gap-6 border-b-2 border-zinc-900 pb-4">
+        <div className="space-y-6 px-4 py-8 text-[13px] sm:px-8 leading-6">
+          <header className="flex flex-col items-start justify-between gap-6 border-b-2 sm:flex-row print:flex-row border-zinc-900 pb-4">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Pocket CISO · Richtlinien im eigenen Haus</div>
               <h1 className="mt-1 text-2xl font-semibold tracking-tight">Audit-Bericht</h1>
               <p className="text-zinc-600">Nachweis über Richtlinienstand und Integrität des Audit Trails (NIS-2 Art. 21 · ISO/IEC 27001 A.5)</p>
             </div>
-            <dl className="shrink-0 space-y-0.5 text-right text-[11px] text-zinc-600">
+            <dl className="shrink-0 space-y-0.5 text-[11px] sm:text-right print:text-right text-zinc-600">
               <div>Erstellt: <span className="font-mono text-zinc-900">{formatTime(report.generatedAt)}</span></div>
               <div>Von: <span className="font-mono text-zinc-900">{report.generatedBy.email} ({report.generatedBy.role})</span></div>
               <div>Collection: <span className="font-mono text-zinc-900">{report.collection} · v{report.liveVersion}</span></div>
@@ -708,7 +707,7 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
 
           <section className="space-y-1.5">
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500">Aktive Richtlinien (SHA-256)</h2>
-            <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-md border border-zinc-300 text-[11px]">
+            <div className="overflow-x-auto print:overflow-visible"><table className="w-full border-separate border-spacing-0 overflow-hidden rounded-md border border-zinc-300 text-[11px]">
               <thead><tr><th className={sheetTh}>Dokument</th><th className={sheetTh}>Abschnitt</th><th className={sheetTh}>Min.</th><th className={sheetTh}>SHA-256</th></tr></thead>
               <tbody>
                 {report.activePolicies.map((p) => (
@@ -720,12 +719,12 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </section>
 
           <section className="nis2-keep space-y-1.5">
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500">Letzte CISO-Freigaben</h2>
-            <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-md border border-zinc-300 text-[11px]">
+            <div className="overflow-x-auto print:overflow-visible"><table className="w-full border-separate border-spacing-0 overflow-hidden rounded-md border border-zinc-300 text-[11px]">
               <thead><tr><th className={sheetTh}>Zeitpunkt</th><th className={sheetTh}>Dokument</th><th className={sheetTh}>Freigegeben durch</th><th className={sheetTh}>Konfliktbehandlung</th><th className={sheetTh}>Audit-Hash</th></tr></thead>
               <tbody>
                 {approvals.length === 0 && <tr><td colSpan={5} className="px-2.5 py-4 text-center text-zinc-500">Noch keine Freigaben im Audit Trail.</td></tr>}
@@ -739,7 +738,7 @@ function AttestationSheet({ report, onClose }: { report: AuditReport; onClose: (
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </section>
 
           <footer className="nis2-keep grid gap-6 border-t border-zinc-300 pt-5 sm:grid-cols-2">

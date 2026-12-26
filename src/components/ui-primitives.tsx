@@ -65,7 +65,7 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
       <div
-        className={`animate-fade-in max-h-[90vh] w-full overflow-y-auto rounded-xl border border-line bg-canvas shadow-pop ${wide ? "max-w-xl" : "max-w-md"}`}
+        className={`animate-fade-in max-h-[90dvh] w-full overflow-y-auto rounded-xl border border-line bg-canvas shadow-pop ${wide ? "max-w-xl" : "max-w-md"}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
@@ -172,7 +172,7 @@ export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () =>
   const Icon = toast.tone === "ok" ? CheckCircle2 : toast.tone === "bad" ? XCircle : ShieldAlert;
   const color = toast.tone === "ok" ? "text-ok-fg" : toast.tone === "bad" ? "text-bad-fg" : "text-brand-fg";
   return (
-    <div role="status" className="animate-fade-in fixed right-5 top-16 z-[60] flex max-w-sm items-start gap-2.5 rounded-xl border border-line bg-canvas px-4 py-3 text-[13px] text-fg shadow-pop">
+    <div role="status" className="pointer-events-none animate-fade-in fixed right-4 top-16 z-[60] flex max-w-[min(24rem,calc(100vw-2rem))] items-start gap-2.5 rounded-xl border border-line bg-canvas px-4 py-3 text-[13px] text-fg shadow-pop">
       <Icon size={16} className={`mt-0.5 shrink-0 ${color}`} />
       <span className="leading-5">{toast.text}</span>
     </div>
