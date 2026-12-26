@@ -1338,3 +1338,42 @@ class NothingGetsLost(unittest.TestCase):
             c.doForm("foot")
 
         self.assertIn("Stand: April 2031", self.text(self.read(draw)))
+
+    def test_a_turned_margin_tab_is_no_heading(self) -> None:
+        def draw(c) -> None:
+            for k in range(6):
+                c.drawString(60, 700 - 40 * k, f"Regel {'ABCDEF'[k]} gilt im ganzen Haus.")
+            self.turned(c, 30, 300, 90, "7 Entsorgung")
+
+        split = self.read(draw)
+        self.assertEqual({c["section"] for c in split.chunks}, {"\u00a71 Zutritt"})
+        self.assertIn("7 Entsorgung", self.text(split))
+
+    def test_a_turned_stamp_on_two_pages_stays_on_both(self) -> None:
+        def page(stamp: bool):
+            def draw(c) -> None:
+                c.drawString(60, 700, "Diese Regel gilt im ganzen Haus.")
+                if stamp:
+                    self.turned(c, 30, 300, 90, "Aufgehoben")
+            return draw
+
+        self.assertEqual(self.text(self.read(*(page(n in (1, 3)) for n in range(5)))).count("Aufgehoben"), 2)
+
+    def test_spaced_letters_stay_a_word(self) -> None:
+        """One line needs small gaps between its words, another has wide gaps between its letters."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            x = 60.0
+            for word in "Private Kameras sind im Lager nicht erlaubt.".split():
+                c.drawString(x, 700, word)
+                x += stringWidth(word, "Helvetica", 8) + 2.2
+            c.setFont("Helvetica", 11)
+            c.drawString(60, 660, "Frist 24 Stunden", charSpace=2)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
+        self.assertIn("Frist 24 Stunden", text)
