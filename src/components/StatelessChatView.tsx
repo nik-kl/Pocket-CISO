@@ -142,6 +142,11 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                // WebKit: while suggestions are shown, Enter only closes them. A normal submit has emptied the field by then, a picked suggestion has changed it.
+                const field = e.currentTarget, typed = field.value;
+                if (e.key === "Enter" && typed && !e.nativeEvent.isComposing) setTimeout(() => field.value === typed && field.form?.requestSubmit(), 150);
+              }}
               placeholder="Frage zu einer Richtlinie stellen …"
               aria-label="Frage"
               maxLength={500}

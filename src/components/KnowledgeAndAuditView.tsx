@@ -4,7 +4,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, MessageSquareText, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
 import { L1_SESSION, ROLE_RANK, REVIEW_MONTHS, buildTicketPayload, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
-import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { Badge, Button, Modal, RowDetail, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
 import { AnswerEditor, AnswerList, answerTo, type Draft } from "./ApprovedAnswers";
 import { readableChunk } from "@/lib/plain-text";
 
@@ -305,7 +305,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                         {open && [...sections].sort(bySection).map((c) => (
                           <FragmentRow key={c.id} open={expanded === c.id} onToggle={() => setExpanded(expanded === c.id ? null : c.id)} content={c.content} id={c.id}>
                             <td className={td} />
-                            <td className={`${td} text-muted`}>{c.section}</td>
+                            <td className={`${td} text-muted`}><button aria-expanded={expanded === c.id} className="text-left">{c.section}</button></td>
                             <td className={td}><Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></td>
                             <td className={`${td} font-mono text-faint`} title={c.sha256}>{shortHash(c.sha256)}</td>
                             <td className={`${td} text-muted`}>{formatTime(c.updatedAt)}</td>
@@ -342,7 +342,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                 <div className="overflow-x-auto rounded-xl border border-line shadow-card">
                   <table className="w-full border-separate border-spacing-0 text-xs">
                     <thead>
-                      <tr><th className={th}>Nummer</th><th className={th}>Typ</th><th className={th}>Titel</th><th className={th}>Erstellt von</th><th className={th}>Zeitpunkt</th><th className={th}>Status</th></tr>
+                      <tr><th className={th}>Nummer</th><th className={th}>Typ</th><th className={`${th} min-w-48`}>Titel</th><th className={th}>Erstellt von</th><th className={th}>Zeitpunkt</th><th className={th}>Status</th></tr>
                     </thead>
                     <tbody>
                       {tickets.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-faint">Noch keine Aufgaben.</td></tr>}
@@ -350,14 +350,13 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                         <Fragment key={t.id}>
                           <tr
                             onClick={() => setOpenTicket(openTicket === t.id ? null : t.id)}
-                            aria-expanded={openTicket === t.id}
                             className="cursor-pointer hover:bg-raised/40"
                           >
                             <td className={`${td} font-mono font-medium text-fg`}>
-                              <span className="flex items-center gap-1.5">
+                              <button aria-expanded={openTicket === t.id} className="flex items-center gap-1.5">
                                 {openTicket === t.id ? <ChevronDown size={12} className="text-faint" /> : <ChevronRight size={12} className="text-faint" />}
                                 {t.id}
-                              </span>
+                              </button>
                               <div className="pl-[18px] font-normal text-faint">{t.queue}</div>
                             </td>
                             <td className={td}><Badge tone={t.type === "POLICY_SYNC" ? "brand" : "warn"}>{t.type === "POLICY_SYNC" ? "Widerspruch" : t.title.startsWith("Antwort prüfen") ? "Falsche Antwort?" : "Offene Frage"}</Badge></td>
@@ -371,7 +370,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                           </tr>
                           {openTicket === t.id && (
                             <tr>
-                              <td colSpan={6} className="border-b border-line bg-surface px-4 py-4">
+                              <RowDetail span={6}>
                                 <TicketDetail
                                   ticket={t}
                                   demo={!!snap?.demo}
@@ -383,7 +382,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                                   onResolve={() => void resolveTicket(t)}
                                   onAnswer={isCiso && t.type === "KNOWLEDGE_GAP" ? () => setDraft({ ticket: t, old: answerTo(t, snap?.approvedAnswers) }) : undefined}
                                 />
-                              </td>
+                              </RowDetail>
                             </tr>
                           )}
                         </Fragment>
@@ -481,15 +480,15 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
 function FragmentRow({ children, open, onToggle, content, id }: { children: React.ReactNode; open: boolean; onToggle: () => void; content: string; id: string }) {
   return (
     <>
-      <tr onClick={onToggle} className="cursor-pointer hover:bg-raised/40" aria-expanded={open}>
+      <tr onClick={onToggle} className="cursor-pointer hover:bg-raised/40">
         {children}
       </tr>
       {open && (
         <tr>
-          <td colSpan={6} className="border-b border-line bg-surface px-4 py-3">
+          <RowDetail span={6}>
             <div className="mb-1 font-mono text-[10px] text-faint">Kennung {id}</div>
             <p className="max-w-3xl whitespace-pre-line text-[13px] leading-6 text-fg">{readableChunk(content)}</p>
-          </td>
+          </RowDetail>
         </tr>
       )}
     </>
@@ -550,7 +549,7 @@ function OldVersions({ token }: { token: string | null }) {
                 </tr>
                 {open === v.id && (
                   <tr>
-                    <td colSpan={5} className="border-b border-line bg-surface px-4 py-3">
+                    <RowDetail span={5}>
                       {!v.intact ? (
                         <p className="text-[13px] text-bad-fg">Die Datei fehlt oder passt nicht mehr zum Audit-Log (Eintrag {v.auditId}). Ihr Text wird deshalb nicht gezeigt. Bitte aus einer Sicherung wiederherstellen.</p>
                       ) : !texts[v.id] ? (
@@ -568,7 +567,7 @@ function OldVersions({ token }: { token: string | null }) {
                           ))}
                         </div>
                       )}
-                    </td>
+                    </RowDetail>
                   </tr>
                 )}
               </Fragment>

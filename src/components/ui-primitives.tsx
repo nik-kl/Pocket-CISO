@@ -162,6 +162,15 @@ export interface ToastMsg {
   text: string;
 }
 
+/** The opened row of a wide table. Its content stays in view on a phone, only the table behind it scrolls sideways. */
+export function RowDetail({ span, children }: { span: number; children: ReactNode }) {
+  return (
+    <td colSpan={span} className="border-b border-line bg-surface px-4 py-3">
+      <div className="sticky left-4 max-w-[calc(100vw-4.25rem)] md:max-w-[calc(100vw-22.25rem)]">{children}</div>
+    </td>
+  );
+}
+
 export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () => void }) {
   useEffect(() => {
     if (!toast) return;

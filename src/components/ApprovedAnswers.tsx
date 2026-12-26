@@ -3,7 +3,7 @@
 import { Fragment, useState } from "react";
 import { Archive, ChevronDown, ChevronRight, Loader2, MessageSquareText, Pencil, X } from "lucide-react";
 import { ROLE_RANK, callApi, formatTime, questionKey, type ApprovedAnswerView, type LiveChunk, type Role, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
-import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { Badge, Button, Modal, RowDetail, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
 import { readableChunk } from "@/lib/plain-text";
 
 export interface Draft {
@@ -62,7 +62,7 @@ export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & {
       </div>
       <div className="overflow-x-auto rounded-xl border border-line shadow-card">
         <table className="w-full border-separate border-spacing-0 text-xs">
-          <thead><tr><th className={th}>Nummer</th><th className={th}>Frage</th><th className={th}>Lesbar ab</th><th className={th}>Freigegeben</th><th className={th}>Status</th></tr></thead>
+          <thead><tr><th className={th}>Nummer</th><th className={`${th} min-w-48`}>Frage</th><th className={th}>Lesbar ab</th><th className={th}>Freigegeben</th><th className={th}>Status</th></tr></thead>
           <tbody>
             {!list.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-faint">Noch keine freigegebenen Antworten. Offene Fragen stehen unter „Aufgaben &amp; Audit-Log“.</td></tr>}
             {list.map((a) => (
@@ -78,7 +78,7 @@ export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & {
                 </tr>
                 {open === a.id && (
                   <tr>
-                    <td colSpan={5} className="border-b border-line bg-surface px-4 py-3">
+                    <RowDetail span={5}>
                       <div className="max-w-3xl space-y-3 text-[13px] leading-6">
                         {a.questions.length > 1 && <ul className="list-disc pl-5 text-muted">{a.questions.map((q) => <li key={q}>{q}</li>)}</ul>}
                         <p className="whitespace-pre-line break-words text-fg">{a.answer}</p>
@@ -92,7 +92,7 @@ export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & {
                           </div>
                         )}
                       </div>
-                    </td>
+                    </RowDetail>
                   </tr>
                 )}
               </Fragment>
