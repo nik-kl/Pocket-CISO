@@ -735,6 +735,8 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
             unknown = _mark_unread(page, found) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
             if unknown:
                 unread.append(n + 1)
+            plain = set(re.findall(r"[^\W_]+", pypdf_pages[n].extract_text() or ""))
+            _add_blanks(page, plain)
             tables, words = [], page.extract_words()
             for t in found:
                 raw = t.extract()
@@ -753,7 +755,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
             if not tables:
                 runs = _column_runs(page)
                 own = unknown or any(marked_up) or most or _has_form_text(page) or len(letters) > angles[0] or any(c["adv"] < 0 for c in letters)  # what pypdf does not know or leaves out
-                text = _columns_text(page, runs) if runs else _whole_words(pypdf_pages[n], page, bool(own))
+                text = _columns_text(page, runs) if runs else _band_text(page, 0, page.height) if own else _whole_words(pypdf_pages[n], page, plain)
                 out.append(text)
                 aside.append(turned)
                 prev = None
@@ -808,13 +810,9 @@ def _all_text(pypdf_page: Any) -> str:
     return "\n".join([text, "", *more]) if more else text
 
 
-def _whole_words(pypdf_page: Any, page: Any, own: bool) -> str:
+def _whole_words(pypdf_page: Any, page: Any, plain: set[str]) -> str:
     """Page without tables or columns: pypdf's layout text can tear words apart ("Betriebsst örung"), pdfplumber's words can
-    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf.
-    own: pypdf lacks something of this page, its layout text is out."""
-    plain = set(re.findall(r"[^\W_]+", pypdf_page.extract_text() or ""))
-    if own:
-        return _band_text(page, 0, page.height, known=plain)
+    on other fonts. The text with fewer words that the plain extraction does not know wins; a tie keeps pypdf."""
     texts = [_pdf_page_text(pypdf_page), _band_text(page, 0, page.height)]
     return min((t for t in texts if t.strip()), default="", key=lambda t: sum(w not in plain for w in re.findall(r"[^\W_]{2,}", t)))
 
@@ -899,26 +897,31 @@ def _columns_text(page: Any, runs: list[tuple[float, float, float]]) -> str:
     return "\n\n".join(parts)
 
 
-def _small_gaps(lines: list[list[dict[str, Any]]], band: Any, known: set[str]) -> list[list[dict[str, Any]]]:
-    """Files without blank characters: in small print a word gap is below the usual 3 pt, in spaced print the gap of letters above it.
-    Each line takes the words at gaps from 0.15 × font size on if fewer of them are not `known`."""
-    fine: dict[int, list[dict[str, Any]]] = {}
-    for w in band.extract_words(x_tolerance_ratio=0.15):
-        fine.setdefault(round(w["top"]), []).append(w)
+def _add_blanks(page: Any, plain: set[str]) -> None:
+    """Some files (LaTeX) have gaps and no blank characters between words, in small print below the usual 3 pt. A word the plain
+    extraction does not know gets blanks at its gaps if that leaves fewer letters in unknown words. A single letter or digit does not
+    count as known: spaced print stays whole. Between digits a gap below 0.2 × font size is a thin space: 10 000 stays one number."""
+    def strange(text: str) -> int:
+        return sum(len(w) for w in re.findall(r"[^\W_]+", text) if len(w) < 2 or w not in plain)
 
-    def strange(ws: list[dict[str, Any]]) -> int:
-        return sum(p not in known for w in ws for p in re.findall(r"[^\W_]+", w["text"]))
+    blanks: list[dict[str, Any]] = []
+    for w in page.extract_words(return_chars=True):
+        if not strange(w["text"]):
+            continue
+        text, new, last = "", [], None
+        for c in w["chars"]:
+            if last and c["x0"] - last["x1"] >= (0.2 if (last["text"] + c["text"]).isdigit() else 0.15) * c["size"]:
+                new.append({**last, "text": " ", "x0": last["x1"], "x1": c["x0"], "width": c["x0"] - last["x1"]})
+                text += " "
+            text += c["text"]
+            last = c
+        if new and strange(text) < strange(w["text"]):
+            blanks += new
+    if blanks:
+        page.objects["char"] = page.chars + blanks
 
-    letters = lambda ws: sorted("".join(w["text"] for w in ws))  # noqa: E731
-    out = []
-    for ln in lines:
-        rows = {round(w["top"]) for w in ln}
-        other = [w for k in range(min(rows) - 1, max(rows) + 2) for w in fine.get(k, ())]
-        out.append(other if letters(other) == letters(ln) and strange(other) < strange(ln) else ln)
-    return out
 
-
-def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None, known: set[str] | None = None) -> str:
+def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: float | None = None) -> str:
     """Text of a horizontal band as layout text for _layout_md: words placed at column x / median character width (a gap
     below 0.6 × font height is one space), lines by word top (± 3 pt), a blank line where the gap exceeds 1.5 × the usual
     line pitch (paragraph break), as in pypdf's layout mode."""
@@ -931,8 +934,6 @@ def _band_text(page: Any, top: float, bottom: float, left: float = 0.0, right: f
     widths = sorted((c["x1"] - c["x0"]) for c in page.chars if c.get("text", " ").strip()) or [5.0]
     xd = max(widths[len(widths) // 2], 1.0)
     lines = _lines(words)
-    if known is not None:
-        lines = _small_gaps(lines, band, known)
     tops = [ln[0]["top"] for ln in lines]
     gaps = sorted(b - a for a, b in zip(tops, tops[1:]) if b - a > 0)
     pitch = gaps[len(gaps) // 2] if gaps else 12.0

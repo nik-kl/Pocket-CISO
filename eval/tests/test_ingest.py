@@ -1377,3 +1377,58 @@ class NothingGetsLost(unittest.TestCase):
         text = self.text(self.read(draw))
         self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
         self.assertIn("Frist 24 Stunden", text)
+
+    @staticmethod
+    def packed(c, x: float, y: float, line: str, size: float = 8, gap: float = 0.28) -> None:
+        """Text as LaTeX writes it: gaps between the words (gap × font size), no blank characters. "~" is a thin space."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        c.setFont("Helvetica", size)
+        for word in line.split():
+            for n, part in enumerate(word.split("~")):
+                x += 0.167 * size if n else 0
+                c.drawString(x, y, part)
+                x += stringWidth(part, "Helvetica", size)
+            x += gap * size
+        c.setFont("Helvetica", 11)
+
+    def test_small_print_without_blanks(self) -> None:
+        lines = ("Private Kameras sind im Lager nicht erlaubt.", "Die Meldung nach ISO27001 erfolgt binnen 24 Stunden an Stufe 3.",
+                 "Der Betrag von 10~000 Euro gilt bei 30 % Verzug.", "Endgeraeteverschluesselung ist Pflicht.")
+
+        def prose(c) -> None:
+            for n, line in enumerate(lines):
+                self.packed(c, 60, 700 - 10 * n, line)
+
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Art der Meldung"), (210, 600, "Frist der Meldung"), (60, 570, "Verlust eines Ausweises"), (210, 570, "24 Stunden am Tag")):
+                self.packed(c, x, y, t)
+            self.packed(c, 60, 500, "Unter der Tabelle steht noch ein Satz.")
+
+        def columns(c) -> None:
+            for n in range(8):
+                self.packed(c, 60, 700 - 10 * n, f"Regel {'ABCDEFGH'[n]} gilt im Lager und am Tor")
+                self.packed(c, 320, 700 - 10 * n, f"Punkt {'ABCDEFGH'[n]} gilt im Hof und am Zaun")
+
+        text = self.text(self.read(prose))
+        for part in (lines[0], lines[1], "Euro gilt bei 30 % Verzug.", lines[3]):
+            self.assertIn(part, text)
+        self.assertIn("10000 Euro", text.replace("10 000", "10000"))
+        text = self.text(self.read(table))
+        self.assertIn("Verlust eines Ausweises: 24 Stunden am Tag.", text)
+        self.assertIn("Unter der Tabelle steht noch ein Satz.", text)
+        text = self.text(self.read(columns))
+        self.assertIn("Regel C gilt im Lager und am Tor Regel D", text)
+        self.assertIn("Punkt C gilt im Hof und am Zaun", text)
+
+    def test_whole_words_stay_whole(self) -> None:
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            for n, (line, space) in enumerate((("RAUCHEN VERBOTEN", 1.6), ("Frist 24 Stunden", 1.6), ("ISO27001 und A.8.12", 0.8), ("Betrag 1.250.000 Euro", 1.2))):
+                c.drawString(60, 700 - 14 * n, line, charSpace=space)
+            self.packed(c, 60, 620, "Private Kameras sind im Lager nicht erlaubt.")
+
+        text = self.text(self.read(draw))
+        for part in ("RAUCHEN VERBOTEN", "Frist 24 Stunden", "ISO27001 und A.8.12", "Betrag 1.250.000 Euro", "Private Kameras sind im Lager nicht erlaubt."):
+            self.assertIn(part, text)
