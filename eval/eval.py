@@ -94,6 +94,7 @@ def base_env(workdir: Path, mode: str) -> dict[str, str]:
         "POCKET_CISO_L3_PASSWORD": PASSWORDS["L3"],
         "POCKET_CISO_RATE_LIMIT_MULT": "1000",
         "PYTHONHASHSEED": "0",
+        "NEXT_TELEMETRY_DISABLED": "1",
     })
     if mode != "ollama":
         env["OLLAMA_BASE_URL"] = DEAD_URL
