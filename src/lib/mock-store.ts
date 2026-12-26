@@ -166,7 +166,28 @@ export interface Ticket {
   resolutionNote?: string | null; // internal, also in the audit log
   receipts?: string[]; // SHA-256 of the receipts handed out with this ticket: who holds one may read status and reply
   reply?: string | null; // for the person who asked, written on purpose; readable without login
+  answerId?: string; // the approved answer this question got, the current one after a change
 }
+
+/** Written and released by the CISO for exactly these questions. Shown while its source documents are unchanged; an entry is never edited, only ended. */
+export interface ApprovedAnswer {
+  id: string;
+  questions: string[];
+  answer: string;
+  minRole: Role; // at least the role of every source; protects the questions too
+  sources: { chunkId: string; docName: string; section: string }[];
+  base: string; // hash of the source documents, all sections, as they were at release
+  approvedAt: string;
+  approvedBy: string;
+  endedAt?: string;
+  endedBy?: string;
+  seal: string; // HMAC over the entry, also in the audit log
+}
+
+export type ApprovedAnswerView = Omit<ApprovedAnswer, "base" | "seal"> & { state: "valid" | "stale" | "ended" };
+
+/** Two questions are the same only if they are equal but for case, spacing, invisible characters and the mark at the end. */
+export const questionKey = (q: string) => q.normalize("NFC").replace(/\p{Cf}/gu, "").toLowerCase().replace(/\s+/g, " ").replace(/[\s?!.]+$/, "").trim();
 
 /** What the holder of a receipt sees. Never the internal note, the sources or who worked on it. */
 export interface TicketReply {
@@ -175,6 +196,7 @@ export interface TicketReply {
   title: string;
   status: Ticket["status"];
   reply: string | null;
+  ask?: string; // question with an approved answer everybody may read
 }
 
 /* ───────────────────────── API payloads ───────────────────────── */
@@ -193,6 +215,8 @@ export interface Snapshot {
   audit: AuditLog[] | null;
   auditTotal?: number | null;
   tickets: Ticket[] | null;
+  approvedAnswers: ApprovedAnswerView[] | null; // L3 only
+  answeredQuestions: string[]; // with an approved answer this role gets
   integrity: { valid: boolean; entries: number; brokenAt: string | null } | null;
   backend: BackendStatus;
 }
@@ -215,6 +239,7 @@ export interface QueryResult {
   segments: AnswerSegment[];
   hits?: { chunkId: string; docName: string; section: string; content: string }[]; // kind "search": no answer, RBAC-filtered spans
   citations: Record<string, LiveChunk>;
+  approved?: { by: string; at: string }; // released by the CISO, no search and no model
   scores?: Record<string, number>;
   trace: {
     original: string;

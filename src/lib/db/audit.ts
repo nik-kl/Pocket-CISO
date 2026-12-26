@@ -1,6 +1,6 @@
 // SERVER ONLY. Hash-chained audit log (v2 JSON hashing, legacy verification) with the HMAC head anchor.
 import crypto from "crypto";
-import { type AuditLog, type AuditStatus } from "../mock-store";
+import { type ApprovedAnswer, type AuditLog, type AuditStatus } from "../mock-store";
 import { authSecret } from "./credentials";
 import { COLLECTION, Db, GENESIS, nowIso, sha256 } from "./types";
 
@@ -55,6 +55,26 @@ export function recordedLiveHash(db: Db): string | null {
 export const recordLiveBaseline = (db: Db) =>
   void appendAudit(db, { actor: "system@pocket-ciso", role: "SYSTEM", action: "LIVE_BASELINE", target: COLLECTION, status: "INFO", detail: `${db.live_chunks.length} Abschnitte erstmals festgehalten; Bestand ${liveHash(db)}` });
 
+// Keyed, so that the log (L2) gives no way to test guesses about an answer for L3.
+export const answerSeal = (a: Omit<ApprovedAnswer, "seal">) =>
+  crypto.createHmac("sha256", authSecret()).update(`answer|${JSON.stringify([a.id, a.questions, a.answer, a.minRole, a.sources.map((s) => [s.chunkId, s.docName, s.section]), a.base, a.approvedAt, a.approvedBy])}`).digest("hex");
+
+/** Approved answers in force as the audit log recorded them: id → seal. */
+export function recordedSeals(db: Db): Map<string, string> {
+  const seals = new Map<string, string>();
+  for (const e of db.audit_logs) {
+    if (e.action === "ANSWER_APPROVED") seals.set(e.target, /Siegel ([0-9a-f]{64})$/.exec(e.detail)?.[1] ?? "");
+    if (e.action === "ANSWER_ENDED") seals.delete(e.target);
+  }
+  return seals;
+}
+
+function answersIntact(db: Db): boolean {
+  const seals = recordedSeals(db);
+  const open = (db.approved_answers ?? []).filter((a) => !a.endedAt);
+  return open.length === seals.size && open.every((a) => seals.get(a.id) === answerSeal(a));
+}
+
 export function verifyChain(logs: AuditLog[], start = GENESIS) {
   let prev = start;
   for (const l of logs) {
@@ -72,5 +92,6 @@ export function verifyAudit(db: Db) {
   const gapless = db.meta.nextAudit === db.audit_logs.length + 1; // numbers are consecutive from 1
   if (!gapless || db.meta.auditAnchor !== anchorOf(db.audit_logs.length, head)) return { valid: false, entries: chain.entries, brokenAt: "ANCHOR" as string | null };
   if (recordedLiveHash(db) !== liveHash(db)) return { valid: false, entries: chain.entries, brokenAt: "RICHTLINIENTEXTE" as string | null };
+  if (!answersIntact(db)) return { valid: false, entries: chain.entries, brokenAt: "FREIGEGEBENE ANTWORTEN" as string | null };
   return chain;
 }

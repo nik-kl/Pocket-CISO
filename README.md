@@ -149,6 +149,7 @@ In **Bestand & Audit**:
 
 - expand a task to resolve it; as CISO, confirm a document at its yearly review, withdraw it, and read old versions (**Alte Fassungen**);
 - resolve tickets as an L2/L3 user with a resolution note;
+- as L3, answer an open question once with its source (**Antwort für alle freigeben**): everybody with the reading role who asks exactly that question gets it at once, until a source document changes;
 - export the NIS-2 audit report as JSON or CSV;
 - open **Print / PDF Summary** to print the governance summary.
 

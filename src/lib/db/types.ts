@@ -1,7 +1,7 @@
 // SERVER ONLY. DB schema types, result helpers, paths and mode flags shared by the local engine (src/lib/db/*).
 import path from "path";
 import crypto from "crypto";
-import { type AuditLog, type LiveChunk, type Role, type StagedDiff, type Ticket } from "../mock-store";
+import { type ApprovedAnswer, type AuditLog, type LiveChunk, type Role, type StagedDiff, type Ticket } from "../mock-store";
 
 /* ───────────────────────── Types ───────────────────────── */
 
@@ -48,6 +48,7 @@ export interface Db {
   audit_logs: AuditLog[];
   denied_questions?: AuditLog[]; // questions refused for the role, for L3; not part of the hash chain
   tickets: Ticket[];
+  approved_answers?: ApprovedAnswer[];
 }
 
 export type Fail = { ok: false; status: number; code: string; error: string };

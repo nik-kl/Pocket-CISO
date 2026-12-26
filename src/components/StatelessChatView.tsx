@@ -145,14 +145,16 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
               placeholder="Frage zu einer Richtlinie stellen …"
               aria-label="Frage"
               maxLength={500}
+              list="answered-questions"
               className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-sm text-fg placeholder:text-faint focus:outline-none"
             />
+            <datalist id="answered-questions">{snap?.answeredQuestions.map((q) => <option key={q} value={q} />)}</datalist>
             <Button type="submit" disabled={input.trim().length < 3} className="!py-1.5">
               Fragen <CornerDownLeft size={13} />
             </Button>
           </form>
           <p className="mt-2 text-center text-[11px] text-faint">
-            Jede Frage steht für sich, frühere Fragen fließen nicht ein. Antworten stammen nur aus freigegebenen Dokumenten.
+            Jede Frage steht für sich, frühere Fragen fließen nicht ein. Antworten stammen aus freigegebenen Dokumenten oder vom CISO-Office.
           </p>
         </div>
       </div>
@@ -216,7 +218,7 @@ function Remembered({ receipt }: { receipt: string }) {
   );
 }
 
-function MyQuestions() {
+function MyQuestions({ onPick }: { onPick: (q: string) => void }) {
   const [list, setList] = useState<TicketReply[]>([]);
   useEffect(() => {
     const mine = receipts();
@@ -235,6 +237,7 @@ function MyQuestions() {
             <div className="min-w-0 flex-1 text-sm">
               <div className="break-words text-fg">{t.title}</div>
               {t.reply && <p className="mt-1 whitespace-pre-line break-words leading-6 text-muted">{t.reply}</p>}
+              {t.ask && <button onClick={() => onPick(t.ask!)} className="mt-1 text-brand-fg underline hover:text-fg">Antwort des CISO-Office ansehen</button>}
             </div>
             <Badge tone={t.status === "resolved" ? "ok" : "warn"}>{t.status === "resolved" ? "erledigt" : "offen"}</Badge>
             <button aria-label={`${t.id} hier nicht mehr anzeigen`} title="Hier nicht mehr anzeigen" className="text-faint hover:text-fg"
@@ -253,7 +256,7 @@ function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPic
       <div className="mb-8 space-y-3">
         <h1 className="text-3xl font-semibold tracking-tight text-fg">Was sagt unsere Richtlinie dazu?</h1>
         <p className="max-w-xl text-sm leading-6 text-muted">
-          Die Antwort kommt nur aus freigegebenen Dokumenten und nennt die Fundstelle. Steht nichts dazu drin, sagt das System das, und Sie können die Frage an das CISO-Office weitergeben.
+          Die Antwort kommt aus freigegebenen Dokumenten oder vom CISO-Office und nennt die Fundstelle. Steht nichts dazu drin, sagt das System das, und Sie können die Frage an das CISO-Office weitergeben.
         </p>
         {snap && (
           <p className="text-xs text-faint">
@@ -261,7 +264,7 @@ function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPic
           </p>
         )}
       </div>
-      <MyQuestions />
+      <MyQuestions onPick={onPick} />
       {snap?.demo && <div className="grid gap-3 sm:grid-cols-2">
         {QUICK_ACTIONS.map((q) => {
           const locked = ROLE_RANK[role] < ROLE_RANK[q.minRole];
@@ -315,10 +318,11 @@ interface ResultProps {
   onElevate: (r: Role) => void;
 }
 
-type Status = "checking" | "slow" | "failed" | "confirmed" | "unconfirmed" | "overloaded";
+type Status = "approved" | "checking" | "slow" | "failed" | "confirmed" | "unconfirmed" | "overloaded";
 
 const STATUS: Record<Status, { label: string; tone: "neutral" | "ok" | "warn"; icon: ReactNode }> = {
   checking: { label: "wird geprüft", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> },
+  approved: { label: "vom CISO freigegeben", tone: "ok", icon: <Check size={11} /> },
   confirmed: { label: "bestätigte Antwort", tone: "ok", icon: <Check size={11} /> },
   unconfirmed: { label: "nicht als Antwort bestätigt", tone: "warn", icon: <AlertTriangle size={11} /> },
   slow: { label: "Prüfung läuft noch", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> }, // may wait for the model behind others
@@ -329,8 +333,9 @@ const STATUS: Record<Status, { label: string; tone: "neutral" | "ok" | "warn"; i
 function ResultView(p: ResultProps) {
   const { result, fast, role } = p;
   const details = ROLE_RANK[role] >= ROLE_RANK.L2; // L1 sees the simple card only
-  const status: Status = result ? (result.kind === "answer" ? "confirmed" : result.trace.overloaded ? "overloaded" : "unconfirmed") : !p.loading ? "failed" : p.timedOut ? "slow" : "checking";
+  const status: Status = result ? (result.approved ? "approved" : result.kind === "answer" ? "confirmed" : result.trace.overloaded ? "overloaded" : "unconfirmed") : !p.loading ? "failed" : p.timedOut ? "slow" : "checking";
   const st = STATUS[status];
+  const good = status === "confirmed" || status === "approved";
   const citations = { ...(fast?.citations ?? {}), ...(result?.citations ?? {}) };
   // stage-1 hits stay on screen; without stage 1 (local engine) the stage-2 search hits are shown the same way, without a key sentence
   const hits: FastHit[] = fast?.hits.length
@@ -366,9 +371,9 @@ function ResultView(p: ResultProps) {
   return (
     <div className="animate-fade-in space-y-4">
       <QuestionHeader {...p} />
-      <article data-testid="answer-card" data-status={status} className={`rounded-xl border bg-surface p-6 shadow-card ${status === "confirmed" ? "border-ok/30" : "border-line"}`}>
+      <article data-testid="answer-card" data-status={status} className={`rounded-xl border bg-surface p-6 shadow-card ${good ? "border-ok/30" : "border-line"}`}>
         <div className="mb-4 flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">{status === "confirmed" ? "Antwort" : "Fundstellen"}</span>
+          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">{good ? "Antwort" : "Fundstellen"}</span>
           <Badge tone={st.tone}>{st.icon} {st.label}</Badge>
         </div>
 
@@ -376,7 +381,7 @@ function ResultView(p: ResultProps) {
           <p data-testid="confirmed-answer" className="mb-4 text-[15px] leading-7 text-fg">
             {result.segments.map((s, i) =>
               s.type === "text" ? (
-                <span key={i}>{plainText(s.text)}</span>
+                <span key={i} className={result.approved ? "whitespace-pre-line break-words" : undefined}>{result.approved ? s.text : plainText(s.text)}</span>
               ) : s.type === "note" ? (
                 <span key={i} className="block pt-2 text-sm italic text-muted">{s.text}</span>
               ) : (
@@ -388,6 +393,8 @@ function ResultView(p: ResultProps) {
             )}
           </p>
         )}
+
+        {result?.approved && <p className="text-xs text-faint">Vom CISO-Office geschrieben, nicht von der KI. Freigegeben am {formatTime(result.approved.at)} von {result.approved.by}. Gilt, solange sich die Quelle nicht ändert.</p>}
 
         {answer && hits.length > 0 && (
           <button onClick={() => setSourcesOpen((o) => !o)} aria-expanded={sourcesOpen} className="mb-2 inline-flex w-full items-center gap-1 border-t border-line pt-4 text-[11px] text-faint hover:text-fg">
@@ -436,7 +443,7 @@ function ResultView(p: ResultProps) {
         )}
       </article>
 
-      {details && <Details {...p} />}
+      {details && !result?.approved && <Details {...p} />}
     </div>
   );
 }
