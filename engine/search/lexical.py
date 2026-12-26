@@ -41,8 +41,8 @@ def corpus_signature(chunks: list[dict[str, Any]]) -> str:
 
 
 def _section_no(section: str) -> tuple[int, ...]:
-    m = re.match(r"§?\s*(\d+(?:\.\d+)*)", section)
-    return tuple(int(x) for x in m.group(1).split(".")) if m else (10**6,)
+    m = re.match(r"§?\s*(\d+(?:\.\d+)*)([a-z]?)", section)
+    return (*(int(x) for x in m[1].split(".")), *(ord(x) for x in m[2])) if m else (10**6,)  # § 3, § 3a, § 4
 
 
 def chunk_order_key(c: dict[str, Any]) -> tuple[Any, ...]:

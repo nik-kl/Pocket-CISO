@@ -9,6 +9,7 @@ from helpers import ROOT, fresh_db, make_pdf, rag, decide, token
 from engine.ingest.clean import clean_lines
 from engine.ingest.chunk import split_document
 from engine.ingest.parse import parse_document
+from engine.search.lexical import _section_no
 
 
 class Chunker(unittest.TestCase):
@@ -47,6 +48,14 @@ class Chunker(unittest.TestCase):
     def test_numbered_lines_are_not_headings_in_paragraph_documents(self) -> None:
         _, chunks = rag.chunk_document("§ 1 Ablauf\nDie Schritte sind:\n1. Host Isolation\n2. Volatile Capture\n§ 2 Fristen\nInnerhalb von 4 Stunden.\n")
         self.assertEqual([c["section"] for c in chunks], ["§1 Ablauf", "§2 Fristen"])
+
+    def test_a_section_with_a_letter_is_a_section_of_its_own(self) -> None:
+        for mark in ("§ ", "## § ", "## "):
+            _, chunks = rag.chunk_document(f"{mark}3 Meldung\nDie Leitstelle nimmt Meldungen an.\n{mark}3a Fristen\nMelden Sie binnen 4 Stunden.\n{mark}4 Ausweis\nEr ist zu tragen.\n")
+            self.assertEqual([c["section"] for c in chunks], ["§3 Meldung", "§3a Fristen", "§4 Ausweis"])
+        _, chunks = rag.chunk_document("§ 3 Meldung\nEs gilt die Frist nach\n§ 3a Abs. 1 dieser Richtlinie.\n")  # a citation
+        self.assertEqual([c["section"] for c in chunks], ["§3 Meldung"])
+        self.assertEqual(sorted(["§4 A", "§3a A", "§3 Z"], key=_section_no), ["§3 Z", "§3a A", "§4 A"])
 
     def test_chunking_is_deterministic(self) -> None:
         text = (ROOT / "dummy-data" / "comp_1_policy-samples" / "docs" / "Passwort_Richtlinie_v4.md").read_text(encoding="utf-8")
