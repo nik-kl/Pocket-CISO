@@ -192,7 +192,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                   <StatusBadge status={selected.status} />
                 </div>
                 <p className="px-5 pt-4 text-sm leading-6 text-muted">{selected.summary}</p>
-                <dl className="grid gap-x-8 gap-y-3 px-5 py-4 text-xs sm:grid-cols-2">
+                <dl className="grid gap-x-8 gap-y-3 px-5 py-4 text-xs xl:grid-cols-2">
                   <Meta label="Datei" value={selected.docName} mono />
                   {canApprove && selected.status === "pending" && !sameName ? (
                     <div className="flex items-center gap-3">
@@ -336,12 +336,12 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
                       <span className="inline-flex items-center gap-1.5 text-ok-fg"><Check size={12} /> Keine Konflikte erkannt.</span>
                     )}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex max-w-full flex-wrap gap-2">
                     <Button variant="outline" disabled={!canApprove} onClick={() => setRejectOpen(true)}>
                       <X size={14} /> Ablehnen
                     </Button>
-                    <Button variant="success" disabled={!canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
-                      {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />} {selected.replacesDoc && !sameName ? `Freigeben, ersetzt ${selected.replacesDoc}` : "Freigeben"}
+                    <Button variant="success" className="max-w-full" disabled={!canApprove || mergeBlocked || busy !== null} onClick={() => void approve()} title="Gilt sofort: Antworten beruhen danach auf diesem Text.">
+                      {busy === "approve" ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} className="shrink-0" />} <span className="truncate">{selected.replacesDoc && !sameName ? `Freigeben, ersetzt ${selected.replacesDoc}` : "Freigeben"}</span>
                     </Button>
                   </div>
                 </div>
@@ -356,7 +356,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify }: Pr
           </footer>
         </section>
       ) : (
-        <div className="flex flex-1 items-center justify-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente links einreichen oder in den Eingangsordner legen.</div>
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-faint">Nichts wartet auf Freigabe. Neue Dokumente links einreichen oder in den Eingangsordner legen.</div>
       )}
 
       <Modal
