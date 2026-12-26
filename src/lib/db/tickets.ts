@@ -1,10 +1,11 @@
 // SERVER ONLY. CISO-office tickets: fallback tickets, sync tickets for conflicts, resolution.
 import crypto from "crypto";
 import { ROLE_RANK, type Role, type Ticket, type TicketReply } from "../mock-store";
+import { approvedFor } from "./answers";
 import { appendAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { transact } from "./store";
-import { Db, R, fail, isFail, nowIso, sha256 } from "./types";
+import { Actor, Db, R, fail, isFail, nowIso, sha256 } from "./types";
 
 /* ───────────────────────── Tickets ───────────────────────── */
 
@@ -39,20 +40,25 @@ export function resolveTicket(token: string | null, ticketId: string, resolution
     const note = String(resolutionNote ?? "").trim().slice(0, 500);
     if (note.length < 3) return fail(400, "BAD_NOTE", "Lösungsnotiz erforderlich (mind. 3 Zeichen).");
 
-    ticket.status = "resolved";
-    ticket.resolvedAt = nowIso();
-    ticket.resolvedBy = a.email;
-    ticket.resolutionNote = note;
-    const answer = ticket.receipts ? String(reply ?? "").trim().slice(0, 500) : "";
-    if (answer) ticket.reply = answer;
-    const linked = db.staged_diffs.flatMap((d) => d.conflicts).filter((c) => c.ticketId === ticket.id);
-    for (const c of linked) {
-      c.status = "ticket";
-      c.ticketResolved = true;
-    }
-    appendAudit(db, { actor: a.email, role: a.role, action: "TICKET_RESOLVED", target: ticket.id, status: "SUCCESS", detail: `${note}${linked.length ? ` · ${linked.length} Konflikt(e) als erledigt markiert` : ""}${answer ? ` · Rückmeldung: „${answer}“` : ""}` });
-    return { ok: true as const, ticket, conflictsUpdated: linked.length };
+    return { ok: true as const, ticket, conflictsUpdated: closeTicket(db, a, ticket, note, reply) };
   });
+}
+
+/** Returns the number of conflicts that count as handled with it. */
+export function closeTicket(db: Db, a: Actor, ticket: Ticket, note: string, reply: string): number {
+  ticket.status = "resolved";
+  ticket.resolvedAt = nowIso();
+  ticket.resolvedBy = a.email;
+  ticket.resolutionNote = note;
+  const answer = ticket.receipts ? String(reply ?? "").trim().slice(0, 500) : "";
+  if (answer) ticket.reply = answer;
+  const linked = db.staged_diffs.flatMap((d) => d.conflicts).filter((c) => c.ticketId === ticket.id);
+  for (const c of linked) {
+    c.status = "ticket";
+    c.ticketResolved = true;
+  }
+  appendAudit(db, { actor: a.email, role: a.role, action: "TICKET_RESOLVED", target: ticket.id, status: "SUCCESS", detail: `${note}${linked.length ? ` · ${linked.length} Konflikt(e) als erledigt markiert` : ""}${answer ? ` · Rückmeldung: „${answer}“` : ""}` });
+  return linked.length;
 }
 
 const MAX_RECEIPTS = 50; // per ticket: one for everybody who asked the same
@@ -89,13 +95,17 @@ export function createTicket(token: string | null, question: string, reason: str
 // L1 has no login, so the ticket number alone (counted up) must not open anything: only the random receipt does.
 export function ticketReplies(receipts: unknown): Promise<R<{ replies: TicketReply[] }>> {
   const asked = new Map((Array.isArray(receipts) ? receipts : []).filter((r): r is string => typeof r === "string").slice(0, 20).map((r) => [sha256(r), r]));
-  return transact((db) => ({
-    ok: true as const,
-    replies: db.tickets.flatMap((t) => {
-      const own = (t.receipts ?? []).flatMap((h) => asked.get(h) ?? []);
-      return own.length ? [{ receipts: own, id: t.id, title: t.title, status: t.status, reply: t.reply ?? null }] : [];
-    }),
-  }));
+  return transact((db) => {
+    const answers = approvedFor(db, "L1"); // the receipt proves no role
+    return {
+      ok: true as const,
+      replies: db.tickets.flatMap((t) => {
+        const own = (t.receipts ?? []).flatMap((h) => asked.get(h) ?? []);
+        const ask = t.answerId && answers.find((x) => x.id === t.answerId)?.questions[0];
+        return own.length ? [{ receipts: own, id: t.id, title: t.title, status: t.status, reply: t.reply ?? null, ...(ask ? { ask } : {}) }] : [];
+      }),
+    };
+  });
 }
 
 export function createSyncTicket(token: string | null, diffId: string, conflictId: string): Promise<R<{ ticket: Ticket }>> {

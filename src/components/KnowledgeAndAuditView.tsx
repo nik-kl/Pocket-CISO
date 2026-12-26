@@ -2,9 +2,10 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, MessageSquareText, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
 import { L1_SESSION, ROLE_RANK, REVIEW_MONTHS, buildTicketPayload, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { AnswerEditor, AnswerList, answerTo, type Draft } from "./ApprovedAnswers";
 import { readableChunk } from "@/lib/plain-text";
 
 interface Props {
@@ -19,7 +20,7 @@ const STATUS_TEXT: Record<AuditLog["status"], string> = { SUCCESS: "erledigt", F
 // what the codes of the audit log mean; exports keep the codes, an unknown code is shown as it is
 const ACTION_TEXT: Record<string, string> = {
   ACCESS_DENIED: "Zugriff verweigert", ACCOUNT_ACCEPT: "Kontenliste bestätigt", ACCOUNT_ADD: "Konto angelegt", ACCOUNT_LOCK: "Konto gesperrt", ACCOUNT_RESET: "Neues Startpasswort",
-  ACCOUNT_ROLE: "Rolle geändert", ACCOUNT_UNLOCK: "Konto entsperrt", APPROVED_AND_MERGED: "Dokument freigegeben", AUDIT_EXPORT: "Audit-Bericht erstellt", AUTH_ELEVATION_FAILED: "Anmeldung fehlgeschlagen",
+  ACCOUNT_ROLE: "Rolle geändert", ACCOUNT_UNLOCK: "Konto entsperrt", ANSWER_APPROVED: "Antwort freigegeben", ANSWER_ENDED: "Antwort beendet", APPROVED_AND_MERGED: "Dokument freigegeben", AUDIT_EXPORT: "Audit-Bericht erstellt", AUTH_ELEVATION_FAILED: "Anmeldung fehlgeschlagen",
   AUTH_ELEVATION_SUCCESS: "Angemeldet", AUTH_LOGOUT: "Abgemeldet", AUTO_CONNECTOR_SYNC: "Datei aus Eingangsordner gelesen", DB_INITIALIZED: "Datenbank angelegt", DEMO_RESET: "Demo zurückgesetzt",
   DOCUMENT_REVIEWED: "Dokument geprüft", DOCUMENT_WITHDRAWN: "Dokument zurückgezogen", INBOX_FAILED: "Datei nicht lesbar", LIVE_BASELINE: "Bestand festgehalten", MERGE_BLOCKED: "Freigabe angehalten", PASSWORD_CHANGED: "Passwort geändert",
   POLICY_STAGED: "Dokument eingereicht", RBAC_DENIED: "Rolle reicht nicht", REJECTED: "Entwurf abgelehnt", REPLACEMENT_DECIDED: "Über Ersetzen entschieden", STAGING_REFRESHED: "Veralteter Entwurf verworfen",
@@ -74,7 +75,7 @@ const person = (actor: string) => (actor === L1_SESSION.email ? "Ohne Anmeldung"
 const th = "sticky top-0 z-10 border-b border-line bg-surface px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-faint";
 const td = "border-b border-line px-4 py-2.5 align-top";
 
-type Tab = "chunks" | "audit" | "history";
+type Tab = "chunks" | "audit" | "answers" | "history";
 
 // View 3: inspect the Live Vector DB (RBAC-filtered), the hash-chained audit trail and all tickets.
 export default function KnowledgeAndAuditView({ session, snap, refresh, notify }: Props) {
@@ -93,8 +94,10 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const [resolving, setResolving] = useState<string | null>(null);
   const [attestation, setAttestation] = useState<AuditReport | null>(null);
 
+  const [draft, setDraft] = useState<Draft | null>(null);
+
   const isCiso = session.role === "L3";
-  const shown: Tab = tab === "history" && !isCiso ? "chunks" : tab; // after a role change
+  const shown: Tab = (tab === "history" || tab === "answers") && !isCiso ? "chunks" : tab; // after a role change
   const privileged = ROLE_RANK[session.role] >= ROLE_RANK.L2;
   // Questions arrive from other people, also while this view is open.
   useEffect(() => {
@@ -118,6 +121,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
   const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
   const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse().sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")), [snap?.tickets]); // open ones first
   const openTickets = tickets.filter((t) => t.status !== "resolved").length;
+
+  const staleAnswers = snap?.approvedAnswers?.filter((a) => a.state === "stale").length;
 
   const reset = async () => {
     setBusy(true);
@@ -235,12 +240,14 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
         <div role="tablist" className="flex gap-6 overflow-x-auto whitespace-nowrap border-b border-line">
           {tabBtn("chunks", "Gültige Dokumente", documentCount)}
           {tabBtn("audit", "Aufgaben & Audit-Log", privileged ? openTickets : undefined)}
+          {isCiso && tabBtn("answers", "Freigegebene Antworten", staleAnswers || undefined)}
           {isCiso && tabBtn("history", "Alte Fassungen")}
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
         {shown === "history" && <OldVersions key={snap?.liveVersion} token={session.token} />}
+        {shown === "answers" && <AnswerList session={session} snap={snap} refresh={refresh} notify={notify} onEdit={setDraft} />}
         {shown === "chunks" && (
           <div className="animate-fade-in space-y-4">
             <div className="relative max-w-md">
@@ -375,6 +382,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                                   onReply={(v) => setReplies((n) => ({ ...n, [t.id]: v }))}
                                   busy={resolving === t.id}
                                   onResolve={() => void resolveTicket(t)}
+                                  onAnswer={isCiso && t.type === "KNOWLEDGE_GAP" ? () => setDraft({ ticket: t, old: answerTo(t, snap?.approvedAnswers) }) : undefined}
                                 />
                               </td>
                             </tr>
@@ -429,6 +437,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
           ))}
       </div>
 
+      {draft && isCiso && <AnswerEditor draft={draft} session={session} snap={snap} refresh={refresh} notify={notify} onClose={() => setDraft(null)} />}
       {attestation && <AttestationSheet report={attestation} onClose={() => setAttestation(null)} />}
 
       <Modal
@@ -573,7 +582,7 @@ function OldVersions({ token }: { token: string | null }) {
 }
 
 // Expanded ticket: enterprise webhook payload (Jira / ServiceNow REST) + closed-loop resolve action.
-function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onResolve }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; reply: string; onReply: (v: string) => void; busy: boolean; onResolve: () => void }) {
+function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onResolve, onAnswer }: { ticket: Ticket; demo: boolean; note: string; onNote: (v: string) => void; reply: string; onReply: (v: string) => void; busy: boolean; onResolve: () => void; onAnswer?: () => void }) {
   const resolved = t.status === "resolved";
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -594,6 +603,12 @@ function TicketDetail({ ticket: t, demo, note, onNote, reply, onReply, busy, onR
           </div>
         ) : (
           <div className="space-y-2">
+            {onAnswer && (
+              <>
+                <Button className="w-full" onClick={onAnswer}><MessageSquareText size={14} /> Antwort für alle freigeben …</Button>
+                <p className="text-[11px] leading-4 text-faint">Mit Quelle. Wer dieselbe Frage stellt, bekommt sie danach sofort. Oder nur diese Aufgabe erledigen:</p>
+              </>
+            )}
             <label htmlFor={`note-${t.id}`} className="block text-xs text-faint">Lösungsnotiz (steht im Audit-Log, lesbar ab L2)</label>
             <textarea id={`note-${t.id}`} value={note} onChange={(e) => onNote(e.target.value)} rows={3} maxLength={500} placeholder={t.type === "POLICY_SYNC" ? "Was wurde angepasst?" : "Was wurde geklärt?"} className={inputCls} />
             {t.receipts && (

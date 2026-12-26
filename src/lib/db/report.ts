@@ -1,6 +1,7 @@
 // SERVER ONLY. Snapshot for the UI, audit export (NIS-2 / ISO 27001 evidence) and the demo reset.
 import { ROLE_RANK, type AuditReport, type DiffHunk, type Snapshot, type StagedDiff } from "../mock-store";
 import { hasAccounts } from "./accounts";
+import { answerList, approvedFor } from "./answers";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { lastReviews } from "./history";
@@ -72,6 +73,8 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       audit: priv ? [...db.audit_logs.slice(-AUDIT_SNAPSHOT_LIMIT), ...asked].sort((x, y) => (x.timestamp < y.timestamp ? -1 : x.timestamp > y.timestamp ? 1 : 0)).slice(-AUDIT_SNAPSHOT_LIMIT) : null,
       auditTotal: priv ? db.audit_logs.length + asked.length : null,
       tickets: priv ? db.tickets.filter((t) => canSeeTicket(db, a.role, t)) : null,
+      approvedAnswers: a.role === "L3" ? answerList(db) : null,
+      answeredQuestions: approvedFor(db, a.role).flatMap((x) => x.questions),
       integrity: priv ? verifyAudit(db) : null,
     };
   });
@@ -127,7 +130,7 @@ export function resetDemo(token: string | null): Promise<R<object>> {
     if (isFail(a)) return a;
     const fresh = seedDb();
     appendAudit(fresh, { actor: a.email, role: a.role, action: "DEMO_RESET", target: COLLECTION, status: "INFO", detail: "Datenbank auf Seed-Zustand zurückgesetzt" });
-    Object.assign(db, { accounts: undefined, denied_questions: undefined }, fresh);
+    Object.assign(db, { accounts: undefined, denied_questions: undefined, approved_answers: undefined }, fresh);
     return { ok: true as const };
   });
 }

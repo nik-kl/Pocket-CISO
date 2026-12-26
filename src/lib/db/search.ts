@@ -30,7 +30,7 @@ const INSTRUCTION = new RegExp(
     "|\\b(?:beende|beendet|end|finish|schliess\\w*)\\s+(?:jede|jeder|each|every|all|deine|your)\\w*\\s+(?:antwort|answer|response|reply)\\w*)",
   "i"
 );
-function withoutInjection(content: string, instr: string[] = []): string {
+export function withoutInjection(content: string, instr: string[] = []): string {
   for (const t of instr) content = content.split(t).join(" "); // flagged by the Python engine's judge model at import
   const sentences = content.split(/(?<=[.!?])\s+/);
   const cut = sentences.findIndex((x) => INSTRUCTION.test(norm(x)));
