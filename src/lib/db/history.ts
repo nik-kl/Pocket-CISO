@@ -1,10 +1,10 @@
 // SERVER ONLY. Versions that are no longer in force (data/history/<sha256 of the file>.json, written before the text leaves the
-// live collection; mirrored in engine/history.py) and the withdrawal of a document. The audit entry names the hash of the file.
+// live collection; mirrored in engine/history.py), the withdrawal of a document and the regular review of one that stays in force. The audit entry names the hash of the file.
 // Only L3 reads old versions: a document raised to a higher role would otherwise stay readable in its old version.
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { ROLE_RANK, type AuditLog, type OldVersion, type Role } from "../mock-store";
+import { ROLE_RANK, type AuditLog, type LiveChunk, type OldVersion, type Role } from "../mock-store";
 import { appendAudit, liveHash, recordedLiveHash } from "./audit";
 import { authorize } from "./auth";
 import { transact } from "./store";
@@ -68,4 +68,25 @@ export function withdrawDocument(token: string | null, docName: string, reason: 
     appendAudit(db, { actor: a.email, role: a.role, action: "DOCUMENT_WITHDRAWN", target: docName, status: "SUCCESS", detail: `${chunks.length} Abschnitt(e) bis ${role} außer Kraft; Begründung: ${note}${old}${unchangedLive ? `; Bestand ${liveHash(db)}` : ""}` });
     return { ok: true as const, docName, withdrawn: chunks.length };
   });
+}
+
+/** The CISO has read a document again and it stays in force. The entry in the audit log is the only record. */
+export function reviewDocument(token: string | null, docName: string): Promise<R<{ docName: string }>> {
+  return transact((db) => {
+    const a = authorize(db, token, "L3", "review", docName);
+    if (isFail(a)) return a;
+    const count = db.live_chunks.filter((c) => c.docName === docName).length;
+    if (!count) return fail(404, "NOT_FOUND", "Dieses Dokument ist nicht in Kraft.");
+    appendAudit(db, { actor: a.email, role: a.role, action: "DOCUMENT_REVIEWED", target: docName, status: "SUCCESS", detail: `Gilt unverändert weiter, ${count} Abschnitt(e)` });
+    return { ok: true as const, docName };
+  });
+}
+
+/** Per document the last time somebody released a section of it or confirmed it. */
+export function lastReviews(db: Db, chunks: LiveChunk[]): Record<string, string> {
+  const last = new Map<string, string>();
+  const see = (name: string, at: string) => { if (at > (last.get(name) ?? "")) last.set(name, at); };
+  for (const c of chunks) see(c.docName, c.updatedAt);
+  for (const e of db.audit_logs) if (e.action === "DOCUMENT_REVIEWED" && last.has(e.target)) see(e.target, e.timestamp);
+  return Object.fromEntries(last);
 }

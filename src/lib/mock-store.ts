@@ -174,6 +174,7 @@ export interface Snapshot {
   pendingCount: number;
   totalChunks: number;
   chunks: LiveChunk[];
+  lastReviews: Record<string, string> | null; // document → last release or confirmation (L2+)
   diffs: StagedDiff[] | null;
   audit: AuditLog[] | null;
   auditTotal?: number | null;
@@ -313,6 +314,16 @@ export interface ApiErr {
 export type ApiResult<T> = ApiOk<T> | ApiErr;
 
 /* ───────────────────────── Client helpers ───────────────────────── */
+
+// ISO 27001 (A 5.1) and NIS-2 ask for reviews "at planned intervals"; one year is the usual one.
+// shortcut: one interval for every document, a setting per document once a customer needs it
+export const REVIEW_MONTHS = 12;
+export function reviewDue(last: string | undefined, now = new Date()): boolean {
+  if (!last) return false;
+  const due = new Date(last);
+  due.setMonth(due.getMonth() + REVIEW_MONTHS);
+  return due <= now;
+}
 
 export const citationLabel = (c: Pick<LiveChunk, "docName" | "section">) => `${c.docName} ${c.section.split(" ")[0]}`;
 

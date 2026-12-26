@@ -147,7 +147,7 @@ Use **Eingangsordner lesen** beside the staging button, or enable `AUTO_SYNC=1`.
 
 In **Bestand & Audit**:
 
-- expand a task to resolve it; as CISO, withdraw a document and read old versions (**Alte Fassungen**);
+- expand a task to resolve it; as CISO, confirm a document at its yearly review, withdraw it, and read old versions (**Alte Fassungen**);
 - resolve tickets as an L2/L3 user with a resolution note;
 - export the NIS-2 audit report as JSON or CSV;
 - open **Print / PDF Summary** to print the governance summary.

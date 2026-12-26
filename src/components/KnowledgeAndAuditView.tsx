@@ -2,8 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, ChevronDown, ChevronRight, Archive, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
-import { L1_SESSION, ROLE_RANK, buildTicketPayload, callApi, formatTime, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
+import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
+import { L1_SESSION, ROLE_RANK, REVIEW_MONTHS, buildTicketPayload, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
 
 interface Props {
@@ -20,7 +20,7 @@ const ACTION_TEXT: Record<string, string> = {
   ACCESS_DENIED: "Zugriff verweigert", ACCOUNT_ACCEPT: "Kontenliste bestätigt", ACCOUNT_ADD: "Konto angelegt", ACCOUNT_LOCK: "Konto gesperrt", ACCOUNT_RESET: "Neues Startpasswort",
   ACCOUNT_ROLE: "Rolle geändert", ACCOUNT_UNLOCK: "Konto entsperrt", APPROVED_AND_MERGED: "Dokument freigegeben", AUDIT_EXPORT: "Audit-Bericht erstellt", AUTH_ELEVATION_FAILED: "Anmeldung fehlgeschlagen",
   AUTH_ELEVATION_SUCCESS: "Angemeldet", AUTH_LOGOUT: "Abgemeldet", AUTO_CONNECTOR_SYNC: "Datei aus Eingangsordner gelesen", DB_INITIALIZED: "Datenbank angelegt", DEMO_RESET: "Demo zurückgesetzt",
-  DOCUMENT_WITHDRAWN: "Dokument zurückgezogen", INBOX_FAILED: "Datei nicht lesbar", LIVE_BASELINE: "Bestand festgehalten", MERGE_BLOCKED: "Freigabe angehalten", PASSWORD_CHANGED: "Passwort geändert",
+  DOCUMENT_REVIEWED: "Dokument geprüft", DOCUMENT_WITHDRAWN: "Dokument zurückgezogen", INBOX_FAILED: "Datei nicht lesbar", LIVE_BASELINE: "Bestand festgehalten", MERGE_BLOCKED: "Freigabe angehalten", PASSWORD_CHANGED: "Passwort geändert",
   POLICY_STAGED: "Dokument eingereicht", RBAC_DENIED: "Rolle reicht nicht", REJECTED: "Entwurf abgelehnt", REPLACEMENT_DECIDED: "Über Ersetzen entschieden", STAGING_REFRESHED: "Veralteter Entwurf verworfen",
   SYNC_TICKET_CREATED: "Aufgabe zu Widerspruch", TICKET_CREATED: "Frage weitergegeben", TICKET_RESOLVED: "Aufgabe erledigt", UPLOAD_REJECTED: "Datei abgewiesen",
 };
@@ -103,6 +103,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     return byName;
   }, [snap?.chunks, query]);
   const documentCount = useMemo(() => new Set(snap?.chunks.map((c) => c.docName)).size, [snap?.chunks]);
+  const due = Object.values(snap?.lastReviews ?? {}).filter((at) => reviewDue(at)).length;
   const audit = useMemo(() => [...(snap?.audit ?? [])].reverse(), [snap?.audit]);
   const tickets = useMemo(() => [...(snap?.tickets ?? [])].reverse().sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")), [snap?.tickets]); // open ones first
   const openTickets = tickets.filter((t) => t.status !== "resolved").length;
@@ -113,6 +114,15 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
     setBusy(false);
     setResetOpen(false);
     if (r.ok) notify("Demo-Datenbank zurückgesetzt.", "ok");
+    else notify(r.error, "bad");
+    await refresh();
+  };
+
+  const confirmReview = async (name: string) => {
+    setBusy(true);
+    const r = await callApi<{ docName: string }>("review", { docName: name }, session.token);
+    setBusy(false);
+    if (r.ok) notify(`${name} gilt weiter. Nächste Prüfung in ${REVIEW_MONTHS} Monaten.`, "ok");
     else notify(r.error, "bad");
     await refresh();
   };
@@ -226,6 +236,11 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Dokument, Abschnitt, Inhalt oder Hash suchen …" aria-label="Abschnitte durchsuchen" className={`${inputCls} pl-9`} />
             </div>
+            {due > 0 && (
+              <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 text-xs leading-5 text-warn-fg">
+                <CalendarClock size={14} className="mt-0.5 shrink-0" /> {due === 1 ? "1 Dokument wurde" : `${due} Dokumente wurden`} seit {REVIEW_MONTHS} Monaten nicht geprüft.{isCiso ? " Dokument öffnen und bestätigen, zurückziehen oder eine neue Fassung einreichen." : ""}
+              </p>
+            )}
             <div className="overflow-x-auto rounded-xl border border-line shadow-card">
               <table className="w-full border-separate border-spacing-0 text-xs">
                 <thead>
@@ -242,7 +257,8 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                   {documents.size === 0 && (
                     <tr><td colSpan={6} className="px-4 py-10 text-center text-faint">Keine Dokumente gefunden.</td></tr>
                   )}
-                  {[...documents].map(([name, sections]) => {
+                  {[...documents].sort(([a], [b]) => Number(reviewDue(snap?.lastReviews?.[b])) - Number(reviewDue(snap?.lastReviews?.[a]))).map(([name, sections]) => { // due ones first
+                    const last = snap?.lastReviews?.[name];
                     const open = openDoc === name || !!query.trim(); // a search shows what it found
                     return (
                       <Fragment key={name}>
@@ -255,9 +271,18 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify }
                           <td className={`${td} text-muted`}>{sections.length === 1 ? "1 Abschnitt" : `${sections.length} Abschnitte`}</td>
                           <td className={td}>{[...new Set(sections.map((c) => c.minRole))].sort().map((r) => <Badge key={r} tone={roleTone(r)} className="mr-1">{r}</Badge>)}</td>
                           <td className={td}>
-                            {isCiso && open && <Button variant="outline" onClick={(e) => { e.stopPropagation(); setReason(""); setWithdraw(name); }}><Archive size={13} /> Zurückziehen …</Button>}
+                            {isCiso && open && (
+                              <div className="flex flex-wrap gap-2">
+                                <Button variant="outline" disabled={busy} onClick={(e) => { e.stopPropagation(); void confirmReview(name); }}><CheckCircle2 size={13} /> Geprüft, gilt weiter</Button>
+                                <Button variant="outline" onClick={(e) => { e.stopPropagation(); setReason(""); setWithdraw(name); }}><Archive size={13} /> Zurückziehen …</Button>
+                              </div>
+                            )}
                           </td>
-                          <td className={`${td} text-muted`}>{formatTime(sections[0].updatedAt)}</td>
+                          <td className={`${td} whitespace-nowrap text-muted`}>
+                            {formatTime(sections[0].updatedAt)}
+                            {last && last > sections[0].updatedAt && !query.trim() && <div className="text-faint">geprüft {formatTime(last)}</div>}
+                            {reviewDue(last) && <div className="mt-1"><Badge tone="warn">Prüfung fällig</Badge></div>}
+                          </td>
                           <td className={`${td} text-muted`}>{sections[0].approvedBy ?? "—"}</td>
                         </tr>
                         {open && sections.map((c) => (

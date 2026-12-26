@@ -300,6 +300,8 @@ Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich be
 
 Ein Dokument mit gleichem oder ähnlichem Namen behält die letzte Leserolle als Untergrenze: Darunter gibt L3 es nur mit Begründung frei.
 
+**Regelmäßige Prüfung:** Ein Dokument, das seit 12 Monaten weder neu freigegeben noch bestätigt wurde, trägt unter „Bestand & Audit“ den Hinweis „Prüfung fällig“ (sichtbar ab L2). L3 öffnet es und wählt „Geprüft, gilt weiter“, zieht es zurück oder gibt eine neue Fassung frei. Die Bestätigung steht mit Name und Zeit im Audit-Log. Das Dokument gilt auch mit dem Hinweis weiter.
+
 In der Oberfläche unter „Bestand & Audit“. Über die Schnittstelle, mit dem Token aus `authenticate`:
 
 ```bash
@@ -307,6 +309,7 @@ api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -
 api '{"action":"history"}'                       # Liste, neueste zuerst
 api '{"action":"history","id":"<id aus der Liste>"}'   # mit Text
 api '{"action":"withdraw","docName":"Fuhrpark 2025.md","reason":"Ersatzlos gestrichen, Beschluss vom 12.1."}'
+api '{"action":"review","docName":"Fuhrpark 2025.md"}'   # geprüft, gilt weiter
 ```
 
 ## 9. Importdauer

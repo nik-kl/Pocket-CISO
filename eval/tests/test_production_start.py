@@ -476,6 +476,18 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual(post({"action": "history", "id": "../pocket-ciso-db"}, tok["L3"])[0], 404)
 
             name = full["replacedBy"]
+            def snapshot(token: str | None) -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {token}"} if token else {})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())
+            released = snapshot(tok["L3"])["lastReviews"][name]
+            self.assertEqual(released, snapshot(tok["L3"])["chunks"][0]["updatedAt"])
+            self.assertEqual([post({"action": "review", "docName": n}, t)[0] for n, t in ((name, None), (name, tok["L2"]), ("Fehlt.md", tok["L3"]), (name, tok["L3"]))], [403, 403, 404, 200])
+            after = snapshot(tok["L3"])
+            self.assertGreater(after["lastReviews"][name], released)
+            self.assertEqual((after["integrity"]["valid"], after["chunks"][0]["updatedAt"]), (True, released))  # confirmed, not released again
+            self.assertEqual((snapshot(tok["L2"])["lastReviews"], snapshot(None)["lastReviews"]), ({}, None))  # an L3 document is not named
+
             reason = "Ersatzlos gestrichen; alte Fassung " + "0" * 64  # free text that looks like a record
             self.assertEqual(post({"action": "withdraw", "docName": name, "reason": reason}, tok["L2"])[0], 403)
             self.assertEqual(post({"action": "withdraw", "docName": name, "reason": "kurz"}, tok["L3"])[1]["code"], "BAD_REASON")
