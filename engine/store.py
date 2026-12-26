@@ -285,7 +285,7 @@ def live_hash(chunks: list[dict[str, Any]]) -> str:
 def recorded_live_hash(db: dict[str, Any]) -> str | None:
     """The live texts as the audit chain last recorded them (baseline or approval)."""
     for e in reversed(db["audit_logs"]):
-        m = re.search(r"Bestand ([0-9a-f]{64})$", e["detail"]) if e["action"] in ("APPROVED_AND_MERGED", "LIVE_BASELINE") else None
+        m = re.search(r"Bestand ([0-9a-f]{64})$", e["detail"]) if e["action"] in ("APPROVED_AND_MERGED", "DOCUMENT_WITHDRAWN", "LIVE_BASELINE") else None
         if m:
             return m[1]
     return None

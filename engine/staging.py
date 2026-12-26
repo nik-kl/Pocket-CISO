@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from .config import ApiError, COLLECTION, CONFLICT_LLM_TIMEOUT, CONNECTOR_ACTOR, CONNECTOR_AUTHOR, DATA_DIR, ROLE_RANK, now_iso, params_for, sha256
+from .history import archive, withdrawn
 from .ingest.chunk import MAX_STAGE_CHUNKS, START_CHARS, Split
 from .ingest.isolated import split_text
 from .llm import EMBEDDER, OLLAMA, engine_label, require_models
@@ -129,7 +130,7 @@ def injection_sentences(text: str, path: str, missed: list[str] | None = None) -
 
 def _base(live: list[dict[str, Any]], docs: list[str]) -> str:
     """What the approver compares a draft with: every live section of the document it replaces, also those above the submitter's role.
-    Any change since makes the draft stale. Byte-identical in the Node engine (JSON.stringify): both read the same drafts."""
+    Any change since makes the draft stale."""
     rows = sorted([c["id"], c["docName"], c["section"], c["minRole"], c["content"]] for c in live if c["docName"] in docs)
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")).hexdigest()
 
@@ -142,6 +143,8 @@ def is_stale(diff: dict[str, Any], live: list[dict[str, Any]]) -> bool:
         return True  # of an older version, which chose the document by its name
     now = {c["id"]: c for c in live}
     if any(h.get("oldChunkId") and now.get(h["oldChunkId"], {}).get("content") != h.get("oldContent") for h in diff["hunks"]):
+        return True
+    if diff.get("replacesDoc") and not any(c["docName"] == diff["replacesDoc"] for c in live):  # withdrawn: the draft does not list the unchanged sections, alone it is a fragment
         return True
     return any(i not in now for i in diff.get("removedChunkIds", []))
 
@@ -162,7 +165,7 @@ NAME_TAKEN = "„{}“ heißt schon ein gültiges Dokument, das diese Einreichun
 def similar_docs(diff: dict[str, Any], live: list[dict[str, Any]]) -> list[str]:
     """Live documents this draft may be a version of: by name, or because half of the sections of the shorter one stand in the other
     word for word. Of every role, so only for L3. The same file name replaces its document without a question: what is valid beside
-    that one has been decided before. The Node engine finds the same ones."""
+    that one has been decided before."""
     if same_name(diff.get("replacesDoc"), diff["docName"]):
         return []
     mine = [s["content"].strip() for s in submitted_text(diff)]
@@ -643,9 +646,9 @@ def stage_document(
 
 
 def stage_text(token: str | None, *, title: str, target_doc: str, new_text: str, min_role: str = "L1", author: str | None = None) -> dict[str, Any]:
-    """Pasted-text variant (same semantics as the Node fallback): existing target ⇒ next version replaces it, else new document."""
+    """Pasted-text variant (clauses of a document): existing target ⇒ next version replaces it, else new document."""
     target = target_doc.strip()
-    if not 3 <= len(title.strip()) <= 120:  # same limits as stagePolicy in src/lib/db/staging.ts
+    if not 3 <= len(title.strip()) <= 120:
         raise ApiError(400, "BAD_TITLE", "Titel: 3–120 Zeichen.")
     if not re.fullmatch(r"[\w.\-&,() ]{3,120}", target):
         raise ApiError(400, "BAD_TARGET", "Zieldokument: 3–120 Zeichen (Buchstaben, Ziffern, Leerzeichen, . _ - & , ( )).")
@@ -826,9 +829,20 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             # the connector's L2 is a default nobody chose; below a role a person chose, the CISO says why
             if ROLE_RANK[min_role] < ROLE_RANK[staged_role] and not (diff["author"] == CONNECTOR_AUTHOR and staged_role == "L2") and len(override_note) < 10:
                 raise ApiError(400, "ROLE_REASON_REQUIRED", f"Eingereicht als {staged_role}: Für eine niedrigere Leserolle ist eine Begründung (mind. 10 Zeichen) erforderlich.")
+            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
+
+        # a withdrawn document (or one named like it) comes back under the role it had: below it, the CISO says why
+        lowest = min_role or min((h["minRole"] for h in diff["hunks"]), key=ROLE_RANK.__getitem__, default="L3")
+        live_ids = {c["id"] for c in db["live_chunks"]}
+        if not live_ids & ({h.get("oldChunkId") for h in diff["hunks"]} | set(diff.get("removedChunkIds", []))):
+            floor = max((r for n, r in withdrawn(db["audit_logs"]) if same_series(n, diff["docName"])), key=ROLE_RANK.__getitem__, default="L1")
+            if ROLE_RANK[lowest] < ROLE_RANK[floor]:
+                if len(override_note) < 10:
+                    raise ApiError(400, "ROLE_REASON_REQUIRED", f"Ein zurückgezogenes Dokument dieses Namens war bis {floor} geschützt: Leserolle {floor} wählen oder die niedrigere begründen (mind. 10 Zeichen).")
+                role_note += f"; Leserolle {lowest} trotz zurückgezogener Fassung bis {floor} (Begründung: {override_note})"
+        if min_role and min_role != staged_role:  # only now: a refused approval must not change the diff
             for h in diff["hunks"]:
                 h["minRole"] = min_role
-            role_note += f"; Leserolle {staged_role} → {min_role}" + (f" (Begründung: {override_note})" if override_note else "")
 
         unchanged_live = recorded_live_hash(db) == live_hash(db["live_chunks"])  # else the mismatch stays visible: nothing new is recorded
         superseded, moved = 0, 0
@@ -836,6 +850,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         with VECTORS.lock:
             VECTORS.reload()
             removed_ids = set(diff.get("removedChunkIds", []))
+            ending = removed_ids | {h["oldChunkId"] for h in diff["hunks"]}
+            old_version = archive(db["live_chunks"], {c["docName"] for c in db["live_chunks"] if c["id"] in ending} | {diff.get("replacesDoc")}, actor["email"], diff["docName"])
             for h in diff["hunks"]:
                 if h["oldChunkId"]:
                     before = len(db["live_chunks"])
@@ -871,6 +887,9 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
             refresh_lexical(db["live_chunks"])  # BM25 terms + spans are precomputed here, never per query
             VECTORS.save()
         db["staged_diffs"].pop(idx)
+        for d in db["staged_diffs"]:  # what the CISO is asked about must be what is in force now
+            if d["status"] == "pending":
+                d["similarDocs"] = similar_docs(d, db["live_chunks"])
         db["meta"]["liveVersion"] += 1
         if open_conflicts:
             resolution = f"Override ({len(open_conflicts)} Konflikt akzeptiert: {', '.join(c['id'] for c in open_conflicts)}; Begründung: {override_note})"
@@ -881,6 +900,6 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         append_audit(db, actor["email"], actor["role"], "APPROVED_AND_MERGED", diff["docName"], "SUCCESS",
                      (f"{diff_id} freigegeben; {resolution}{role_note}" if "ownBeside" in diff  # L2 reads the audit: numbers would tell of sections above its role
                       else f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
-                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else ""))
+                      + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else "")) + old_version
                      + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

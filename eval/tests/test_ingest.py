@@ -551,15 +551,9 @@ class PdfTwoColumns(unittest.TestCase):
 
 class DocumentNames(unittest.TestCase):
     def test_same_rule_as_node(self) -> None:
-        # src/lib/db/staging.ts safeDocName keeps the same characters: letters, digits, space . _ - & , ( )
+        # kept characters: letters, digits, space . _ - & , ( )
         self.assertEqual(rag.safe_doc_name("Richtlinie für IAM, Endgeräte & Wechselmedien (v2).pdf"), "Richtlinie für IAM, Endgeräte & Wechselmedien (v2).pdf")
         self.assertEqual(rag.safe_doc_name("a/b\\c<d>|e?.md"), "c_d__e_.md")
-
-    def test_node_uses_the_same_character_class(self) -> None:
-        ts = (ROOT / "src" / "lib" / "db" / "staging.ts").read_text(encoding="utf-8")
-        self.assertIn('replace(/[^\\p{L}\\p{N}_.\\-&,() ]/gu, "_")', ts)
-        self.assertIn("const DOC_NAME_RE = /^[\\p{L}\\p{N}_.\\-&,() ]{3,120}$/u;", ts)
-        self.assertIn('re.sub(r"[^\\w.\\-&,() ]", "_", base)', (ROOT / "engine" / "ingest" / "parse.py").read_text(encoding="utf-8"))
 
     def test_same_topic_of_another_house_is_another_series(self) -> None:
         """A name where each side has a word of its own is another document: it must never replace the sections of the first."""

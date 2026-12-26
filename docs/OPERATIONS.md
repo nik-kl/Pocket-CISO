@@ -94,18 +94,46 @@ Vergleichswerte vom Entwicklungsrechner (MacBook M3 Pro, 36 GB, am Netzteil, Gre
 
 ## 6. Start
 
-In beiden Terminals zuerst die Konfiguration laden, beide Prozesse brauchen dieselben Werte:
-
 ```bash
-set -a; source .env; set +a
-export POCKET_CISO_ENV=production
-npm run engine                    # Terminal 1: Engine auf http://127.0.0.1:8000
-npm run build && npm run start    # Terminal 2: Gateway und Oberfläche auf http://localhost:3000
+npm run build    # einmal, und nach jeder Aktualisierung
+npm run serve    # Engine und Gateway zusammen, Werte aus .env, Produktionsmodus
 ```
+
+Danach steht im Terminal, unter welcher Adresse das System läuft und ob das Sprachmodell da ist. Strg-C beendet beide Prozesse.
+Endet einer von selbst, wird auch der andere gestoppt. Ist ein Port belegt, startet nichts; andere Ports setzen `PORT` (Gateway,
+Standard 3000) und `ENGINE_PORT` (Engine, Standard 8000) in der `.env`. Eine andere Datei als `.env`: `POCKET_CISO_ENV_FILE`.
+
+Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env; set +a; export POCKET_CISO_ENV=production`, dann
+`npm run engine` und `npm run start`.
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
 
 Ein neues Rollenpasswort gilt nach dem Neustart des Gateways und beendet alle laufenden Sitzungen dieser Rolle.
+
+### Autostart (macOS)
+
+Vorlage, noch nicht auf einem Mac erprobt. Erst `npm run serve` von Hand prüfen, dann als
+`~/Library/LaunchAgents/local.pocket-ciso.plist` speichern und die drei Pfade anpassen (`which node` nennt den Ordner für `PATH`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.pocket-ciso</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>/PFAD/Pocket-CISO/scripts/serve.sh</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/PFAD/pocket-ciso.log</string>
+  <key>StandardErrorPath</key><string>/PFAD/pocket-ciso.log</string>
+</dict></plist>
+```
+
+- Einschalten: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.pocket-ciso.plist`
+- Ausschalten: `launchctl bootout gui/$(id -u)/local.pocket-ciso`. Ein `kill` reicht nicht, `KeepAlive` startet neu.
+- Der Dienst startet, wenn sich der Benutzer anmeldet, nicht schon beim Einschalten des Rechners.
+- Keine Passwörter in die plist schreiben, sie bleiben in der `.env` (`chmod 600 .env`).
+- Die Logdatei wächst unbegrenzt, gelegentlich leeren.
 
 ### Zugriff aus dem Firmennetz
 
@@ -179,14 +207,29 @@ curl -s http://127.0.0.1:8000/health
   an. Abhilfe: Datenordner prüfen, sonst Sicherung einspielen (Abschnitt 8). Erkannt wird das an `.db-initialized` oder
   `vectors.json` im Datenordner. Zeigt `POCKET_CISO_DATA_DIR` auf einen ganz leeren Ordner, sieht das wie ein erster Start
   aus: Dann steht nur `Neue leere Datenbank angelegt: <Pfad>` im Log des Gateways.
+- `queue`: `running` und `waiting` zeigen, wie viele Modellaufrufe laufen und warten (Abschnitt 13).
 - `ollama.connected: false`: Der LLM-Server ist nicht erreichbar. Die Engine liefert dann nur gekennzeichnete Fundstellen.
 
 ## 8. Sicherung
 
 Der gesamte Zustand liegt im Datenordner (`POCKET_CISO_DATA_DIR`, Standard `./data`): Datenbank mit Audit-Kette
-(`pocket-ciso-db.json`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
-sich neu berechnen) und der Eingangsordner. Sichern bei gestoppter Engine oder über
-einen Dateisystem-Snapshot:
+(`pocket-ciso-db.json`), alte Fassungen (`history/`), Vektoren (`vectors.json`), die Urteile der Injection-Prüfung (`injection-cache.json`, lässt
+sich neu berechnen) und der Eingangsordner. Sichern im laufenden Betrieb, mit geladener `.env`:
+
+```bash
+npm run backup -- /Volumes/Sicherung/pocket-ciso --keep 14
+```
+
+Der Befehl schreibt ein Archiv mit Prüfsumme, entpackt es wieder und prüft die Kopie wie unten in Schritt 3 (ohne Frage). Erst danach
+löscht er geprüfte Archive über `--keep` hinaus. Rückgabewert 1 und `SICHERUNG FEHLGESCHLAGEN`: Die alten Sicherungen bleiben, ein
+Archiv mit Befund endet auf `.fehlerhaft`. Verknüpfungen (Symlinks) und ein Eingangsordner außerhalb des Datenordners sind nicht
+enthalten. Täglich um 2 Uhr, als Zeile in `crontab -e` (auf macOS nicht ausprobiert, `cron` braucht dort vermutlich Festplattenvollzugriff):
+
+```
+0 2 * * * cd /pfad/Pocket-CISO && set -a && . ./.env && set +a && npm run backup -- /Volumes/Sicherung/pocket-ciso >> "$HOME/pocket-ciso-backup.log" 2>&1
+```
+
+Von Hand, nur bei gestoppter Engine und gestopptem Gateway oder über einen Dateisystem-Snapshot:
 
 ```bash
 tar -czf pocket-ciso-data-$(date +%F).tgz -C "$(dirname "$POCKET_CISO_DATA_DIR")" "$(basename "$POCKET_CISO_DATA_DIR")"
@@ -227,6 +270,8 @@ PY
    `BESTANDEN` (Rückgabewert 0) heißt: Datenbank lesbar, Audit-Kette lückenlos, Anker passt, jeder Abschnitt hat seinen
    Inhalts-Hash, `vectors.json` lesbar, die Frage findet Stellen. Sonst `NICHT BESTANDEN: <Grund>` und Rückgabewert 1.
 4. Engine und Gateway stoppen, Datenordner ersetzen, starten, Health-Check (Abschnitt 7).
+5. Dokumente, die nach der Sicherung zurückgezogen wurden, sind wieder in Kraft: im Audit-Log des alten Stands nach
+   `DOCUMENT_WITHDRAWN` sehen und erneut zurückziehen.
 
 Ergebnis der Probe: gute Sicherung → BESTANDEN (33 Audit-Einträge, 248 Abschnitte, Frage mit Fundstellen). Laut
 gescheitert sind: beschädigtes Archiv (Prüfsumme `FAILED`; trotzdem entpackt: „vectors.json ist beschädigt“), anderes
@@ -234,6 +279,29 @@ Secret („Audit-Anker passt nicht“), ein veränderter Audit-Eintrag („Audit
 Richtliniensatz („Abschnitt mit falschem Inhalts-Hash“). Nicht erkennbar ohne Prüfsumme: veränderte Zahlen in einer
 weiterhin lesbaren `vectors.json` – im Zweifel die Datei löschen, sie wird beim Start neu berechnet. Die Frage in der
 Probe lief ohne Sprachmodell (Stufe 1).
+
+### Alte Fassungen und Zurückziehen
+
+Bei jeder Freigabe, die ein Dokument ändert, legt das System die bisherige Fassung vollständig unter `history/` ab. Der Eintrag im
+Audit-Log nennt den Hash der Datei, die Wiederherstellungsprüfung und die Sicherung prüfen ihn. Fehlt der Platz zum Ablegen, wird nicht
+freigegeben. Fassungen von vor dieser Version sind nicht vorhanden. Es wird nichts automatisch gelöscht.
+
+Alte Fassungen liest nur L3, auch wenn der Text früher für L1 galt. Zurückziehen kann nur L3, mit Begründung (mindestens 10 Zeichen).
+Das Dokument ist danach sofort in keiner Antwort mehr. Wieder in Kraft setzen: neu einreichen und freigeben. Liegt die Datei
+unverändert im Eingangsordner, wird sie nicht erneut eingereicht; eine geänderte Datei schon, dann als neues Dokument.
+
+Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ersetzt …“ oder „Eigenes Dokument“.
+
+Ein Dokument mit gleichem oder ähnlichem Namen behält die letzte Leserolle als Untergrenze: Darunter gibt L3 es nur mit Begründung frei.
+
+In der Oberfläche unter „Bestand & Audit“. Über die Schnittstelle, mit dem Token aus `authenticate`:
+
+```bash
+api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$1"; }
+api '{"action":"history"}'                       # Liste, neueste zuerst
+api '{"action":"history","id":"<id aus der Liste>"}'   # mit Text
+api '{"action":"withdraw","docName":"Fuhrpark 2025.md","reason":"Ersatzlos gestrichen, Beschluss vom 12.1."}'
+```
 
 ## 9. Importdauer
 
@@ -246,8 +314,7 @@ Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check
 Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
 die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
 ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
-danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import, kein zweiter über den
-lokalen Ersatzpfad. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
+danach 200 („unverändert seit dem letzten Sync“); auch dann genau ein Diff und ein Import. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
@@ -262,6 +329,8 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
 - `next` ist exakt gepinnt (16.4.5, Stand 2026-12-13: `npm audit` ohne Befund; 16.0.0–16.4.4 waren betroffen).
   Updates nie automatisch und nie per `next upgrade`: nach `npm install next@<gepatchte Version> --save-exact` die Engine-Tests
   (`npm run test:engine`), `npx tsc --noEmit`, `npm run build` und einen Eval-Lauf im Modus `node` ausführen.
+- Die Python-Pakete stehen mit genauer Version in `engine/constraints.txt`; `pip install -r engine/requirements.txt` hält sich daran.
+  Erneuern nur bewusst, mit denselben Tests.
 - Modelle nie nebenbei aktualisieren: Ein neuer Digest ist eine neue Basislinie (Abschnitt 2).
 
 ## 11. Bekannte Grenzen
@@ -317,13 +386,20 @@ praktisch abgeschaltet. Zeiten enthalten das Warten in der Schlange.
 \* höher nur, weil abgebrochene Modellaufrufe schnell enden. Speicher in allen drei Läufen: Ollama 19,6 GB, Engine und
 Gateway je etwa 0,1 GB.
 
-Was passiert: Ollama bearbeitet eine Anfrage nach der anderen. Wartet ein Modellaufruf länger als `LLM_TIMEOUT` (14 s),
-gibt die Engine statt der Antwort die Fundstellen aus („nicht als Antwort bestätigt“); dauert die ganze Anfrage länger
-als 25 s, antwortet das Gateway über die einfache Ersatz-Engine. Es entstehen keine Fehler und keine falschen Antworten,
-aber ab drei Nutzern, die ohne Pause fragen, gehen Antworten verloren – ohne Hinweis, dass Überlast der Grund ist.
+Die Tabelle zeigt den Stand **vor** der Warteschlange: Die Wartezeit zählte als Modellzeit (`LLM_TIMEOUT`, 14 s), deshalb gingen ab
+drei Nutzern Antworten verloren. Mit dem echten Modell ist seither nicht neu gemessen.
+
+Seit dem 25.12.2026 stellt die Engine Modellaufrufe an (`engine/model_queue.py`): erst die Prüfung einer schon geschriebenen Antwort,
+dann die nächste Frage, Importe in den Lücken. Die Wartezeit zählt nicht als Modellzeit. Eine Frage wartet höchstens
+`LLM_QUEUE_WAIT` Sekunden (Standard 60, beide Prozesse brauchen denselben Wert), höchstens 16 Fragen warten. Danach zeigt die Engine
+Fundstellen mit `trace.overloaded` und dem Hinweis, dass das Modell ausgelastet war. Ein Import kann bei Dauerlast lange brauchen.
+Nur für Server, die mehrere Anfragen zugleich rechnen (vLLM): `LLM_PARALLEL`.
+
+Vergleich mit einer Attrappe statt des Modells (Linux, 3,5 s je Antwort plus 0,5 s Prüfung, 5 Nutzer mit je 3 Fragen): vorher 9 von 15
+beantwortet, nachher 15 von 15; längste Antwort 24,6 s vorher, 24,0 s nachher.
 
 Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
 gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
 ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
-abarbeiten. Offen (nicht gebaut): eine Warteschlange in der Engine, die die Wartezeit nicht als Modellzeit zählt und
-dem Nutzer „Platz n“ zeigt.
+abarbeiten. Offen (nicht gebaut): die Oberfläche zeigt weder den Platz in der Warteschlange noch den Hinweis auf Überlast, wenn
+Fundstellen da sind (UI_NOTES.md, Abschnitt 6).

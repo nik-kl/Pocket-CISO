@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, OLLAMA_BASE_URL
+from engine.model_queue import QUEUE
 from engine.store import actor_for, locked_db
 
 
@@ -69,6 +70,9 @@ async def _unhandled(_: Request, e: Exception) -> JSONResponse:
 
 def bearer(authorization: str | None) -> str | None:
     return authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+
+
+OVERLOADED = "Das Sprachmodell ist gerade ausgelastet, deshalb wurde keine Antwort geprüft. Bitte später erneut fragen."
 
 
 class QueryBody(BaseModel):
@@ -121,6 +125,7 @@ def service_status() -> dict:
         "ollama": {"connected": names is not None, "baseUrl": OLLAMA_BASE_URL, "llmModel": rag.OLLAMA.llm_model(), "judgeModel": rag.OLLAMA.judge_model(), "embedModel": rag.OLLAMA.embed_model(), "models": names or [],
                    "missingModels": missing},
         "engineMode": rag.engine_label(), "vectorCount": rag.VECTORS.count(), "vectorEngine": rag.VECTORS.engine,
+        "queue": QUEUE.status(),
         "autoSync": AUTO_SYNC, "autoSyncSeconds": AUTO_SYNC_SECONDS if AUTO_SYNC else None,
         "liveChunks": len(db["live_chunks"]) if db else 0, "pendingDiffs": sum(1 for d in db["staged_diffs"] if d["status"] == "pending") if db else 0,
     }
@@ -134,7 +139,13 @@ def health() -> dict:
 @app.post("/query")
 def query(body: QueryBody, authorization: str | None = Header(default=None)) -> dict:
     """Pipeline B — stateless: only the question is accepted, there is no session/history parameter."""
-    return rag.run_query(bearer(authorization), body.question)
+    QUEUE.take_refused()  # server threads are reused
+    out = rag.run_query(bearer(authorization), body.question)
+    if QUEUE.take_refused():  # "no confirmed answer" would sound like a statement about the documents
+        out["result"]["trace"]["overloaded"] = True
+        out["result"]["segments"].append({"type": "note", "text": OVERLOADED})
+        out["answer"] = f"{out['answer']} {OVERLOADED}"
+    return out
 
 
 @app.post("/query-fast")

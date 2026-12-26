@@ -1,8 +1,15 @@
 # UI-Notizen für den UI-Branch
 
-Die UI ist auf `engine-v3` eingefroren. Hier steht, wo sie auf neue, additive API-Antworten nicht passend reagiert.
+Die Sperre der UI ist seit dem 25.12.2026 aufgehoben. Hier steht, wo sie auf neue, additive API-Antworten nicht passend reagiert.
 Geprüft am 14.12.2026 mit Headless-Chromium gegen `next start` (Produktionsmodus, Build von `engine-v3`).
 Screenshots: [`docs/ui-shots/`](ui-shots/) – nur erfundene Inhalte (leere Test-DB, erzeugtes „Grosses_Handbuch.md“).
+
+**Stand 25.12.2026, erledigt:** 202 ist ein Hinweis, die Freigabeliste lädt alle 15 s nach (Abschnitt 1); `DB_MISSING`/`DB_CORRUPT` zeigen den Text der
+Antwort (5); Überlast (6); alte Fassungen (7); Entwürfe ohne geänderte Abschnitte (8). Beispielfragen, Demo-Passwörter und Zurücksetzen erscheinen nur
+im Demo-Modus (`snapshot.demo`). Entfernt, weil es nicht stimmte: OIDC-Gruppen, Jira-Versand, erfundene Zeilennummern und Fortschrittsschritte.
+`conflict.hunkId` nennt den neuen Abschnitt; fehlt es (ältere Entwürfe, Hinweise ohne Abschnitt), verweist die Oberfläche auf die Änderungen.
+
+Die Abschnitte darunter beschreiben den Befund vom 14.12.2026.
 
 **Priorität 1: `202 STILL_RUNNING` darf kein roter Fehler sein.** Wer den roten Toast sieht, lädt dieselbe Datei noch
 einmal hoch oder meldet einen Ausfall, während der erste Import weiterläuft (Abschnitt 1).
@@ -42,7 +49,7 @@ hat `staged[].truncated`. Der Server gibt nur mit Override und Begründung frei,
 Eine Datei im Inbox-Ordner, die an sich selbst scheitert (leer, defekt, verschlüsselt, zu groß), wird einmal verarbeitet.
 Danach: ein Audit-Eintrag `action: "INBOX_FAILED"`, `status: "FAILED"`, `target` = Dateiname, `detail` = Fehlertext; in der DB
 `meta.failedFiles[<Datei>] = { sha256, error }` (nicht Teil des Snapshots). Der Sync-Bericht nennt sie bei jedem Durchlauf
-weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Python und Node-Ersatz).
+weiter unter `report.failed[] = { file, error }`.
 
 | Feld | Ist | Erwartet |
 |---|---|---|
@@ -65,3 +72,20 @@ weiter unter `report.failed[] = { file, error }`. Gilt für beide Engines (Pytho
   ist `overrideReason` Pflicht (400 `ROLE_REASON_REQUIRED`), bei Inbox-Dokumenten nicht. Der Dialog fragt „Wer darf dieses Dokument lesen?“.
 - 503 `DB_MISSING` / `DB_CORRUPT`: `fetchSnapshot` verwirft den Text und zeigt „Backend nicht erreichbar“. Erwartet: `error` der
   Antwort anzeigen.
+
+## 6. Warteschlange vor dem Modell
+
+- `query` kann bis zu 60 s warten (`LLM_QUEUE_WAIT`). Die Oberfläche zeigt nach 8 s „Prüfung nicht abgeschlossen“ und ersetzt das, sobald
+  die Antwort da ist. Erwartet: „wartet auf das Modell“, solange die Anfrage läuft.
+- Erledigt: `trace.overloaded: true` zeigt „System ausgelastet“ mit der Bitte, noch einmal zu fragen.
+
+## 7. Alte Fassungen und Zurückziehen (erledigt, nur L3)
+
+- „Knowledge DB“: Abschnitt öffnen, „Ganzes Dokument zurückziehen“, Begründung. Reiter „Alte Fassungen“: Liste, Text erst beim Öffnen.
+  `intact: false` ist als Fehler hervorgehoben, dann ohne Text.
+
+## 8. Entwurf, der nur Abschnitte streicht
+
+- `diff.hunks` kann leer sein, dann steht die Änderung allein in `removedChunkIds`. Die Oberfläche zeigt die entfallenden Klauseln, darüber
+  aber „0 Chunk Modified“. Erwartet: bei leeren `hunks` diese Überschrift weglassen.
+- `summary` nennt die Zahl der Konflikte über die sechs gezeigten hinaus. Sie kommen beim ersten Freigabeversuch dazu (Abschnitt 5).

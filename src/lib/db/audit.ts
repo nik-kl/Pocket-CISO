@@ -46,7 +46,7 @@ export const liveHash = (db: Db): string =>
 export function recordedLiveHash(db: Db): string | null {
   for (let i = db.audit_logs.length - 1; i >= 0; i--) {
     const e = db.audit_logs[i];
-    const m = e.action === "APPROVED_AND_MERGED" || e.action === "LIVE_BASELINE" ? /Bestand ([0-9a-f]{64})$/.exec(e.detail) : null;
+    const m = ["APPROVED_AND_MERGED", "DOCUMENT_WITHDRAWN", "LIVE_BASELINE"].includes(e.action) ? /Bestand ([0-9a-f]{64})$/.exec(e.detail) : null;
     if (m) return m[1];
   }
   return null;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Database, GitPullRequest, Lock, LockOpen, Scale, ShieldCheck, Terminal } from "lucide-react";
+import { Database, GitPullRequest, Lock, LockOpen, Menu, Scale, ShieldCheck, Terminal } from "lucide-react";
 import StatelessChatView from "@/components/StatelessChatView";
 import CisoDiffDashboard from "@/components/CisoDiffDashboard";
 import KnowledgeAndAuditView from "@/components/KnowledgeAndAuditView";
@@ -16,9 +16,9 @@ const SESSION_KEY = "pocket-ciso-session";
 const ROLES: Role[] = ["L1", "L2", "L3"];
 
 const CRUMBS: Record<View, [string, string]> = {
-  chat: ["Workspace", "Ask Pocket CISO"],
-  ciso: ["Governance", "Policy Diff Queue"],
-  kb: ["Governance", "Knowledge DB & Audit Log"],
+  chat: ["Arbeitsbereich", "Fragen"],
+  ciso: ["Verwaltung", "Freigabe"],
+  kb: ["Verwaltung", "Bestand & Audit"],
 };
 
 // App shell: owns the RBAC session, the server snapshot (single source of truth) and the active workspace.
@@ -29,10 +29,13 @@ export default function Page() {
   const [elevate, setElevate] = useState<Role | null>(null);
   const [toast, setToast] = useState<ToastMsg | null>(null);
   const [backend, setBackend] = useState<BackendStatus>(FALLBACK_BACKEND);
+  const [menu, setMenu] = useState(false); // sidebar on a narrow screen
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
   const notify = useCallback((text: string, tone: ToastMsg["tone"] = "info") => setToast({ id: Date.now(), tone, text }), []);
+
+  const closeToast = useCallback(() => setToast(null), []); // stable: otherwise every render restarts the timer
 
   const applySession = useCallback((s: Session) => {
     setSession(s);
@@ -43,10 +46,10 @@ export default function Page() {
   const refresh = useCallback(async () => {
     const token = sessionRef.current.token;
     const s = await fetchSnapshot(token);
-    if (!s) return notify("Backend nicht erreichbar.", "bad");
+    if (!s.ok) return notify(s.error, "bad");
     if (token && s.session.role !== sessionRef.current.role) {
       applySession(L1_SESSION);
-      notify("Sitzung abgelaufen — zurück auf L1.", "bad");
+      notify("Sitzung abgelaufen. Bitte neu anmelden.", "bad");
     }
     setSnap(s);
     setBackend(s.backend ?? FALLBACK_BACKEND);
@@ -81,7 +84,7 @@ export default function Page() {
     applySession(L1_SESSION);
     sessionRef.current = L1_SESSION;
     await refresh();
-    notify("Auf L1: Employee zurückgesetzt.", "info");
+    notify("Abgemeldet.", "info");
   }, [applySession, notify, refresh]);
 
   const pickRole = (r: Role) => {
@@ -101,7 +104,7 @@ export default function Page() {
     sessionRef.current = next;
     setElevate(null);
     await refresh();
-    notify(`${ROLE_META[next.role].id} entsperrt.`, "ok");
+    notify(`Angemeldet als ${ROLE_META[next.role].label}.`, "ok");
     return null;
   };
 
@@ -115,20 +118,20 @@ export default function Page() {
   const py = backend.mode === "python";
   const backendLabel = py
     ? backend.ollama
-      ? "Python FastAPI + Ollama (Connected)"
-      : "Python FastAPI · Rule Engine (Ollama offline)"
-    : "Local Fallback Engine (Active)";
-  const backendTone = py && backend.ollama ? "ok" : py ? "warn" : "neutral";
+      ? "KI-Engine bereit"
+      : "Sprachmodell nicht erreichbar"
+    : "KI-Engine nicht erreichbar, nur Stichwortsuche";
+  const backendTone = py && backend.ollama ? "ok" : "warn";
   const status = [
-    { k: "Vector DB", v: py ? `NumPy Store (${backend.vectorCount ?? 0} Vektoren)` : "Keyword Index (Local)" },
-    { k: "Inference", v: py && backend.ollama && backend.llmModel ? `${backend.llmModel} (Temp 0.0)` : "Rule-based (Temp 0.0)" },
-    { k: "Mode", v: "Stateless Zero-Retention" },
-    { k: "Collection", v: `${snap?.collection ?? "policies_live_v1"} (${snap?.totalChunks ?? "…"} Chunks)` },
+    { k: "Suche", v: py ? `${backend.vectorCount ?? 0} Vektoren` : "Stichwörter" },
+    { k: "Modell", v: py && backend.ollama && backend.llmModel ? backend.llmModel : "keines" },
+    { k: "Bestand", v: `${snap?.totalChunks ?? "…"} Abschnitte` },
   ];
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-fg antialiased selection:bg-brand/30">
-      <aside className="flex w-64 shrink-0 flex-col justify-between gap-4 overflow-y-auto border-r border-line bg-surface p-4">
+      {menu && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setMenu(false)} aria-hidden />}
+      <aside className={`${menu ? "fixed inset-y-0 left-0 z-40 flex" : "hidden"} w-64 shrink-0 flex-col justify-between gap-4 overflow-y-auto border-r border-line bg-surface p-4 md:static md:flex`}>
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-1">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-indigo-400 to-indigo-600 shadow-lg shadow-indigo-500/20">
@@ -140,63 +143,58 @@ export default function Page() {
             </div>
           </div>
 
-          <nav aria-label="Workspaces" className="space-y-1">
-            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Workspaces</div>
-            <button className={navItem(view === "chat")} onClick={() => setView("chat")} aria-current={view === "chat" ? "page" : undefined}>
+          <nav aria-label="Bereiche" className="space-y-1">
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Bereiche</div>
+            <button className={navItem(view === "chat")} onClick={() => { setView("chat"); setMenu(false); }} aria-current={view === "chat" ? "page" : undefined}>
               <Terminal size={15} className={icon(view === "chat")} />
-              <span className="flex-1">Ask Pocket CISO</span>
-              <span className="font-mono text-[10px] text-faint">B</span>
+              <span className="flex-1">Fragen</span>
             </button>
-            <button className={navItem(view === "ciso")} onClick={() => setView("ciso")} aria-current={view === "ciso" ? "page" : undefined}>
+            <button className={navItem(view === "ciso")} onClick={() => { setView("ciso"); setMenu(false); }} aria-current={view === "ciso" ? "page" : undefined}>
               <GitPullRequest size={15} className={icon(view === "ciso")} />
-              <span className="flex-1">Policy Diff &amp; Sign-Off</span>
-              {pending > 0 ? (
-                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-warn/15 px-1.5 text-[11px] font-semibold text-warn-fg ring-1 ring-inset ring-warn/30" title={`${pending} Pending Policy Diff${pending > 1 ? "s" : ""}`}>
+              <span className="flex-1">Freigabe</span>
+              {pending > 0 && (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-warn/15 px-1.5 text-[11px] font-semibold text-warn-fg ring-1 ring-inset ring-warn/30" title={`${pending} ausstehend`}>
                   {pending}
-                  <span className="sr-only"> Pending Policy Diff{pending > 1 ? "s" : ""}</span>
+                  <span className="sr-only"> ausstehend</span>
                 </span>
-              ) : (
-                <span className="font-mono text-[10px] text-faint">A</span>
               )}
             </button>
-            <button className={navItem(view === "kb")} onClick={() => setView("kb")} aria-current={view === "kb" ? "page" : undefined}>
+            <button className={navItem(view === "kb")} onClick={() => { setView("kb"); setMenu(false); }} aria-current={view === "kb" ? "page" : undefined}>
               <Database size={15} className={icon(view === "kb")} />
-              <span className="flex-1">Knowledge DB &amp; Audit Log</span>
+              <span className="flex-1">Bestand &amp; Audit</span>
             </button>
           </nav>
 
-          <section className="rounded-lg border border-line bg-canvas p-3" aria-label="System status">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">System Status</div>
+          <section className="rounded-lg border border-line bg-canvas p-3" aria-label="Systemstatus">
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Systemstatus</div>
             <div
               data-testid="backend-status"
               data-mode={backend.mode}
               title={backend.engineMode}
-              className={`mb-2.5 flex items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] leading-4 ${
+              className={`flex items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] leading-4 ${
                 backendTone === "ok" ? "border-ok/30 bg-ok/10 text-ok-fg" : backendTone === "warn" ? "border-warn/30 bg-warn/10 text-warn-fg" : "border-line bg-surface text-muted"
               }`}
             >
               <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${backendTone === "ok" ? "bg-ok shadow-[0_0_6px_var(--ok)]" : backendTone === "warn" ? "bg-warn" : "bg-faint"}`} />
               <span>
-                <span className="opacity-70">Backend: </span>
-                <span className="font-medium">{backendLabel}</span>
+                                <span className="font-medium">{backendLabel}</span>
               </span>
             </div>
-            <ul className="space-y-1.5">
+            {session.role !== "L1" && <ul className="mt-2.5 space-y-1.5">
               {status.map((r) => (
                 <li key={r.k} className="flex items-start gap-2 text-[11px] leading-4">
-                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-ok shadow-[0_0_6px_var(--ok)]" />
-                  <span>
+                                    <span>
                     <span className="text-faint">{r.k}: </span>
                     <span className="font-mono text-muted">{r.v}</span>
                   </span>
                 </li>
               ))}
-            </ul>
+            </ul>}
           </section>
         </div>
 
-        <section className="space-y-1.5" aria-label="Active RBAC identity">
-          <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Active RBAC Identity</div>
+        <section className="space-y-1.5" aria-label="Angemeldet als">
+          <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Angemeldet als</div>
           <div role="radiogroup" aria-label="Rolle wählen" className="space-y-1 rounded-xl border border-line bg-canvas p-1.5">
             {ROLES.map((r) => {
               const active = r === session.role;
@@ -206,7 +204,6 @@ export default function Page() {
                     role="radio"
                     aria-checked={active}
                     aria-label={`${ROLE_META[r].id} (${ROLE_META[r].sub})`}
-                    title={`${r} → ${ROLE_META[r].group} (Entra ID / OIDC Gruppe)`}
                     onClick={() => pickRole(r)}
                     className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
                       active ? "border-line-strong bg-raised text-fg" : "border-transparent text-muted hover:bg-raised/60 hover:text-fg"
@@ -216,7 +213,7 @@ export default function Page() {
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px] font-medium leading-4">{ROLE_META[r].id}</span>
                       <span className="block text-[11px] leading-4 text-faint">{ROLE_META[r].sub}</span>
-                      {active && <span className="block truncate font-mono text-[10px] leading-4 text-brand-fg">{snap?.personalLogin.includes(r) ? session.email : ROLE_META[r].group}</span>}
+                      {active && snap?.personalLogin.includes(r) && <span className="block truncate font-mono text-[10px] leading-4 text-brand-fg">{session.email}</span>}
                     </span>
                     {!active && ROLE_META[r].needsPassword && <Lock size={12} className="text-faint" />}
                     {active && r !== "L1" && <span className="w-5" aria-hidden />}
@@ -224,8 +221,8 @@ export default function Page() {
                   {active && r !== "L1" && (
                     <button
                       onClick={() => void logout()}
-                      aria-label="Sperren und zu L1 wechseln"
-                      title="Lock / Logout to L1"
+                      aria-label="Abmelden"
+                      title="Abmelden"
                       className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-faint hover:bg-canvas hover:text-bad-fg"
                     >
                       <LockOpen size={13} />
@@ -239,10 +236,11 @@ export default function Page() {
       </aside>
 
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-line bg-canvas/80 px-6 backdrop-blur">
-          <div className="flex items-center gap-2 text-[13px]">
-            <span className="text-faint">{CRUMBS[view][0]}</span>
-            <span className="text-line-strong">/</span>
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-line bg-canvas/80 px-4 backdrop-blur md:px-6">
+          <div className="flex min-w-0 items-center gap-2 text-[13px]">
+            <button onClick={() => setMenu(true)} aria-label="Menü" className="rounded-md p-1.5 text-muted hover:bg-raised md:hidden"><Menu size={16} /></button>
+            <span className="hidden text-faint sm:inline">{CRUMBS[view][0]}</span>
+            <span className="hidden text-line-strong sm:inline">/</span>
             <span className="font-medium text-fg">{CRUMBS[view][1]}</span>
           </div>
           <div className="flex items-center gap-2">
@@ -254,24 +252,19 @@ export default function Page() {
               Assistenzsystem — Keine rechtsverbindliche Freigabe
             </span>
             <ThemeSwitcher />
-            <span title={`${session.role} → ${ROLE_META[session.role].group} (Entra ID / OIDC Gruppe)`}>
-              <Badge tone={roleTone(session.role)} className="!px-2 !py-1">
-                <span className="font-mono">{session.role}</span> Clearance · {session.clearance}
-                <span className="hidden border-l border-current/20 pl-1.5 font-mono text-[10px] opacity-80 2xl:inline">{ROLE_META[session.role].group}</span>
-              </Badge>
-            </span>
+            <Badge tone={roleTone(session.role)} className="!px-2 !py-1">{ROLE_META[session.role].id}</Badge>
           </div>
         </header>
 
         <main className="min-h-0 flex-1 overflow-hidden">
           {view === "chat" && <StatelessChatView session={session} snap={snap} notify={notify} onElevate={setElevate} />}
-          {view === "ciso" && <CisoDiffDashboard session={session} snap={snap} refresh={refresh} notify={notify} />}
+          {view === "ciso" && <CisoDiffDashboard session={session} snap={snap} refresh={refresh} notify={notify} engine={backend.mode === "python"} />}
           {view === "kb" && <KnowledgeAndAuditView session={session} snap={snap} refresh={refresh} notify={notify} />}
         </main>
       </div>
 
-      <ElevationModal role={elevate} personal={!!elevate && !!snap?.personalLogin.includes(elevate)} onClose={() => setElevate(null)} onSubmit={submitElevation} />
-      <Toast toast={toast} onDone={() => setToast(null)} />
+      <ElevationModal demo={!!snap?.demo} role={elevate} personal={!!elevate && !!snap?.personalLogin.includes(elevate)} onClose={() => setElevate(null)} onSubmit={submitElevation} />
+      <Toast toast={toast} onDone={closeToast} />
     </div>
   );
 }

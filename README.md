@@ -4,11 +4,11 @@ Pocket CISO is an on-premise compliance and policy assistant for DACH organizati
 
 The prototype is designed for a controlled enterprise demo:
 
-- **Pipeline B — Ask Pocket CISO:** stateless, RBAC-filtered retrieval with German and English query support, grounded answers, citations, telemetry, and a hard fallback when evidence is insufficient.
-- **Pipeline A — Policy Diff & Sign-Off:** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
+- **Pipeline B — questions (“Fragen”):** stateless, RBAC-filtered retrieval with German and English query support, grounded answers, citations, telemetry, and a hard fallback when evidence is insufficient.
+- **Pipeline A — approval (“Freigabe”):** PDF, DOCX, Markdown, and TXT ingestion; semantic red/green diffs; table-aware chunking; conflict detection; ticket-backed approval; and merge to the live policy collection.
 - **Zero-touch ingestion:** the `data/inbox/` folder (gitignored; sample documents in `dummy-data/comp_1_policy-samples/docs/`) acts as a SharePoint/SMB connector stand-in. Manual sync or an optional polling cycle stages changed files for CISO review.
-- **Closed-loop governance:** Jira/ServiceNow-style webhook payload previews, ticket resolution, hash-chained audit logs, JSON/CSV export, and a printable executive summary.
-- **Hybrid resilience:** the browser uses Python first when available and falls back to the local TypeScript engine when Python or Ollama is offline.
+- **Closed-loop governance:** internal tasks and their resolution (nothing is sent to Jira or ServiceNow; demo mode shows a sample payload), hash-chained audit logs, JSON/CSV export, and a printable executive summary.
+- **Readable without the engine:** if Python is down, reading, search hits, tickets and export go on; new documents and approvals wait until it is back.
 
 > **Disclaimer:** Pocket CISO is an assistive prototype. It is not legal advice and does not provide legally binding approval. Answers are based only on indexed, approved policy content.
 
@@ -63,7 +63,7 @@ These credentials are available only when an explicit demo flag is set. `POCKET_
 
 ### 3. Optional watched-inbox polling
 
-The UI’s **Sync Inbox** action is always available. To also poll the inbox every 30 seconds:
+The UI’s **Eingangsordner lesen** action is always available. To also poll the inbox every 30 seconds:
 
 ```bash
 POCKET_CISO_DEMO=1 AUTO_SYNC=1 npm run engine
@@ -91,23 +91,18 @@ npm run dev                 # Terminal 2: UI auf http://localhost:3000
 ```
 
 Login: L1 ohne Passwort; L2 mit dem Wert von `POCKET_CISO_L2_PASSWORD`, L3 mit dem Wert von `POCKET_CISO_L3_PASSWORD` aus der `.env`. Persönliche Konten statt gemeinsamer Passwörter: [Betriebsanleitung, Abschnitt 6](./docs/OPERATIONS.md#6-start).
-Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder `data/inbox/` (Beispiele: `cp dummy-data/comp_1_policy-samples/docs/* data/inbox/`, dann *Sync Inbox*).
+Ohne Demo-Flag startet die Datenbank leer; Richtlinien kommen über Upload oder `data/inbox/` (Beispiele: `cp dummy-data/comp_1_policy-samples/docs/* data/inbox/`, dann *Eingangsordner lesen*).
 
 ## Production configuration
 
-Never run a deployment with the seeded demo credentials. Start **both** processes with the same values:
+Never run a deployment with the seeded demo credentials. Put the secret and the passwords into `.env` (template: `.env.example`), then start engine and gateway with one command:
 
 ```bash
-export POCKET_CISO_ENV=production
-export POCKET_CISO_SECRET='replace-with-at-least-32-random-characters'
-export POCKET_CISO_L2_PASSWORD='at-least-14-characters'
-export POCKET_CISO_L3_PASSWORD='at-least-14-characters'
-
-# terminal 1
-npm run engine
-# terminal 2
-npm run build && npm run start
+npm run build       # once, and after every update
+npm run serve       # both processes in production mode; Ctrl-C stops both
 ```
+
+It names a port that is in use, a missing model or an unreachable model server. If one process ends, the other is stopped too. Autostart: [operations manual, section 6](./docs/OPERATIONS.md#autostart-macos).
 
 In production mode:
 
@@ -125,23 +120,23 @@ In demo mode (`POCKET_CISO_DEMO=1`) a local `data/.auth-secret` is generated wit
 ### Ask a policy question
 
 1. Select an RBAC role in the sidebar.
-2. Ask a question in **Ask Pocket CISO**.
+2. Ask a question in **Fragen**.
 3. Review the question parts, RBAC filter, retrieval score, lexical support, verification (span verifier, or "nicht verifiziert" for search hits), engine mode, and latency in **Under the Hood**. The retrieval score is a raw similarity, not a probability.
 4. Open a citation to inspect the exact source chunk, SHA-256, approval metadata, and similarity.
 5. Results are one of three kinds: a verified **answer**, labelled **search hits** (sources found but not confirmed as an answer, including "Mögliche Widersprüche" between documents), or a **fallback** ("Keine belegbare Antwort im freigegebenen Bestand.") with a CISO-office ticket.
 
 ### Stage and approve a policy update
 
-1. Open **Policy Diff & Sign-Off**.
-2. Click **+ Stage Policy Update** to upload a PDF/DOCX/Markdown/TXT file or paste policy text.
+1. Open **Freigabe**.
+2. Click **Dokument einreichen** to upload a PDF/DOCX/Markdown/TXT file or paste policy text.
 3. Choose the minimum clearance and optional replacement document.
 4. Review semantic red/green hunks and cross-document conflict alerts.
-5. Create a Sync-Ticket per conflict and resolve it (Knowledge DB & Audit Log), or tick the CISO override and give a reason (≥ 10 characters; audited with the conflict ids).
+5. Create a task per conflict (**Aufgabe anlegen**) and resolve it under **Bestand & Audit**, or tick **Trotz Konflikt freigeben** and give a reason (≥ 10 characters; audited with the conflict ids).
 6. Approve and merge: changed clauses replace their predecessors, clauses that no longer exist are removed, and the document series is renamed to the new version. A stale base (live data changed since staging) is rejected.
 
 ### Sync the watched inbox
 
-Use **Sync Inbox** beside the staging button, or enable `AUTO_SYNC=1`. The connector:
+Use **Eingangsordner lesen** beside the staging button, or enable `AUTO_SYNC=1`. The connector:
 
 - scans supported files without following symlinks or dotfiles;
 - compares file SHA-256 values with `meta.ingestedFiles`;
@@ -151,9 +146,9 @@ Use **Sync Inbox** beside the staging button, or enable `AUTO_SYNC=1`. The conne
 
 ### Resolve tickets and export evidence
 
-In **Knowledge DB & Audit Log**:
+In **Bestand & Audit**:
 
-- expand a ticket to inspect its Jira/ServiceNow-style webhook payload;
+- expand a task to resolve it; as CISO, withdraw a document and read old versions (**Alte Fassungen**);
 - resolve tickets as an L2/L3 user with a resolution note;
 - export the NIS-2 audit report as JSON or CSV;
 - open **Print / PDF Summary** to print the governance summary.
@@ -171,16 +166,16 @@ Browser
 Next.js /api/v1 gateway
   ├── Python FastAPI :8000 ── Ollama :11434
   │     └── BM25 + BGE-M3 (RRF), Qwen3 30B (fallback Qwen2.5 7B): one structured answer call + code guarantees, document parsing
-  └── TypeScript fallback engine
-        └── keyword search hits, local staging, audit and ticket workflows
+  └── in the gateway itself
+        └── login, tickets, reject, withdraw, export; keyword search hits while Python is down
 
-Both engines
+Shared data
   ├── data/pocket-ciso-db.json
   ├── data/.db.lock
   └── Python: data/vectors.json
 ```
 
-The gateway routes query and policy mutations to Python whenever it is up (without Ollama, Python returns search hits only). Queries fall back to the local engine (search hits only) when Python is unavailable; mutation timeouts are returned rather than replayed locally to avoid double application. Authentication, ticket resolution, audit export, and demo reset remain local gateway actions.
+The gateway routes queries, imports and approvals to Python (without Ollama, Python returns search hits only). Queries fall back to the local engine (search hits only) when Python is unavailable; importing and approving documents then answers 503 `ENGINE_OFFLINE`: there is no second write path. Authentication, ticket resolution, audit export, and demo reset remain local gateway actions.
 
 ## Backend endpoints
 

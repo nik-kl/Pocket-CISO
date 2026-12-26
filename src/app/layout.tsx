@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Pocket CISO — Compliance & Policy RAG",
-  description: "On-Premise Compliance & Policy RAG Middleware",
+  title: "Pocket CISO",
+  description: "Antworten aus den freigegebenen Richtlinien",
 };
 
 // Runs before first paint so the stored Light/Dark/System choice never flashes the wrong theme.

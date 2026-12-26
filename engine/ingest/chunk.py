@@ -11,7 +11,7 @@ from .parse import TextBudget
 from ..search.normalize import INVISIBLE, MONTHS, split_sentences
 
 
-MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently (same in src/lib/db/staging.ts)
+MAX_STAGE_CHUNKS = 1000  # per document; more is reported as a conflict, never cut silently
 
 START_CHARS = 600
 
