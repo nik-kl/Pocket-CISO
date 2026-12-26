@@ -427,7 +427,7 @@ def _keep_vectors(eid: str, stg: dict[str, np.ndarray]) -> None:
 
 
 def _downgrade(doc_name: str, n: int, was: str, now: str) -> dict[str, Any]:
-    return {"id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {now}", "minRole": was,
+    return {"id": f"cf-{uuid.uuid4().hex[:16]}", "kind": "downgrade", "chunkId": "", "docName": doc_name, "section": "Leserolle", "quote": f"{was} → {now}", "minRole": was,
             "message": f"Leserolle wird herabgestuft: {n} Abschnitt(e) bisher ab {was}, künftig ab {now} lesbar. Freigabe nur mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
 
@@ -529,7 +529,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
                 if prev and prev["similarity"] >= shown:
                     continue
                 conflicts[cand["id"]] = {
-                    "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
+                    "id": f"cf-{uuid.uuid4().hex[:16]}", "chunkId": cand["id"], "docName": cand["docName"], "section": cand["section"], "minRole": cand["minRole"],
                     "quote": verdict["conflicting_quote"] or cand["content"],
                     "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {cand['docName']} ({cand['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
                     "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": by, "hunkId": h["id"],
@@ -543,12 +543,12 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
         conflict_list.insert(0, _downgrade(doc_name, len(lowered), was, min_role))
     if draft:  # shown with the conflicts; only an override with a reason releases it (a Sync-Ticket does not)
         conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
+            "id": f"cf-{uuid.uuid4().hex[:16]}", "kind": "draft", "chunkId": "", "docName": doc_name, "section": "Dokumentstatus", "quote": draft,
             "message": f"Dokument ist als nicht freigegeben gekennzeichnet ({draft}). Freigabe nur mit Begründung.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"})
     if cut:  # never cut silently: shown first among the conflicts, released only by an override with a reason
         conflict_list.insert(0, {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
+            "id": f"cf-{uuid.uuid4().hex[:16]}", "kind": "truncated", "chunkId": "", "docName": doc_name, "section": "Dokumentumfang",
             "quote": cut,
             "message": f"Dokument zu lang: nur die ersten {cut} sind im Diff; der Rest fehlt "
                        "(und fehlt nach der Freigabe auch in der Live-Version). Bitte das Dokument teilen; Freigabe nur mit Begründung.",
@@ -631,10 +631,10 @@ def stage_document(
     if new_vecs is None:
         raise ApiError(503, "EMBED_FAILED", "Der Suchindex konnte nicht berechnet werden. Bitte später erneut versuchen.")
     lat["embedding"] = int((time.perf_counter() - t) * 1000)
-    sections = [{"id": f"h-{uuid.uuid4().hex[:8]}", "section": c["section"], "content": c["content"]} for c in chunks]
+    sections = [{"id": f"h-{uuid.uuid4().hex[:16]}", "section": c["section"], "content": c["content"]} for c in chunks]
     stg = {s["id"]: v for s, v in zip(sections, new_vecs)}
     diff: dict[str, Any] = {
-        "id": f"diff-{uuid.uuid4().hex[:8]}",
+        "id": f"diff-{uuid.uuid4().hex[:16]}",
         "title": (title or doc_title or doc_name)[:120],
         "docName": doc_name,
         "author": stage_author_label(actor, author, as_actor is not None),
@@ -787,7 +787,7 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]], min_rol
                     if c["id"] in new and new[c["id"]]["similarity"] >= shown:
                         continue
                     new[c["id"]] = {
-                        "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "quote": c["content"],
+                        "id": f"cf-{uuid.uuid4().hex[:16]}", "chunkId": c["id"], "docName": c["docName"], "section": c["section"], "minRole": c["minRole"], "quote": c["content"],
                         "message": f"Semantischer Konflikt erkannt: Dieses Update widerspricht {c['docName']} ({c['section'].split(' ')[0]}). {verdict['explanation']}".strip(),
                         "similarity": shown, "severity": verdict["severity"].lower(), "status": "open", "ticketId": None, "verifiedBy": "rules", "hunkId": h["id"],
                     }
@@ -805,7 +805,7 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]], min_rol
     said = any(c["id"] in known for c in live if c["docName"] == replaced and ROLE_RANK[c["minRole"]] > ROLE_RANK[diff.get("submitterRole", "L3")])
     if unseen and not said and not same_name(replaced, diff["docName"]):  # the submitter saw only a part of the document that ends here
         out["unseen"] = {
-            "id": f"cf-{uuid.uuid4().hex[:8]}", "chunkId": unseen[0]["id"], "docName": replaced, "section": unseen[0]["section"], "minRole": unseen[0]["minRole"], "quote": unseen[0]["content"],
+            "id": f"cf-{uuid.uuid4().hex[:16]}", "chunkId": unseen[0]["id"], "docName": replaced, "section": unseen[0]["section"], "minRole": unseen[0]["minRole"], "quote": unseen[0]["content"],
             "message": f"{len(unseen)} Abschnitt(e) von {replaced} waren beim Einreichen nicht sichtbar. Sie gelten nach der Freigabe unverändert unter dem Namen {diff['docName']} weiter.",
             "similarity": 1.0, "severity": "high", "status": "open", "ticketId": None, "verifiedBy": "rules"}
     return sorted(out.values(), key=lambda c: -c["similarity"])
@@ -896,7 +896,7 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                     db["live_chunks"] = [c for c in db["live_chunks"] if c["id"] != h["oldChunkId"]]
                     superseded += before - len(db["live_chunks"])
                     VECTORS.vecs.pop(h["oldChunkId"], None)
-                new_id = f"chk-{uuid.uuid4().hex[:8]}"
+                new_id = f"chk-{uuid.uuid4().hex[:16]}"
                 db["live_chunks"].append({
                     "id": new_id, "docName": diff["docName"], "section": h["section"], "minRole": h["minRole"], "content": h["newContent"],
                     "updatedAt": ts, "sha256": sha256(f"{diff['docName']}|{h['section']}|{h['newContent']}"), "approvedBy": actor["email"],
