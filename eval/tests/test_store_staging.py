@@ -391,6 +391,23 @@ class InjectionAtImport(unittest.TestCase):
         staging.INJECTION_CACHE_PATH.write_text(json.dumps({"version": "0", "verdicts": {k: False for k in raw["verdicts"]}}), encoding="utf-8")
         self.assertEqual(stage("digest-a"), (self.INJ, asked))  # a file of another version is not read
 
+    def test_by_section_asks_about_sentences_only_after_a_yes(self) -> None:
+        """INJECTION_BY_SECTION: one question per section; a yes or no usable reply leads to every sentence."""
+        for whole, flagged in (("NEIN", []), ("JA", self.INJ), (None, self.INJ), ("vielleicht", self.INJ)):
+            fresh_db([])
+            rag.VECTORS.__init__()
+            asked = []
+
+            def chat(system: str, user: str, **k: object) -> str | None:
+                asked.append(user)
+                return whole if user.startswith("Überschrift: ") else self.judge(system, user, **k)
+            with mock.patch("engine.staging._INJECTION_CACHE", {}), mock.patch("engine.staging.INJECTION_BY_SECTION", True), \
+                    mock.patch.object(rag.OLLAMA, "judge_model", return_value="stub"), mock.patch.object(rag.OLLAMA, "chat", side_effect=chat):
+                diff = rag.stage_document(token("L2"), doc_name="Bibliothek.md", text=self.DOC, min_role="L2")["diff"]
+            self.assertEqual([x for h in diff["hunks"] for x in h["instr"]], flagged, whole)
+            self.assertEqual(len(asked) == len(diff["hunks"]), whole == "NEIN")
+            self.assertNotIn("ohne Prüfmodell", diff["summary"])
+
     def test_without_a_model_only_the_regex_applies(self) -> None:
         fresh_db([])
         rag.VECTORS.__init__()
