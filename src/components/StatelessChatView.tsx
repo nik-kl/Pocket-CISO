@@ -10,6 +10,7 @@ import {
   type FastHit, type FastResult, type QueryResult, type Role, type Session, type Snapshot, type Ticket,
 } from "@/lib/mock-store";
 import { Badge, Button, SidePanel } from "./ui-primitives";
+import { plainText, readableChunk } from "@/lib/plain-text";
 
 interface Props {
   session: Session;
@@ -316,7 +317,7 @@ function ResultView(p: ResultProps) {
           <p data-testid="confirmed-answer" className="mb-4 text-[15px] leading-7 text-fg">
             {result.segments.map((s, i) =>
               s.type === "text" ? (
-                <span key={i}>{s.text}</span>
+                <span key={i}>{plainText(s.text)}</span>
               ) : s.type === "note" ? (
                 <span key={i} className="block pt-2 text-sm italic text-muted">{s.text}</span>
               ) : (
@@ -344,9 +345,9 @@ function ResultView(p: ResultProps) {
                 <p className="text-[14px] leading-6 text-muted">
                   {h.sentences.map((t, i) =>
                     i === h.key ? (
-                      <mark key={i} data-testid="key-sentence" className="rounded bg-brand/15 px-0.5 font-medium text-fg">{t}</mark>
+                      <mark key={i} data-testid="key-sentence" className="rounded bg-brand/15 px-0.5 font-medium text-fg">{plainText(t)}</mark>
                     ) : (
-                      <span key={i}>{t}</span>
+                      <span key={i}>{plainText(t)}</span>
                     )
                   ).flatMap((el, i) => (i ? [" ", el] : [el]))}
                 </p>
@@ -463,15 +464,6 @@ function TicketControl({ ticket, ticketBusy, onCreateTicket, label, role }: Resu
 function grounding(kind: string, tr: { verification?: string; nliVerified: boolean }): string {
   if (kind !== "answer") return "nicht verifiziert";
   return tr.verification === "extractive" ? "Wörtlicher Auszug" : `Am Text belegt: ${tr.nliVerified ? "ja" : "nein"}`;
-}
-
-/** Chunk text for people: the chunker's "Tabelle [§…]:" row label is dropped, every row becomes a "Spalte: Wert" list. */
-function readableChunk(content: string): string {
-  return content
-    .split(/\s*Tabelle \[[^\]]*\]:\s*/)
-    .map((part, i) => (i === 0 ? part : part.split(" | ").join("\n")))
-    .filter((part) => part.trim())
-    .join("\n\n");
 }
 
 function Step({ ok, label }: { ok: boolean; label: string }) {

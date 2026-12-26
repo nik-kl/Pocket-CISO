@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { CheckCircle2, ChevronDown, ChevronRight, Archive, CalendarClock, Database, FileDown, Loader2, Lock, Printer, RotateCcw, Search, ShieldCheck, ShieldAlert, Ticket as TicketIcon, Webhook, X } from "lucide-react";
 import { L1_SESSION, ROLE_RANK, REVIEW_MONTHS, buildTicketPayload, callApi, formatTime, reviewDue, shortHash, type AuditLog, type AuditReport, type OldVersion, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, Modal, inputCls, roleTone, type BadgeTone } from "./ui-primitives";
+import { readableChunk } from "@/lib/plain-text";
 
 interface Props {
   session: Session;
@@ -467,7 +468,7 @@ function FragmentRow({ children, open, onToggle, content, id }: { children: Reac
         <tr>
           <td colSpan={6} className="border-b border-line bg-surface px-4 py-3">
             <div className="mb-1 font-mono text-[10px] text-faint">Kennung {id}</div>
-            <p className="max-w-3xl text-[13px] leading-6 text-fg">{content}</p>
+            <p className="max-w-3xl whitespace-pre-line text-[13px] leading-6 text-fg">{readableChunk(content)}</p>
           </td>
         </tr>
       )}
@@ -542,7 +543,7 @@ function OldVersions({ token }: { token: string | null }) {
                           {[...(texts[v.id].chunks ?? [])].sort((x, y) => x.section.localeCompare(y.section, "de", { numeric: true })).map((c) => (
                             <div key={c.id}>
                               <div className="flex items-center gap-2 text-xs font-medium text-fg">{c.section} <Badge tone={roleTone(c.minRole)}>{c.minRole}</Badge></div>
-                              <p className="mt-0.5 text-[13px] leading-6 text-muted">{c.content}</p>
+                              <p className="mt-0.5 whitespace-pre-line text-[13px] leading-6 text-muted">{readableChunk(c.content)}</p>
                             </div>
                           ))}
                         </div>
