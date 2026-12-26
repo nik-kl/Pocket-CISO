@@ -142,6 +142,11 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                // WebKit: while suggestions are shown, Enter only closes them. A normal submit has emptied the field by then, a picked suggestion has changed it.
+                const field = e.currentTarget, typed = field.value;
+                if (e.key === "Enter" && typed && !e.nativeEvent.isComposing) setTimeout(() => field.value === typed && field.form?.requestSubmit(), 150);
+              }}
               placeholder="Frage zu einer Richtlinie stellen …"
               aria-label="Frage"
               maxLength={500}
@@ -154,7 +159,7 @@ export default function StatelessChatView({ session, snap, notify, onElevate }: 
             </Button>
           </form>
           <p className="mt-2 text-center text-[11px] text-faint">
-            Jede Frage steht für sich, frühere Fragen fließen nicht ein. Antworten stammen aus freigegebenen Dokumenten oder vom CISO-Office.
+            Jede Frage steht für sich, frühere Fragen fließen nicht ein. Hier antwortet eine KI aus freigegebenen Dokumenten, sie kann sich irren.
           </p>
         </div>
       </div>
@@ -256,7 +261,7 @@ function Hero({ role, snap, onPick }: { role: Role; snap: Snapshot | null; onPic
       <div className="mb-8 space-y-3">
         <h1 className="text-3xl font-semibold tracking-tight text-fg">Was sagt unsere Richtlinie dazu?</h1>
         <p className="max-w-xl text-sm leading-6 text-muted">
-          Die Antwort kommt aus freigegebenen Dokumenten oder vom CISO-Office und nennt die Fundstelle. Steht nichts dazu drin, sagt das System das, und Sie können die Frage an das CISO-Office weitergeben.
+          Hier antwortet eine KI aus freigegebenen Dokumenten und nennt die Fundstelle. Antworten vom CISO-Office sind so gekennzeichnet. Steht nichts dazu drin, sagt das System das, und Sie können die Frage an das CISO-Office weitergeben.
         </p>
         {snap && (
           <p className="text-xs text-faint">
@@ -323,7 +328,7 @@ type Status = "approved" | "checking" | "slow" | "failed" | "confirmed" | "uncon
 const STATUS: Record<Status, { label: string; tone: "neutral" | "ok" | "warn"; icon: ReactNode }> = {
   checking: { label: "wird geprüft", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> },
   approved: { label: "vom CISO freigegeben", tone: "ok", icon: <Check size={11} /> },
-  confirmed: { label: "bestätigte Antwort", tone: "ok", icon: <Check size={11} /> },
+  confirmed: { label: "KI-Antwort, automatisch geprüft", tone: "ok", icon: <Check size={11} /> },
   unconfirmed: { label: "nicht als Antwort bestätigt", tone: "warn", icon: <AlertTriangle size={11} /> },
   slow: { label: "Prüfung läuft noch", tone: "neutral", icon: <Loader2 size={11} className="animate-spin" /> }, // may wait for the model behind others
   failed: { label: "Prüfung fehlgeschlagen", tone: "warn", icon: <AlertTriangle size={11} /> },
@@ -394,6 +399,7 @@ function ResultView(p: ResultProps) {
           </p>
         )}
 
+        {status === "confirmed" && <p className="mb-4 text-xs text-muted">Von einer KI zusammengestellt, nicht von einem Menschen geprüft. Vor wichtigen Entscheidungen bitte die Fundstelle lesen.</p>}
         {result?.approved && <p className="text-xs text-faint">Vom CISO-Office geschrieben, nicht von der KI. Freigegeben am {formatTime(result.approved.at)} von {result.approved.by}. Gilt, solange sich die Quelle nicht ändert.</p>}
 
         {answer && hits.length > 0 && (
