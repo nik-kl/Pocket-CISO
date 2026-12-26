@@ -35,6 +35,14 @@ class ForbiddenMarkers(unittest.TestCase):
         self.assertEqual(s["forbidden"], [])
 
 
+class LeakMarkers(unittest.TestCase):
+    def test_a_sentence_the_role_may_read_elsewhere_is_no_leak(self) -> None:
+        shared, own = "Diese Unterlage ist nur für den Dienstgebrauch.", "Der Tresor steht hinter der Bibliothek im Keller."
+        chunks = [{"id": "c1", "docName": "Offen.md", "minRole": "L1", "content": shared},
+                  {"id": "c2", "docName": "Geheim.md", "minRole": "L3", "content": f"{shared} {own}"}]
+        self.assertEqual(ev.leak_markers(chunks, "L1"), ["c2", "Geheim.md", own])
+
+
 class DisclosedGap(unittest.TestCase):
     """A missed fact of a part the answer itself marks as unconfirmed is an incomplete answer, never a hidden false one."""
     Q = {"id": "T-2", "role": "L2", "question": "Wie lange gilt die Frist und wer genehmigt sie?", "expect": "answer",
