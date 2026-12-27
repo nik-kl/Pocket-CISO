@@ -61,3 +61,28 @@ happens on foreign documents with the 30B model and today's guarantees.
 
 Shared protocol in README.md, paired against `main`: known sets as harm check (0 new false answers, no correct abstention
 lost among the unanswerable questions, p95 ≤ baseline + 0.3 s), then one paired run on a sealed set.
+
+## Result, stage 1 (2026-12-27): not passed
+
+150 questions, all asked, none skipped, no failed model call.
+
+| group | questions | A | B | C |
+|---|---|---|---|---|
+| German handbooks, with marks | 53 | 15 | 13 | 0 |
+| German handbooks, without marks | 25 | 0 | 0 | 4 |
+| laws | 12 | 2 | 4 | 0 |
+| **German, all** | **90** | **17** | **17** | **4** |
+| English question, with marks | 40 | 14 | 6 | 0 |
+| English question, without marks | 20 | 0 | 0 | 4 |
+
+1. A = 17, at least 10 were asked for. Met.
+2. (B + C) / (A + B + C) = 21/38 (55.3 %). The off arm of I gives 45/115 (39.1 %) on its 163 German questions with the
+   gate open. **Not met.**
+
+**Verdict: not passed. No switch is built.** Behind the closed gate the model finds 17 more right answers on 90
+questions, but more than half of what it confirms there is unsupported, clearly worse than on the questions the gate
+lets through. The gate does hold back weaker material; opening it for everything with passages is the wrong repair.
+
+Reported besides, without weight. In 42 of the 90 German questions a marked sentence was in the pack; 17 were answered
+right. Opening would add about 10 model calls per 100 German handbook questions (78 of 802). The run was resumed after
+container stops as in I; the server ran with `OLLAMA_NO_CLOUD=1`. Single answers were not read.
