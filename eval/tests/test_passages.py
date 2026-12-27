@@ -121,6 +121,18 @@ class Passages(unittest.TestCase):
             build_window_vectors()
             self.assertEqual(len(ensure_vectors(rag.read_db())[1]), 12)
 
+    def test_a_question_starts_the_build_when_the_model_is_back(self) -> None:
+        from engine.store import _BUILD, windows_missing
+        ensure_vectors(rag.read_db())  # the search model is off: nothing to build
+        self.assertFalse(windows_missing())
+        with self.model():
+            rag.run_fast(token("L1"), "Wer darf die Pflanzen gießen?")
+            self.assertTrue(windows_missing())
+            with _BUILD:  # a build is running: no second one
+                self.assertFalse(windows_missing())
+            build_window_vectors()
+            self.assertFalse(windows_missing())
+
     def test_a_question_with_an_older_view_removes_no_vector(self) -> None:
         with self.model():
             before = rag.read_db()  # read by a question, then an approval adds a section

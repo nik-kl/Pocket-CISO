@@ -316,11 +316,18 @@ def prune_vectors() -> None:
                 VECTORS.save()
 
 
+def windows_missing() -> bool:
+    """The search model answers, no build runs and a section window has no vector yet (the model was off at the start)."""
+    if _BUILD.locked() or not (VECTORS.engine or "").startswith("ollama:"):
+        return False
+    return any(k not in VECTORS.vecs for k in _windows(cached_db()))
+
+
 def start_vector_build() -> None:
     def run() -> None:
         try:
             build_window_vectors()
-        except Exception:  # no database yet, lock held too long, no model: the next start or approval tries again
+        except Exception:  # no database yet, lock held too long, no model: the next start, approval or question tries again
             pass
     threading.Thread(target=run, name="vectors", daemon=True).start()
 

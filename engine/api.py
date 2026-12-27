@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, INBOX_DIR, OLLAMA_BASE_URL
 from engine.model_queue import QUEUE
-from engine.store import actor_for, locked_db, start_vector_build
+from engine.store import actor_for, locked_db, start_vector_build, windows_missing
 
 
 @asynccontextmanager
@@ -154,7 +154,10 @@ def query(body: QueryBody, authorization: str | None = Header(default=None)) -> 
 @app.post("/query-fast")
 def query_fast(body: QueryBody, authorization: str | None = Header(default=None)) -> dict:
     """Two-stage answers, stage 1: verbatim search hits with a key sentence, no LLM, no audit entry (stage 2 = /query)."""
-    return rag.run_fast(bearer(authorization), body.question)
+    out = rag.run_fast(bearer(authorization), body.question)
+    if windows_missing():  # the search model was off when the windows were due: build them now, beside the reply
+        start_vector_build()
+    return out
 
 
 def _parse_upload(token: str | None, name: str, data: bytes) -> rag.Split:

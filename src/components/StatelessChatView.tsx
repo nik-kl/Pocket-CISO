@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   QUICK_ACTIONS, ROLE_META, ROLE_RANK, callApi, citationLabel, formatTime,
@@ -405,7 +405,12 @@ function PassageView({ passage, hits, onOpenDoc }: { passage: Passage; hits: Fas
   return (
     <Folder testId="passage" name={passage.docName}>
       <h3 className="text-xl font-semibold leading-snug tracking-tight">{sectionLabel(passage.section)}</h3>
-      {pieces.map((c) => <Original key={c.id} chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />)}
+      {pieces.map((c, n) => (
+        <Fragment key={c.id}>
+          {n > 0 && passage.chunks.indexOf(c) - passage.chunks.indexOf(pieces[n - 1]) > 1 && <p className="mt-3 text-muted" aria-label="Hier ist Text ausgelassen">[…]</p>}
+          <Original chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />
+        </Fragment>
+      ))}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-x-5 border-t border-line pt-2 text-base text-muted">
         {passage.chunks.length > passage.shown.length
           ? <LinkButton aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Nur die Stelle zeigen" : "Ganzen Abschnitt zeigen"}</LinkButton>
