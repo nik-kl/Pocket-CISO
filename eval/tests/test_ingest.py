@@ -785,6 +785,51 @@ class PdfRuledTables(unittest.TestCase):
         self.assertIn("1. | Entwurf | Die Leitung schreibt.", text)
         self.assertEqual(unsure, [])
 
+    def test_ticks_and_crosses_of_symbol_fonts(self) -> None:
+        """Word writes them as U+F0xx in Wingdings: ticked, not ticked and unknown stay apart."""
+        import io
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=(595, 842))
+        c.grid([60, 200, 300], [640, 660, 680, 700, 720])
+        for y, name, mark in ((705, "Raum", None), (685, "Lager", 0xFC), (665, "Hof", 0xA8), (645, "Tor", 0x21)):
+            c.setFont("Helvetica-Bold" if mark is None else "Helvetica", 9)
+            c.drawString(64, y, name)
+            if mark is None:
+                c.drawString(204, y, "Zutritt")
+            else:
+                c._code.append(f"BT /F9 9 Tf 1 0 0 1 204 {y} Tm <{mark:02x}> Tj ET")
+        c.save()
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
+        cmap = DecodedStreamObject()
+        cmap.set_data(b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+                      b"1 beginbfrange <20> <FF> <F020> endbfrange endcmap end end")
+        fonts = writer.pages[0]["/Resources"]["/Font"]
+        font = fonts["/F1"].clone(writer, force_duplicate=True)
+        name = NameObject("/ABCDEF+Wingdings-Regular")
+        look = DictionaryObject({NameObject("/Type"): NameObject("/FontDescriptor"), NameObject("/FontName"): name, NameObject("/Flags"): NumberObject(4)})
+        font.update({NameObject("/BaseFont"): name, NameObject("/FontDescriptor"): writer._add_object(look), NameObject("/ToUnicode"): writer._add_object(cmap)})
+        fonts[NameObject("/F9")] = writer._add_object(font)
+        out = io.BytesIO()
+        writer.write(out)
+        split = rag.parse_upload("Test.pdf", out.getvalue())
+        text = " ".join(c["content"] for c in split.chunks)
+        for line in ("Raum: Lager | Zutritt: ✓.", "Raum: Hof | Zutritt: ☐.", "Raum: Tor | Zutritt: \ufffd."):
+            self.assertIn(line, text)
+        self.assertEqual(split.unread, [1])
+
+    def test_a_related_symbol_font_is_not_guessed(self) -> None:
+        """Wingdings 3 holds arrows where Wingdings holds boxes."""
+        from types import SimpleNamespace
+        from engine.ingest.parse import _read_symbols
+
+        chars = [{"text": "\uf072", "fontname": f} for f in ("ABCDEF+Wingdings3", "ABCDEF+Wingdings-Regular")]
+        _read_symbols(SimpleNamespace(chars=chars))
+        self.assertEqual([c["text"] for c in chars], ["\uf072", "☐"])
+
     def test_the_draft_names_the_page(self) -> None:
         fresh_db([])
         pdf = self.drawn([(18, [(60, 200, "Vorfall"), (200, 330, "Meldefrist"), (330, 460, "Loeschfrist")]), (18, [(60, 200, "Verlust"), (200, 270, "24 Stunden"), (270, 460, "3 Jahre")])])

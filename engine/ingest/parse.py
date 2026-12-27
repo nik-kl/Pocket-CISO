@@ -566,6 +566,33 @@ SYMBOL_FONT = re.compile(r"symbol|dingbats|wingdings|webdings", re.I)
 RAISED = str.maketrans("0123456789+-−()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁽⁾")  # plain_text() keeps them apart from the number before them: 10⁶ is not 106
 
 
+# Letters of symbol fonts that a PDF names by their place in the font (U+F0xx) → what they show, by the published tables of these fonts.
+# A cross stays a cross: whether it says yes or no is up to the document.
+SYMBOLS = {
+    "wingdings2": {0x4F: "✗", 0x50: "✓", 0x51: "☒", 0x52: "☑", 0x53: "☒", 0x54: "☒", 0xA3: "☐"},
+    "wingdings": {0x6F: "☐", 0x71: "☐", 0x72: "☐", 0x78: "☒", 0xA8: "☐", 0xFB: "✗", 0xFC: "✓", 0xFD: "☒", 0xFE: "☑", 0xE0: "→", 0xF0: "⇨"},
+    "webdings": {0x61: "✓", 0x63: "☐", 0x72: "✗"},
+    "dingbats": {0x33: "✓", 0x34: "✓", 0x35: "✗", 0x36: "✗", 0x37: "✗", 0x38: "✗", 0x6F: "☐", 0x70: "☐", 0x71: "☐", 0x72: "☐"},
+    "symbol": {0xA3: "≤", 0xAE: "→", 0xB0: "°", 0xB1: "±", 0xB3: "≥", 0xB4: "×", 0xB9: "≠", 0xBB: "≈"},
+}
+MARKS = {"wingdings2": {0x95, 0x96, 0x97, 0x98}, "wingdings": {0x6C, 0x6E, 0x73, 0x75, 0x76, 0x77, 0x9F, 0xA7, 0xD8, 0xE8}, "webdings": {0x3D, 0x67, 0x6E},
+         "dingbats": {0x6C, 0x6E, 0x75, 0x76, 0xE4}, "symbol": {0xA7, 0xA8, 0xB7}}  # list marks; chunk.py knows them
+
+
+def _read_symbols(page: Any) -> bool:
+    """Ticks, crosses and boxes become characters; one that no table explains becomes "\ufffd". True if there were any."""
+    found = False
+    for c in page.chars:
+        if not (len(c["text"]) == 1 and 0xF020 <= ord(c["text"]) <= 0xF0FF):
+            continue
+        name = re.sub(r"[^a-z0-9]", "", c["fontname"].lower().split("+")[-1])
+        font = None if name.startswith(("segoe", "wingdings3")) else next((f for f in SYMBOLS if f in name), None)  # those have other tables
+        code = ord(c["text"]) - 0xF000
+        if font and code not in MARKS[font]:
+            c["text"], found = SYMBOLS[font].get(code, "\ufffd"), True
+    return found
+
+
 def _baseline(c: dict[str, Any]) -> float:
     return c["y0"] + 0.2 * c["size"]  # letters reach about that far below it in every common font; c["matrix"] leaves a rise out
 
@@ -810,7 +837,7 @@ def _plumber_pages(data: bytes, pypdf_pages: list[Any], scans: list[int], struck
                 most = 0
             if _is_scan(page, page.extract_words()):
                 scans.append(n + 1)
-            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars)]
+            marked_up = [_drop_struck(page, struck, crossed), _raise_digits(page.chars), _read_symbols(page)]
             found = sorted(page.find_tables(LINES), key=lambda t: t.bbox[1])
             turned, unsafe = _take_turned(page, [_grid(t) for t in found])
             unknown = _mark_unread(page, found) or unsafe or any("\ufffd" in ln["text"] for ln in turned)
