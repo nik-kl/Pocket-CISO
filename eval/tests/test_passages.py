@@ -2,6 +2,7 @@
 (invented texts, stub vectors)."""
 from __future__ import annotations
 
+import threading
 import unittest
 from unittest import mock
 
@@ -11,7 +12,7 @@ from helpers import fresh_db, rag, stub_llm, token
 from engine.answer import pipeline
 from engine.search import lexical
 from engine.search.dense import section_windows
-from engine.store import ensure_vectors
+from engine.store import build_window_vectors, ensure_vectors
 
 CHUNKS = [
     ("Haus.md", "§4 Garten", "L1", "Der Garten gehört allen."),
@@ -52,19 +53,32 @@ class Passages(unittest.TestCase):
         self.assertNotIn("Beet", w["chk-t000"] + w["chk-t002"])
         self.assertNotIn("Garten", w["chk-t003"])
 
-    def test_three_at_most_one_per_section_within_the_role_and_no_instruction(self) -> None:
+    def test_sections_within_the_role_and_no_instruction(self) -> None:
+        q = "Ich habe Durst. Wer darf die Pflanzen gießen?"
         with self.model():
-            for role, most in (("L1", {"chk-t000", "chk-t002", "chk-t003"}), ("L3", {"chk-t000", "chk-t001", "chk-t002", "chk-t003", "chk-t005"})):
-                for reply in (rag.run_fast(token(role), "Ich habe Durst. Wer darf die Pflanzen gießen?")["fast"], rag.run_query(token(role), "Ich habe Durst. Wer darf die Pflanzen gießen?")["result"]):
-                    got = [c["id"] for c in reply["passages"]]
-                    self.assertTrue(got and len(got) <= 3 and set(got) <= most, (role, got))
-                    self.assertEqual(sum(i in ("chk-t000", "chk-t001", "chk-t002") for i in got), 1)  # one section
-                    self.assertNotIn("instr", reply["passages"][0])
-            self.assertEqual(rag.run_fast(token("L1"), "Wer darf gießen?")["fast"]["passages"][0]["content"], CHUNKS[2][3])  # word for word
+            for role, hidden in (("L1", {"chk-t001", "chk-t005"}), ("L2", {"chk-t005"}), ("L3", set())):
+                for reply in (rag.run_fast(token(role), q)["fast"], rag.run_query(token(role), q)["result"]):
+                    got = reply["passages"]
+                    ids = [c["id"] for p in got for c in p["chunks"]]
+                    self.assertTrue(got and len(got) <= 3 and not hidden & set(ids), (role, ids))
+                    self.assertEqual(len(ids), len(set(ids)))  # a section once, with all it has for this role
+                    self.assertTrue(all(set(p["shown"]) <= {c["id"] for c in p["chunks"]} and p["shown"] for p in got))
+                    self.assertNotIn("chk-t004", [i for p in got for i in p["shown"]])  # has an instruction to the assistant
+                    self.assertFalse(any("ZZ-17" in c["content"] or "instr" in c for p in got for c in p["chunks"]))
+            garden = next(p for p in rag.run_fast(token("L2"), q)["fast"]["passages"] if p["section"] == "§4 Garten")
+            self.assertEqual([c["id"] for c in garden["chunks"]], ["chk-t000", "chk-t001", "chk-t002"])  # the order of the document
+            self.assertEqual(garden["chunks"][2]["content"], CHUNKS[2][3])  # word for word
+            self.assertIn("chk-t002", garden["shown"])
+
+    def test_two_chunks_of_a_section_among_the_three_best_are_both_shown(self) -> None:
+        idx = lexical.lexical_index(rag.read_db())
+        got = pipeline._passages(idx, idx.view("L3"), [[2, 0, 3, 5, 1]])
+        self.assertEqual([shown for _, shown in got], [[2, 0], [3], [5]])
+        self.assertEqual(got[0][0], [0, 1, 2])
 
     def test_without_an_embedding_model_the_words_decide(self) -> None:
         got = rag.run_fast(token("L1"), "Wann schließt die Küche?")["fast"]["passages"]
-        self.assertEqual([c["id"] for c in got], ["chk-t003"])
+        self.assertEqual([p["shown"] for p in got], [["chk-t003"]])
         self.assertEqual(rag.run_fast(token("L1"), "Wie wird das Wetter morgen?")["fast"]["passages"], [])
 
     def test_the_reply_is_the_same_with_and_without_them(self) -> None:
@@ -83,21 +97,39 @@ class Passages(unittest.TestCase):
         with mock.patch.object(pipeline, "_passage_ranking", return_value=[]):
             self.assertEqual(with_them, replies())
 
-    def test_an_approval_builds_the_vectors_of_the_new_windows(self) -> None:
+    def test_the_windows_are_built_beside_questions_and_old_ones_go(self) -> None:
         with self.model():
-            rag.stage_document(token("L3"), doc_name="Neu.md", text="## §1 Teich\nDer Teich wird im Herbst geleert.\n", min_role="L1")
-            rag.approve_diff(token("L3"), rag.read_db()["staged_diffs"][0]["id"])
-            rag.VECTORS.reload()
-            self.assertEqual(sum(k.startswith("win:") for k in rag.VECTORS.vecs), 7)  # before any question
-        fresh_db(CHUNKS)
-        rag.VECTORS.__init__()
-        with self.model():
+            self.assertEqual(len(ensure_vectors(rag.read_db())[1]), 6)  # a question builds none and waits for none
+            asked = []
+
+            def slow(texts: list[str]) -> np.ndarray:
+                if any("›" in t for t in texts):  # a window is being embedded: a question gets the lock at once
+                    got = rag.VECTORS.lock.acquire(timeout=1)
+                    asked.append(got)
+                    if got:
+                        rag.VECTORS.lock.release()
+                return embed(texts)
+            with mock.patch.object(rag.OLLAMA, "embed", side_effect=slow):
+                t = threading.Thread(target=build_window_vectors)
+                t.start()
+                t.join(10)
+            self.assertEqual(asked, [True])
             self.assertEqual(len(ensure_vectors(rag.read_db())[1]), 12)
             db = rag.read_db()  # a changed neighbour: new windows, the old ones go
             db["live_chunks"][0]["content"] = "Der Garten ist gesperrt."
             rag.write_db(db)
+            build_window_vectors()
             self.assertEqual(len(ensure_vectors(rag.read_db())[1]), 12)
-        self.assertEqual(len(ensure_vectors(rag.read_db())[1]), 6)  # without the model: no windows
+
+    def test_a_question_with_an_older_view_removes_no_vector(self) -> None:
+        with self.model():
+            before = rag.read_db()  # read by a question, then an approval adds a section
+            ensure_vectors(before)
+            db = rag.read_db()
+            db["live_chunks"].append({**db["live_chunks"][3], "id": "chk-neu", "section": "§6 Teich", "content": "Der Teich wird im Herbst geleert."})
+            rag.write_db(db)
+            ensure_vectors(rag.read_db())
+            self.assertIn("chk-neu", ensure_vectors(before)[1])
 
 
 if __name__ == "__main__":

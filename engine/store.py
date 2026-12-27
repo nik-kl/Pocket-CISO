@@ -258,19 +258,80 @@ def window_key(text: str) -> str:
     return f"win:{sha256(text)[:32]}"  # by content: a changed neighbour makes a new window
 
 
-def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
-    """Make vectors.json match the DB (live chunks + pending staged hunks). Returns (engine_id, vectors)."""
+def _needed(db: dict[str, Any]) -> dict[str, str]:
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
     for d in db["staged_diffs"]:
         if d["status"] == "pending":
             needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}
+    return needed
+
+
+def _windows(db: dict[str, Any]) -> dict[str, str]:
     from .search.dense import section_windows  # dense imports this module
-    windows = dict(section_windows(db["live_chunks"]).values())
-    chunks = needed
+    return dict(section_windows(db["live_chunks"]).values())
+
+
+_BUILD = threading.Lock()  # one build at a time
+
+
+def build_window_vectors() -> None:
+    """The second vector of every chunk (its section window), for the passages shown. Runs beside questions and approvals:
+    the model is called without the lock they wait on, only saving a portion takes it. Until a vector is there the passages
+    are ranked without it. Afterwards vectors nothing needs any more are removed."""
+    with _BUILD:
+        db = read_db()
+        eid, _ = ensure_vectors(db)  # the chunks themselves, as the first question would
+        while eid.startswith("ollama:"):
+            windows = _windows(db)
+            with VECTORS.lock:
+                VECTORS.reload()
+                missing = [k for k in windows if k not in VECTORS.vecs][:EMBED_PORTION]
+            if not missing or VECTORS.engine != eid:
+                break
+            arr = EMBEDDER.embed([windows[k] for k in missing], "document", eid)
+            if arr is None:
+                break
+            with VECTORS.lock:
+                VECTORS.reload()
+                if VECTORS.engine != eid:
+                    break
+                VECTORS.vecs |= zip(missing, arr)
+                VECTORS.save()
+            db = read_db()  # an approval since then: go on with what is in force now
+        prune_vectors()
+
+
+def prune_vectors() -> None:
+    """Remove vectors of texts that are gone. Under the database lock, so the database read here is the one in force: an
+    approval holds that lock from its first change to the vectors until the database is written."""
+    with file_lock():
+        db = read_db()
+        with VECTORS.lock:
+            VECTORS.reload()
+            needed = _needed(db) | (_windows(db) if (VECTORS.engine or "").startswith("ollama:") else {})
+            stale = [i for i in VECTORS.vecs if i not in needed]
+            for i in stale:
+                del VECTORS.vecs[i]
+            if stale:
+                VECTORS.save()
+
+
+def start_vector_build() -> None:
+    def run() -> None:
+        try:
+            build_window_vectors()
+        except Exception:  # no database yet, lock held too long, no model: the next start or approval tries again
+            pass
+    threading.Thread(target=run, name="vectors", daemon=True).start()
+
+
+def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
+    """Give every live chunk and pending staged hunk of the DB a vector. Returns (engine_id, vectors). Never removes one:
+    the DB a question read may be older than the last approval, and its vectors would be the ones removed."""
+    needed = _needed(db)
     with VECTORS.lock:
         for attempt in range(2):
             eid = HASH_ID if (force_hash or attempt == 1) else EMBEDDER.engine_id()
-            needed = chunks | windows if eid.startswith("ollama:") else chunks  # the passages shown need the model's vectors
             VECTORS.reload()
             changed = False
             if VECTORS.engine != eid:
@@ -289,9 +350,6 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
             if any(i not in VECTORS.vecs for i in missing):  # Ollama died mid-way → retry in hash space
                 VECTORS.save()  # the portions done: the next round keeps them in the stash
                 continue
-            for stale in [i for i in VECTORS.vecs if i not in needed]:
-                del VECTORS.vecs[stale]
-                changed = True
             if changed:
                 VECTORS.save()
             return eid, dict(VECTORS.vecs)

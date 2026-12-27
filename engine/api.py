@@ -7,7 +7,6 @@ Env:  OLLAMA_BASE_URL, LLM_MODEL, EMBED_MODEL, CORS_ORIGINS, POCKET_CISO_DATA_DI
 from __future__ import annotations
 
 import os
-import threading
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -22,15 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, INBOX_DIR, OLLAMA_BASE_URL
 from engine.model_queue import QUEUE
-from engine.store import actor_for, ensure_vectors, locked_db, read_db
-
-
-def _build_vectors() -> None:
-    """Vectors a newer version needs (a window per section) are built at the start, not at the first question."""
-    try:
-        ensure_vectors(read_db())
-    except Exception:  # no database yet, no model: the first question tries again
-        pass
+from engine.store import actor_for, locked_db, start_vector_build
 
 
 @asynccontextmanager
@@ -38,7 +29,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if "WATCHED_INBOX_DIR" not in os.environ:  # the folder the screen tells people to use
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
     stop = rag.start_inbox_watcher()  # only runs with AUTO_SYNC=1
-    threading.Thread(target=_build_vectors, name="vectors", daemon=True).start()
+    start_vector_build()  # section windows a newer version needs, and after a restart during a build
     yield
     if stop:
         stop.set()
@@ -226,7 +217,9 @@ def sync_inbox(authorization: str | None = Header(default=None)) -> dict:
 
 @app.post("/approve/{diff_id}")
 def approve(diff_id: str, body: ApproveBody | None = None, authorization: str | None = Header(default=None)) -> dict:
-    return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
+    out = rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
+    start_vector_build()  # the windows of the changed sections, beside the reply
+    return out
 
 
 @app.post("/decide-replacement/{diff_id}")

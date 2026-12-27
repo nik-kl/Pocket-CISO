@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import threading
 import time
-import zlib
 import unittest
 from unittest import mock
 
@@ -26,7 +25,7 @@ class VectorFile(unittest.TestCase):
 
         def embed(texts: list[str]) -> np.ndarray | None:
             calls.append(len(texts))
-            return None if len(calls) > works else np.stack([np.random.default_rng(zlib.crc32(t.encode())).random(8, dtype=np.float32) for t in texts])
+            return None if len(calls) > works else np.stack([np.random.default_rng(int(t.split()[1])).random(8, dtype=np.float32) for t in texts])
         with mock.patch.object(rag.OLLAMA, "embed", side_effect=embed), mock.patch.object(rag.OLLAMA, "embed_model", return_value="m"):
             return *ensure_vectors(rag.read_db()), calls
 
@@ -36,7 +35,7 @@ class VectorFile(unittest.TestCase):
         for file in (raw, {**raw, "vectors": {k: [float(x) for x in v] for k, v in vecs.items()}}):
             VEC_PATH.write_text(json.dumps(file), encoding="utf-8")
             rag.VECTORS.__init__()
-            self.assertEqual(rag.VECTORS.count(), 10)  # each section and its window
+            self.assertEqual(rag.VECTORS.count(), 5)
             for k, v in vecs.items():
                 np.testing.assert_array_equal(rag.VECTORS.vecs[k], v)
                 self.assertEqual(rag.VECTORS.vecs[k].dtype, np.float32)
@@ -44,10 +43,10 @@ class VectorFile(unittest.TestCase):
     def test_an_index_built_halfway_goes_on_where_it_stopped(self) -> None:
         with mock.patch("engine.store.EMBED_PORTION", 2):
             eid, _, calls = self.build(works=2)
-            self.assertEqual((eid, calls), (HASH_ID, [2, 2, 2]))
+            self.assertEqual((eid, calls), (HASH_ID, [2, 2, 1]))
             rag.VECTORS.__init__()  # restart
             eid, vecs, calls = self.build()
-            self.assertEqual((eid, len(vecs), calls), ("ollama:m", 10, [2, 2, 2]))
+            self.assertEqual((eid, len(vecs), calls), ("ollama:m", 5, [1]))
 
     def test_the_count_does_not_wait_for_a_build(self) -> None:
         held, done = threading.Event(), threading.Event()

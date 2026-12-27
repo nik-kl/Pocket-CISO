@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   QUICK_ACTIONS, ROLE_META, ROLE_RANK, callApi, citationLabel, formatTime,
-  type FastHit, type FastResult, type LiveChunk, type QueryResult, type Role, type Session, type Snapshot, type Ticket, type TicketReply,
+  type FastHit, type Passage, type FastResult, type LiveChunk, type QueryResult, type Role, type Session, type Snapshot, type Ticket, type TicketReply,
 } from "@/lib/mock-store";
 import { BackButton, Badge, Button, Folder, LinkButton, Note, READERS, inputCls, sectionLabel, type BadgeTone } from "./ui-primitives";
 import { plainText, readableChunk } from "@/lib/plain-text";
@@ -296,7 +296,7 @@ function ResultView(p: ResultProps) {
   ];
   const source = sources.find((x) => x.chunkId === p.openChunkId) ?? sources[0];
   // up to three sections word for word, whatever the reply; without an answer they stand in place of the single hit
-  const passages = (fast?.passages?.length ? fast.passages : result?.passages ?? []).filter((c) => !(answer && cited.includes(c.id))); // search hits are cited too
+  const passages = (fast?.passages?.length ? fast.passages : result?.passages ?? []).filter((x) => !(answer && x.shown.every((id) => cited.includes(id)))); // search hits are cited too
   const showSource = source && (answer || !passages.length);
   const others = sources.filter((x) => x !== source);
   const behind = [...new Set(others.map((x) => x.docName))].filter((n) => n !== source?.docName).slice(0, 2);
@@ -384,16 +384,7 @@ function ResultView(p: ResultProps) {
           <h2 className="font-semibold text-muted">{answer ? "Weitere Stellen im Wortlaut" : "Stellen im Wortlaut"}</h2>
           <p className="mb-2.5 text-muted">Nicht bestätigt. Niemand hat geprüft, ob diese Stellen zur Frage passen.</p>
           <div className="space-y-6">
-            {passages.map((c) => (
-              <Folder key={c.id} testId="passage" name={c.docName}>
-                <h3 className="text-xl font-semibold leading-snug tracking-tight">{sectionLabel(c.section)}</h3>
-                <Original chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-x-5 border-t border-line pt-2 text-base text-muted">
-                  <span>In Kraft seit {formatTime(c.updatedAt).split(",")[0]}</span>
-                  <LinkButton onClick={() => p.onOpenDoc(c.docName)}>Ganzes Dokument</LinkButton>
-                </div>
-              </Folder>
-            ))}
+            {passages.map((x) => <PassageView key={x.chunks[0].id} passage={x} hits={hits} onOpenDoc={p.onOpenDoc} />)}
           </div>
         </section>
       )}
@@ -406,6 +397,24 @@ function ResultView(p: ResultProps) {
 }
 
 const questionCls = "text-[26px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere] md:text-[32px]";
+
+/** A section found: its best piece, and on request all of it in the order of the document. */
+function PassageView({ passage, hits, onOpenDoc }: { passage: Passage; hits: FastHit[]; onOpenDoc: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const pieces = passage.chunks.filter((c) => open || passage.shown.includes(c.id));
+  return (
+    <Folder testId="passage" name={passage.docName}>
+      <h3 className="text-xl font-semibold leading-snug tracking-tight">{sectionLabel(passage.section)}</h3>
+      {pieces.map((c) => <Original key={c.id} chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />)}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-x-5 border-t border-line pt-2 text-base text-muted">
+        {passage.chunks.length > passage.shown.length
+          ? <LinkButton aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Nur die Stelle zeigen" : "Ganzen Abschnitt zeigen"}</LinkButton>
+          : <span>In Kraft seit {formatTime(passage.chunks[0].updatedAt).split(",")[0]}</span>}
+        <LinkButton onClick={() => onOpenDoc(passage.docName)}>Ganzes Dokument</LinkButton>
+      </div>
+    </Folder>
+  );
+}
 
 /** The whole section with its key sentence marked; if the sentence is not found in it word for word, the passage of the search. */
 function Original({ chunk, hit }: { chunk?: LiveChunk; hit?: FastHit }) {
