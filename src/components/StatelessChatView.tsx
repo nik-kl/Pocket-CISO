@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   QUICK_ACTIONS, ROLE_META, ROLE_RANK, callApi, citationLabel, formatTime,
-  type FastHit, type FastResult, type LiveChunk, type QueryResult, type Role, type Session, type Snapshot, type Ticket, type TicketReply,
+  type FastHit, type Passage, type FastResult, type LiveChunk, type QueryResult, type Role, type Session, type Snapshot, type Ticket, type TicketReply,
 } from "@/lib/mock-store";
 import { BackButton, Badge, Button, Folder, LinkButton, Note, READERS, inputCls, sectionLabel, type BadgeTone } from "./ui-primitives";
 import { plainText, readableChunk } from "@/lib/plain-text";
@@ -295,6 +295,9 @@ function ResultView(p: ResultProps) {
     ...hits.filter((h) => !cited.includes(h.chunkId)).map((h) => ({ chunkId: h.chunkId, docName: h.docName, section: h.section, hit: h })),
   ];
   const source = sources.find((x) => x.chunkId === p.openChunkId) ?? sources[0];
+  // up to three sections word for word, whatever the reply; without an answer they stand in place of the single hit
+  const passages = (fast?.passages?.length ? fast.passages : result?.passages ?? []).filter((x) => !(answer && x.shown.every((id) => cited.includes(id)))); // search hits are cited too
+  const showSource = source && (answer || !passages.length);
   const others = sources.filter((x) => x !== source);
   const behind = [...new Set(others.map((x) => x.docName))].filter((n) => n !== source?.docName).slice(0, 2);
 
@@ -336,9 +339,10 @@ function ResultView(p: ResultProps) {
           </p>
         ) : (
           <p className="mt-3.5 text-xl leading-relaxed">
-            {waiting ? (hits.length ? "Diese Stelle passt zu Ihrer Frage. Die Antwort folgt gleich." : fast === undefined ? "Passende Stellen werden gesucht." : "Noch keine passende Stelle gefunden. Die Prüfung läuft.")
+            {waiting ? (passages.length ? "Diese Stellen könnten zu Ihrer Frage passen. Die Prüfung läuft noch." : hits.length ? "Diese Stelle passt zu Ihrer Frage. Die Antwort folgt gleich." : fast === undefined ? "Passende Stellen werden gesucht." : "Noch keine passende Stelle gefunden. Die Prüfung läuft.")
               : status === "overloaded" ? "Gerade laufen zu viele Anfragen, deshalb wurde keine Antwort geprüft. Bitte in einer Minute noch einmal fragen."
               : status === "failed" ? "Es liegt kein Ergebnis vor. Bitte noch einmal fragen."
+              : passages.length ? "Es gibt keine bestätigte Antwort. Daneben stehen Stellen im Wortlaut der Dokumente. Niemand hat geprüft, ob sie zur Frage passen."
               : hits.length ? "Das System konnte keine Antwort bestätigen. Im Original stehen Stellen, die zur Frage passen könnten."
               : fallback || "In den freigegebenen Dokumenten steht nichts dazu."}
           </p>
@@ -352,7 +356,9 @@ function ResultView(p: ResultProps) {
         )}
       </section>
 
-      {source && (
+      {(showSource || passages.length > 0) && (
+      <div className="min-w-0 space-y-8">
+      {showSource && (
         <section aria-label="Originalstelle" className="min-w-0">
           <h2 className="mb-2.5 font-semibold text-muted">Das steht im Original</h2>
           <Folder testId="hit" name={source.docName} behind={behind} onOpen={(n) => p.onCite(others.find((x) => x.docName === n)!.chunkId)}>
@@ -373,6 +379,17 @@ function ResultView(p: ResultProps) {
           )}
         </section>
       )}
+      {passages.length > 0 && (
+        <section aria-label="Stellen im Wortlaut, nicht bestätigt" data-testid="passages" className="min-w-0">
+          <h2 className="font-semibold text-muted">{answer ? "Weitere Stellen im Wortlaut" : "Stellen im Wortlaut"}</h2>
+          <p className="mb-2.5 text-muted">Nicht bestätigt. Niemand hat geprüft, ob diese Stellen zur Frage passen.</p>
+          <div className="space-y-6">
+            {passages.map((x) => <PassageView key={x.chunks[0].id} passage={x} hits={hits} onOpenDoc={p.onOpenDoc} />)}
+          </div>
+        </section>
+      )}
+      </div>
+      )}
 
       {details && !result?.approved && <div className="min-w-0 lg:col-span-2"><Details {...p} chunk={source && citations[source.chunkId]} hit={source?.hit} /></div>}
     </div>
@@ -380,6 +397,29 @@ function ResultView(p: ResultProps) {
 }
 
 const questionCls = "text-[26px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere] md:text-[32px]";
+
+/** A section found: its best piece, and on request all of it in the order of the document. */
+function PassageView({ passage, hits, onOpenDoc }: { passage: Passage; hits: FastHit[]; onOpenDoc: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const pieces = passage.chunks.filter((c) => open || passage.shown.includes(c.id));
+  return (
+    <Folder testId="passage" name={passage.docName}>
+      <h3 className="text-xl font-semibold leading-snug tracking-tight">{sectionLabel(passage.section)}</h3>
+      {pieces.map((c, n) => (
+        <Fragment key={c.id}>
+          {n > 0 && passage.chunks.indexOf(c) - passage.chunks.indexOf(pieces[n - 1]) > 1 && <p className="mt-3 text-muted" aria-label="Hier ist Text ausgelassen">[…]</p>}
+          <Original chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />
+        </Fragment>
+      ))}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-x-5 border-t border-line pt-2 text-base text-muted">
+        {passage.chunks.length > passage.shown.length
+          ? <LinkButton aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Nur die Stelle zeigen" : "Ganzen Abschnitt zeigen"}</LinkButton>
+          : <span>In Kraft seit {formatTime(passage.chunks[0].updatedAt).split(",")[0]}</span>}
+        <LinkButton onClick={() => onOpenDoc(passage.docName)}>Ganzes Dokument</LinkButton>
+      </div>
+    </Folder>
+  );
+}
 
 /** The whole section with its key sentence marked; if the sentence is not found in it word for word, the passage of the search. */
 function Original({ chunk, hit }: { chunk?: LiveChunk; hit?: FastHit }) {

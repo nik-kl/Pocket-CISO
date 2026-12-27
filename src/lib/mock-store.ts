@@ -241,6 +241,7 @@ export interface QueryResult {
   segments: AnswerSegment[];
   hits?: { chunkId: string; docName: string; section: string; content: string }[]; // kind "search": no answer, RBAC-filtered spans
   citations: Record<string, LiveChunk>;
+  passages?: Passage[]; // up to three sections shown word for word beside any reply, not confirmed (Python engine)
   approved?: { by: string; at: string }; // released by the CISO, no search and no model
   scores?: Record<string, number>;
   trace: {
@@ -270,6 +271,14 @@ export interface QueryResult {
 
 // Two-stage answers, stage 1 (query_fast): verbatim source sentences with a highlighted key sentence, no LLM. null = no stage 1
 // (local engine: stage 2 answers directly).
+/** A section the reader may open in full: `chunks` in the order of the document (only what the role may read), `shown` = ids of the best ones. */
+export interface Passage {
+  docName: string;
+  section: string;
+  chunks: LiveChunk[];
+  shown: string[];
+}
+
 export interface FastHit {
   chunkId: string;
   docName: string;
@@ -286,6 +295,7 @@ export interface FastHit {
 export interface FastResult {
   hits: FastHit[];
   citations: Record<string, LiveChunk>;
+  passages?: Passage[];
   trace: {
     rbacFilter: string;
     searched: number;
