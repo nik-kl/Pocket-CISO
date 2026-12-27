@@ -18,7 +18,7 @@ from .llm import EMBEDDER, OLLAMA, engine_label, require_models
 from .search.facts import FACTS_VERSION, UNIT_LABEL, extract_facts, quantities, topical_overlap
 from .search.lexical import doc_title, refresh_lexical
 from .search.normalize import INSTRUCTION_RE, MONTH_ABBREV, MONTHS, content_stems, fold, split_sentences
-from .store import VECTORS, _atomic_write, actor_for, append_audit, authorize, ensure_vectors, file_lock, live_hash, locked_db, read_db, recorded_live_hash, write_db
+from .store import VECTORS, _atomic_write, actor_for, append_audit, authorize, embed_missing, ensure_vectors, file_lock, live_hash, locked_db, read_db, recorded_live_hash, write_db
 
 
 GENERIC = {"policy", "policies", "richtlinie", "richtlinien", "leitlinie", "guideline", "plan", "handbuch", "playbook", "runbook", "konzept", "standard", "dokument"}
@@ -828,6 +828,12 @@ def approval_conflicts(diff: dict[str, Any], live: list[dict[str, Any]], min_rol
 
 def approve_diff(token: str | None, diff_id: str, override: bool = False, override_reason: str = "", min_role: str = "") -> dict[str, Any]:
     """`min_role` sets the reading role of a NEW document (the inbox stages all of them as L2); an existing one changes its role by resubmitting it."""
+    db = read_db()
+    if actor_for(db, token)["role"] == "L3":
+        # a draft submitted while the search model was off has no vector in the model's space once it is back. Questions no
+        # longer compute them, so here, before the lock every request waits on: else the check below compares with every
+        # live chunk instead of the nearest, and the first question afterwards computes the new chunks' vectors.
+        embed_missing({f"stg:{h['id']}": h["newContent"] for d in db["staged_diffs"] if d["id"] == diff_id and d["status"] == "pending" for h in d["hunks"]})
     with locked_db() as db:
         actor = authorize(db, token, "L3", "approve", diff_id)
         if min_role and min_role not in ROLE_RANK:

@@ -266,6 +266,25 @@ def _needed(db: dict[str, Any], staged: bool = True) -> dict[str, str]:
     return needed
 
 
+def embed_missing(texts: dict[str, str]) -> None:
+    """Vectors for the keys that have none, in the space in use. The model is called without the lock questions wait on,
+    only saving a portion takes it. Without a model nothing happens."""
+    while True:
+        with VECTORS.lock:
+            VECTORS.reload()
+            eid = VECTORS.engine
+            missing = [k for k in texts if k not in VECTORS.vecs][:EMBED_PORTION]
+        arr = EMBEDDER.embed([texts[k] for k in missing], "document", eid) if missing and eid else None
+        if arr is None:
+            return
+        with VECTORS.lock:
+            VECTORS.reload()
+            if VECTORS.engine != eid:  # the model came or went meanwhile: the caller goes on as without these vectors
+                return
+            VECTORS.vecs |= zip(missing, arr)
+            VECTORS.save()
+
+
 def _windows(db: dict[str, Any]) -> dict[str, str]:
     from .search.dense import section_windows  # dense imports this module
     return dict(section_windows(db["live_chunks"]).values())

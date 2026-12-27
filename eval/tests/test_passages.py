@@ -133,6 +133,27 @@ class Passages(unittest.TestCase):
             build_window_vectors()
             self.assertFalse(windows_missing())
 
+    def test_a_draft_from_a_time_without_the_model_is_compared_as_with_it(self) -> None:
+        live = [("Vorstand.md", "§1 Archiv", "L3", "Postfächer werden 10 Jahre archiviert."),
+                ("Vorstand.md", "§2 Hof", "L3", "Postfächer zu Garten, Beet und Pflanzen werden 7 Jahre archiviert.")]  # far from the draft
+        found = []
+        for model_at_submission in (True, False):
+            fresh_db(live)
+            rag.VECTORS.__init__()
+            self.reset()
+            with self.model() if model_at_submission else mock.MagicMock():
+                diff = rag.stage_document(token("L2"), doc_name="Mail.md", text="## §1 Archiv\nPostfächer werden 5 Jahre archiviert.\n")["diff"]
+            with self.model():
+                rag.run_fast(token("L3"), "Wie lange werden Postfächer archiviert?")
+                locked = []
+                with mock.patch.object(rag.OLLAMA, "embed", side_effect=lambda t: (locked.append(rag.VECTORS.lock._is_owned()), embed(t))[1]):
+                    with self.assertRaises(rag.ApiError) as ctx:
+                        rag.approve_diff(token("L3"), diff["id"])
+                self.assertEqual((ctx.exception.code, any(locked)), ("CONFLICTS_ADDED", False))
+            found.append([c["chunkId"][-1] for c in rag.read_db()["staged_diffs"][0]["conflicts"]])
+        self.assertEqual(found[1], found[0])
+        self.assertEqual(len(found[0]), 1)
+
     def test_a_question_computes_no_vector_of_a_draft(self) -> None:
         with self.model():
             rag.stage_document(token("L3"), doc_name="Neu.md", text="## §1 Teich\nDer Teich wird im Herbst geleert.\n", min_role="L1")
