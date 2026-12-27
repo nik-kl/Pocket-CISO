@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from unittest import mock
 
 from helpers import ROOT, fresh_db, make_pdf, rag, decide, token
 from engine.ingest.clean import clean_lines
@@ -591,7 +592,7 @@ class PdfRuledTables(unittest.TestCase):
         text = " ".join(c["content"] for c in rag.chunk_document(rag.parse_document("Test.pdf", ruled_pdf(story)))[1])
         self.assertIn("Rolle: Tierpfleger | Aufgabe: Füttern.", text)
         self.assertIn("Rolle: Kasse | Aufgabe: Karten verkaufen.", text)
-        self.assertIn("Rolle: Alle melden Unfälle sofort.", text)  # nothing from the row above beside it
+        self.assertIn("]: Alle melden Unfälle sofort.", text)  # it stands below both labels; nothing from the row above beside it
 
     def test_text_beside_a_ruled_label_column_is_kept(self) -> None:
         def story(st):
@@ -668,6 +669,173 @@ class PdfRuledTables(unittest.TestCase):
             return [_grid(rows, [150, 150, 150], repeat=2, spans=[((1, 0), (2, 0)), ((0, 0), (0, 1))])]
         self.assertEqual(self.rows(ruled_pdf(story)), [{"Artikel": "Brezel", "Preis netto": "1 EUR", "Preis brutto": "1,07 EUR"},
                                                        {"Artikel": "Semmel", "Preis netto": "2 EUR", "Preis brutto": "2,14 EUR"}])
+
+    # ── each value has the label that stands above it, or none (cells drawn one by one: x from, x to, text) ──
+    @staticmethod
+    def drawn(*pages: list[tuple[float, list[tuple[float, float, str]]]], bold: bool = True) -> bytes:
+        """Pages of rows (height, cells); "^" in a cell: turned text; a cell may be higher than its row: (x, x, text, height).
+        bold: the first row of the first page; a row whose height is negative is bold on every page."""
+        import io
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=(595, 842))
+        for n, rows in enumerate(pages):
+            y = 760.0
+            for i, (height, cells) in enumerate(rows):
+                strong, height = height < 0 or bold and n == i == 0, abs(height)
+                for x0, x1, text, *more in cells:
+                    high = more[0] if more else height
+                    c.rect(x0, y - high, x1 - x0, high)
+                    c.setFont("Helvetica-Bold" if strong else "Helvetica", 9)
+                    if text.startswith("^"):
+                        c.saveState()
+                        c.translate((x0 + x1) / 2 + 3, y - high + 3)
+                        c.rotate(90)
+                        c.drawString(0, 0, text[1:])
+                        c.restoreState()
+                    else:
+                        c.drawString(x0 + 3, y - 11, text)
+                y -= height
+            c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    def said(self, *pages, **how) -> tuple[str, list[int]]:
+        split = rag.parse_upload("Test.pdf", self.drawn(*pages, **how))
+        return " ".join(c["content"] for c in split.chunks), getattr(split, "unsure", [])
+
+    def test_turned_heads_with_more_lines_than_the_rows(self) -> None:
+        """Each line of a turned head in a cell of its own, with padding beside it; the rows below have three plain columns."""
+        head = [(60, 200, "Gefahr"), (200, 206, ""), (206, 218, "^Vertrau-"), (218, 230, "^lichkeit"), (230, 236, ""), (236, 254, "^Echtheit"), (254, 260, ""),
+                (260, 266, ""), (266, 278, "^Verfueg-"), (278, 290, "^barkeit"), (290, 296, "")]
+        row = lambda a, b, c, d: (18, [(60, 200, a), (200, 233, b), (233, 260, c), (260, 296, d)])  # noqa: E731
+        text, unsure = self.said([(60, head), row("Feuer", "", "x", "x"), row("Abhoeren", "x", "", ""), row("Ausfall", "", "", "x"), row("Sabotage", "x", "x", "x")])
+        for line in ("Gefahr: Feuer | Echtheit: x | Verfuegbarkeit: x.", "Gefahr: Abhoeren | Vertraulichkeit: x.", "Gefahr: Ausfall | Verfuegbarkeit: x.",
+                     "Gefahr: Sabotage | Vertraulichkeit: x | Echtheit: x | Verfuegbarkeit: x."):
+            self.assertIn(line, text)
+        self.assertEqual(unsure, [])
+
+    def test_a_label_between_two_columns_is_nobodys(self) -> None:
+        text, unsure = self.said([(18, [(60, 200, "Vorfall"), (200, 330, "Meldefrist"), (330, 460, "Loeschfrist")]),
+                                  *((18, [(60, 200, a), (200, 270, b), (270, 460, c)]) for a, b, c in (("Verlust", "24 Stunden", "3 Jahre"), ("Diebstahl", "sofort", "5 Jahre")))])
+        self.assertIn("Vorfall: Verlust | Meldefrist: 24 Stunden | 3 Jahre.", text)
+        self.assertIn("]: Vorfall; Meldefrist; Loeschfrist.", text)  # no label gets lost
+        self.assertEqual(unsure, [1])
+
+    def test_an_empty_column_keeps_its_label_to_itself(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Raum"), (160, 260, "Ausnahme"), (260, 360, "Frist")]),
+                                  *((18, [(60, 160, a), (160, 260, ""), (260, 360, b)]) for a, b in (("Lager", "2 Tage"), ("Buero", "4 Tage")))])
+        self.assertIn("Raum: Lager | Frist: 2 Tage.", text)
+        self.assertIn("Raum: Buero | Frist: 4 Tage.", text)
+        self.assertIn("]: Raum; Ausnahme; Frist.", text)
+        self.assertEqual(unsure, [])
+
+    def test_values_that_never_stand_side_by_side_are_two_columns(self) -> None:
+        head = [(60, 160, "Schaden"), (160, 240, ""), (240, 320, "hoch"), (320, 400, "")]
+        text, _ = self.said([(18, head), (18, [(60, 160, "Brand"), (160, 240, ""), (240, 320, "x"), (320, 400, "")]),
+                             (18, [(60, 160, "Kratzer"), (160, 240, "x"), (240, 320, ""), (320, 400, "")]), (18, [(60, 160, "Wasser"), (160, 240, ""), (240, 320, ""), (320, 400, "x")])])
+        self.assertIn("Schaden: Brand | hoch: x.", text)
+        self.assertIn("Schaden: Kratzer | x.", text)
+        self.assertIn("Schaden: Wasser | x.", text)
+
+    def test_merged_cells_in_head_and_rows(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Bereich"), (160, 360, "Frist")]), (18, [(60, 160, "Hof"), (160, 260, "2 Tage"), (260, 360, "4 Tage")]),
+                                  (18, [(60, 160, "Tor", 36), (160, 360, "sofort")]), (18, [(160, 260, "1 Tag"), (260, 360, "3 Tage")])])
+        for line in ("Bereich: Hof | Frist: 2 Tage | Frist: 4 Tage.", "Bereich: Tor | Frist: sofort.", "Bereich: Tor | Frist: 1 Tag | Frist: 3 Tage."):
+            self.assertIn(line, text)
+        self.assertEqual(unsure, [])
+        text, _ = self.said([(18, [(60, 160, "Bereich"), (160, 260, "Meldung"), (260, 360, "Loeschung")]), (18, [(60, 160, "Hof"), (160, 260, "2 Tage"), (260, 360, "4 Tage")]),
+                             (18, [(60, 160, "Tor"), (160, 360, "sofort")])])
+        self.assertIn("Bereich: Hof | Meldung: 2 Tage | Loeschung: 4 Tage.", text)
+        self.assertIn("Bereich: Tor | sofort.", text)  # it counts for both, so neither label alone is right
+
+    def test_rest_of_a_table_on_the_next_page(self) -> None:
+        full = [(60, 160, "Raum"), (160, 260, "Reinigung"), (260, 360, "Kontrolle")]
+        slim = [(60, 160, "Raum"), (160, 166, ""), (166, 254, "Reinigung"), (254, 260, ""), (260, 360, "Kontrolle")]
+        row = lambda a, b, c: (18, [(60, 160, a), (160, 260, b), (260, 360, c)])  # noqa: E731
+        first = [row("Lager", "2 Tage", "Team A"), row("Buero", "3 Tage", "Team B")]
+        for head in (full, slim):
+            for again in ([], [(-18, head)]):
+                text, unsure = self.said([(18, head), *first], [*again, row("Kueche", "1 Tag", "Team C"), row("Flur", "9 Tage", "Team D")])
+                for line in ("Raum: Buero | Reinigung: 3 Tage | Kontrolle: Team B.", "Raum: Kueche | Reinigung: 1 Tag | Kontrolle: Team C.", "Raum: Flur | Reinigung: 9 Tage | Kontrolle: Team D."):
+                    self.assertIn(line, text, (len(head), len(again)))
+                self.assertEqual((text.count("Reinigung: Reinigung"), unsure), (0, []))
+        # a footer below the table is no text after it
+        note = lambda n: (18, [(60, 60, f"Hausordnung Seite {n}")])  # noqa: E731
+        gap = lambda rows: (760 - 40 - sum(h for h, _ in rows), [])  # noqa: E731
+        two = [row("Kueche", "1 Tag", "Team C"), row("Flur", "9 Tage", "Team D")]
+        text, _ = self.said([(18, full), *first, gap([(18, 0), *first]), note(1)], [*two, gap(two), note(2)])
+        self.assertIn("Raum: Kueche | Reinigung: 1 Tag | Kontrolle: Team C.", text)
+        text, _ = self.said([(18, full), *first, (30, []), note(1)], [*two, gap(two), note(2)])  # text right below it: the next table is a new one
+        self.assertNotIn("Raum: Kueche", text)
+        # a new table with a head of its own in the same columns
+        text, _ = self.said([(18, full), *first], [(-18, [(60, 160, "Geraet"), (160, 260, "Frist"), (260, 360, "Leitung")]), row("Laptop", "5 Jahre", "Team E"), row("Telefon", "2 Jahre", "Team F")])
+        self.assertIn("Geraet: Laptop | Frist: 5 Jahre | Leitung: Team E.", text)
+        # other columns, no head: nobody knows
+        text, unsure = self.said([(18, full), *first], [(18, [(60, 120, "Kueche"), (120, 200, "1 Tag"), (200, 360, "Team C")]), (18, [(60, 120, "Flur"), (120, 200, "9 Tage"), (200, 360, "Team D")])])
+        self.assertIn("Flur | 9 Tage | Team D.", text)
+        self.assertEqual(unsure, [2])
+
+    def test_a_form_or_a_numbered_list_has_no_head(self) -> None:
+        text, unsure = self.said([(18, [(60, 160, "Fassung"), (160, 360, "3.1")]), (18, [(60, 160, "Frist"), (160, 360, "24 Stunden")])], bold=False)
+        self.assertIn("Frist: 24 Stunden", text)
+        text, unsure = self.said([(18, [(60, 90, f"{n}."), (90, 200, a), (200, 360, b)]) for n, a, b in ((1, "Entwurf", "Die Leitung schreibt."), (2, "Pruefung", "Der Rat liest."), (3, "Start", "Es gilt."))])
+        self.assertIn("2. | Pruefung | Der Rat liest.", text)
+        self.assertIn("1. | Entwurf | Die Leitung schreibt.", text)
+        self.assertEqual(unsure, [])
+
+    def test_ticks_and_crosses_of_symbol_fonts(self) -> None:
+        """Word writes them as U+F0xx in Wingdings: ticked, not ticked and unknown stay apart."""
+        import io
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=(595, 842))
+        c.grid([60, 200, 300], [640, 660, 680, 700, 720])
+        for y, name, mark in ((705, "Raum", None), (685, "Lager", 0xFC), (665, "Hof", 0xA8), (645, "Tor", 0x21)):
+            c.setFont("Helvetica-Bold" if mark is None else "Helvetica", 9)
+            c.drawString(64, y, name)
+            if mark is None:
+                c.drawString(204, y, "Zutritt")
+            else:
+                c._code.append(f"BT /F9 9 Tf 1 0 0 1 204 {y} Tm <{mark:02x}> Tj ET")
+        c.save()
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
+        cmap = DecodedStreamObject()
+        cmap.set_data(b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+                      b"1 beginbfrange <20> <FF> <F020> endbfrange endcmap end end")
+        fonts = writer.pages[0]["/Resources"]["/Font"]
+        font = fonts["/F1"].clone(writer, force_duplicate=True)
+        name = NameObject("/ABCDEF+Wingdings-Regular")
+        look = DictionaryObject({NameObject("/Type"): NameObject("/FontDescriptor"), NameObject("/FontName"): name, NameObject("/Flags"): NumberObject(4)})
+        font.update({NameObject("/BaseFont"): name, NameObject("/FontDescriptor"): writer._add_object(look), NameObject("/ToUnicode"): writer._add_object(cmap)})
+        fonts[NameObject("/F9")] = writer._add_object(font)
+        out = io.BytesIO()
+        writer.write(out)
+        split = rag.parse_upload("Test.pdf", out.getvalue())
+        text = " ".join(c["content"] for c in split.chunks)
+        for line in ("Raum: Lager | Zutritt: ✓.", "Raum: Hof | Zutritt: ☐.", "Raum: Tor | Zutritt: \ufffd."):
+            self.assertIn(line, text)
+        self.assertEqual(split.unread, [1])
+
+    def test_a_related_symbol_font_is_not_guessed(self) -> None:
+        """Wingdings 3 holds arrows where Wingdings holds boxes."""
+        from types import SimpleNamespace
+        from engine.ingest.parse import _read_symbols
+
+        chars = [{"text": "\uf072", "fontname": f} for f in ("ABCDEF+Wingdings3", "ABCDEF+Wingdings-Regular")]
+        _read_symbols(SimpleNamespace(chars=chars))
+        self.assertEqual([c["text"] for c in chars], ["\uf072", "☐"])
+
+    def test_the_draft_names_the_page(self) -> None:
+        fresh_db([])
+        pdf = self.drawn([(18, [(60, 200, "Vorfall"), (200, 330, "Meldefrist"), (330, 460, "Loeschfrist")]), (18, [(60, 200, "Verlust"), (200, 270, "24 Stunden"), (270, 460, "3 Jahre")])])
+        out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=rag.parse_upload("Haus.pdf", pdf), min_role="L1")
+        self.assertEqual(out["diff"]["unsureTablePages"], [1])
+        self.assertIn("Tabelle nicht eindeutig: Seite 1", rag.read_db()["audit_logs"][-1]["detail"])
 
 
 class TextExports(unittest.TestCase):
@@ -1085,3 +1253,387 @@ class LongLines(unittest.TestCase):
         toc = "Inhalt\n" + "".join(f"{n}. {t} {'.' * 290} {n + 1}\n" for n, t in enumerate(("Zweck", "Haftung", "Schluss"), start=1))
         self.assertEqual([c["section"] for c in rag.chunk_document(toc + body)[1]], ["§1 Zweck", "§2 Haftung", "§3 Schluss"])
         clean_lines("\n\f\n".join(["Nr. " + "7" * 5_000] * 3))
+
+
+class NothingGetsLost(unittest.TestCase):
+    """What a page shows is in the sections, or the draft names the page."""
+    RULE = ("1 Zutritt", "Besucher tragen im gesamten Betrieb einen Ausweis und werden begleitet.")
+
+    def read(self, *pages, fix=lambda data: data) -> rag.Split:
+        """pages: functions that draw on a canvas, below a heading and a rule."""
+        import io
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen.canvas import Canvas
+
+        buf = io.BytesIO()
+        c = Canvas(buf, pagesize=A4, pageCompression=0)
+        for draw in pages:
+            c.setFont("Helvetica", 11)
+            for n, line in enumerate(self.RULE):
+                c.drawString(60, 760 - 20 * n, line)
+            draw(c)
+            c.showPage()
+        c.save()
+        return rag.parse_upload("Haus.pdf", fix(buf.getvalue()))
+
+    @staticmethod
+    def text(split: rag.Split) -> str:
+        return "\n".join(f"{c['section']}: {c['content']}" for c in split.chunks)
+
+    @staticmethod
+    def form(c, name: str, *lines: tuple[float, float, str], inner: str = "") -> None:
+        c.beginForm(name)
+        c.setFont("Helvetica", 11)
+        for x, y, line in lines:
+            c.drawString(x, y, line)
+        if inner:
+            c.doForm(inner)
+        c.endForm()
+
+    def test_text_in_form_objects(self) -> None:
+        """Layout programs put footers, drawings and placed pages into form objects."""
+        def draw(c) -> None:
+            self.form(c, "inner", (60, 640, "Private Kameras sind im Lager nicht erlaubt."))
+            self.form(c, "outer", (60, 660, "Fotos macht nur die Betriebsleitung."), inner="inner")
+            c.doForm("outer")
+
+        text = self.text(self.read(draw))
+        for part in ("Besucher tragen", "nur die Betriebsleitung", "im Lager nicht erlaubt"):
+            self.assertIn(part, text)
+
+    def test_a_footer_in_a_form_object_stays_once(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                if n == 1:
+                    self.form(c, "foot", (60, 30, "Stand: April 2031"))
+                c.doForm("foot")
+                c.drawString(480, 30, f"Seite {n} von 4")
+                c.drawString(60, 700, f"Regel {'ABCD'[n - 1]} gilt im ganzen Haus.")
+            return draw
+
+        text = self.text(self.read(*(page(n) for n in range(1, 5))))
+        self.assertEqual(text.count("Stand: April 2031"), 1)
+        self.assertNotIn("Seite", text)
+        self.assertIn("Regel D gilt", text)
+
+    def test_a_form_object_that_draws_itself(self) -> None:
+        def draw(c) -> None:
+            self.form(c, "loop", (60, 640, "Private Kameras sind im Lager nicht erlaubt."), inner="other")
+            self.form(c, "other", (60, 620, "Fotos macht nur die Betriebsleitung."), inner="loop")
+            c.doForm("loop")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Besucher tragen", text)
+        self.assertIn("im Lager nicht erlaubt", text)
+
+    @staticmethod
+    def nameless(data: bytes) -> bytes:
+        """The Japanese font of the page no longer says which letters its glyphs are."""
+        import re
+        data = re.sub(rb"/Registry \(\w+\)", lambda m: b"/Registry (" + b"X" * (len(m[0]) - 12) + b")", data)
+        return data.replace(b"/Encoding /UniJIS-UCS2-H", b"/Encoding /Identity-H    ")
+
+    def test_letters_the_file_does_not_tell(self) -> None:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+        pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+
+        def strange(c, x: float, y: float, text: str) -> None:
+            c.setFont("HeiseiMin-W3", 11)
+            c.drawString(x, y, text)
+            c.setFont("Helvetica", 11)
+
+        def words(c) -> None:
+            c.drawString(60, 700, "Kameras sind")
+            strange(c, 134, 700, "nie")
+            c.drawString(172, 700, "im Lager erlaubt.")
+
+        def cell(c) -> None:
+            c.grid([50, 200, 300, 550], [560, 590, 620])
+            for x, y, t in ((60, 600, "Ort"), (210, 600, "Regel"), (310, 600, "Frist"), (60, 570, "Lager"), (210, 570, "Abholung")):
+                c.drawString(x, y, t)
+            strange(c, 310, 570, "24")
+
+        def mark(c) -> None:
+            for y, rule in ((700, "Kameras sind im Lager verboten."), (680, "Fotos macht nur die Leitung.")):
+                strange(c, 60, y, "x")
+                c.drawString(80, y, rule)
+
+        split = self.read(words, cell, mark, lambda c: None, fix=self.nameless)
+        text = self.text(split)
+        self.assertEqual(split.unread, [1, 2, 3])
+        self.assertNotIn("cid", text)
+        self.assertIn("Kameras sind \ufffd im Lager erlaubt.", text)
+        self.assertIn("Ort: Lager | Regel: Abholung | Frist: \ufffd", text)
+        self.assertIn("Kameras sind im Lager verboten.", text)
+        self.assertEqual(text.count("\ufffd"), 4)  # it could be a digit as well: only a symbol font has list marks
+        marks = self.read(mark, fix=lambda data: self.nameless(data).replace(b"HeiseiMin-W3", b"Wingdings-W3"))
+        self.assertEqual((marks.unread, self.text(marks).count("\ufffd")), ([], 0))
+        fresh_db([])
+        out = rag.stage_document(token("L2"), doc_name="Haus.pdf", text=split, min_role="L1")
+        self.assertEqual(out["diff"]["unreadablePages"], [1, 2, 3])
+        self.assertIn("nicht lesbar: Seite 1, 2, 3", rag.read_db()["audit_logs"][-1]["detail"])
+
+    def test_a_number_that_says_something_is_no_list_mark(self) -> None:
+        def text(*lines: str) -> str:
+            return " ".join(c["content"] for c in rag.chunk_document("## Haus\n" + "\n".join(lines) + "\n")[1])
+
+        for date in ("04. April 2031", "4. Okt. 2031", "31. 12. 2031", "1. 5. 31", "3. March 2031", "24. Dezember: geschlossen"):
+            self.assertIn(date, text("Hausordnung, Fassung 4.0", "", date, "", "Besucher melden sich an."))
+        steps = text("1. Schritt: Tor schließen", "2. Schritt: Licht löschen", "", "3. Schritt: Alarm einschalten")
+        for step in ("1. Schritt: Tor schließen.", "2. Schritt: Licht löschen.", "3. Schritt: Alarm einschalten."):
+            self.assertIn(step, steps)
+        self.assertEqual(text("1. Schlüssel abgeben", "2. Marke abgeben"), "Schlüssel abgeben. Marke abgeben.")  # a list as before
+        self.assertEqual(text("1. 24 Stunden Frist", "2. 12 Stunden Frist"), "24 Stunden Frist. 12 Stunden Frist.")
+
+    @staticmethod
+    def turned(c, x: float, y: float, angle: float, *lines: str) -> None:
+        c.saveState()
+        c.translate(x, y)
+        c.rotate(angle)
+        for n, line in enumerate(lines):
+            c.drawString(0, -13 * n, line)
+        c.restoreState()
+
+    def test_turned_column_heads(self) -> None:
+        for angle, x, y in ((90, 0, 645), (-90, -8, 715)):
+            def draw(c) -> None:
+                c.grid([60, 260, 300, 340], [600, 620, 640, 720])
+                self.turned(c, 278 + x, y, angle, "Vertrau-", "lichkeit") if angle > 0 else self.turned(c, 290 + x, y, angle, "Vertrau-", "lichkeit")
+                self.turned(c, 325 + x, y, angle, "Integritaet")
+                for px, py, t in ((64, 660, "Bedrohung"), (64, 625, "Diebstahl"), (264, 625, "ja"), (304, 625, "nein"), (64, 605, "Brand"), (264, 605, "nein"), (304, 605, "ja")):
+                    c.drawString(px, py, t)
+
+            self.assertIn("Bedrohung: Diebstahl | Vertraulichkeit: ja | Integritaet: nein.", self.text(self.read(draw)), angle)
+
+    def test_turned_text_beside_the_page(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                self.turned(c, 30, 300, 90, "Fassung 4 der Betriebsleitung")
+                self.turned(c, 200, 300, 45, "ENTWURF")
+                self.turned(c, 400, 500, 180, "Notausgang freihalten")
+                c.drawString(60, 700, f"Regel {'ABC'[n]} gilt im ganzen Haus.")
+            return draw
+
+        text = self.text(self.read(*(page(n) for n in range(3))))
+        for part in ("Fassung 4 der Betriebsleitung", "ENTWURF", "Notausgang freihalten"):
+            self.assertEqual(text.count(part), 1, part)
+        self.assertIn("Regel C gilt im ganzen Haus.", text)
+
+    def test_a_page_that_lies_on_its_side(self) -> None:
+        def draw(c) -> None:  # below the upright rule of the test: most of the page is turned
+            c.saveState()
+            c.translate(560, 60)
+            c.rotate(90)
+            c.grid([0, 200, 400, 600], [300, 330, 360, 390])
+            for y, row in ((370, ("Ort", "Regel fuer Besucher", "Frist der Meldung")), (340, ("Lager Nord", "Zutritt nur mit Ausweis", "24 Stunden")), (310, ("Lager Sued", "Zutritt nur mit Begleitung", "48 Stunden"))):
+                for x, t in zip((5, 205, 405), row):
+                    c.drawString(x, y, t)
+            c.restoreState()
+
+        text = self.text(self.read(draw))
+        self.assertIn("Ort: Lager Sued | Regel fuer Besucher: Zutritt nur mit Begleitung | Frist der Meldung: 48 Stunden.", text)
+        self.assertIn("Besucher tragen im gesamten Betrieb einen Ausweis", text)
+
+    def test_words_stay_apart_without_blanks_in_the_file(self) -> None:
+        """LaTeX writes gaps, no blank characters."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            x = 60.0
+            for word in "Private Kameras sind im Lager nicht erlaubt.".split():
+                c.drawString(x, 700, word)
+                x += stringWidth(word, "Helvetica", 8) + 2.2
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
+        self.assertIn("Lageplan", text)
+
+    def test_a_negative_font_size_turns_the_letters_back(self) -> None:
+        def draw(c) -> None:
+            c.saveState()
+            c.transform(-1, 0, 0, -1, 60, 700)
+            c.setFont("Helvetica", -11)
+            c.drawString(0, 0, "Private Kameras sind im Lager nicht erlaubt.")
+            c.restoreState()
+
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", self.text(self.read(draw)))
+
+    def test_turned_row_labels_stay_in_their_row(self) -> None:
+        def draw(c) -> None:
+            c.grid([60, 90, 300, 500], [500, 560, 620, 650])
+            for x, y, t in ((64, 630, "Art"), (100, 630, "Regel"), (310, 630, "Frist"), (100, 590, "Akten einsperren"), (310, 590, "sofort"),
+                            (100, 530, "Akten schreddern"), (310, 530, "10 Jahre")):
+                c.drawString(x, y, t)
+            self.turned(c, 80, 563, 90, "Verschluss")
+            self.turned(c, 80, 499, 90, "Vernichtung")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Art: Verschluss | Regel: Akten einsperren", text)
+        self.assertIn("Art: Vernichtung | Regel: Akten schreddern", text)
+
+    def test_turned_margin_text_leaves_the_page_edges_alone(self) -> None:
+        def page(n: int):
+            def draw(c) -> None:
+                for k in range(8):
+                    c.drawString(60, 700 - 34 * k, f"Punkt {'ABCDEFGH'[k]} auf Blatt {'ABCD'[n]} gilt im ganzen")
+                    c.drawString(60, 688 - 34 * k, "Haus und auf dem Hof.")
+                c.drawString(60, 400, "Die Leitung sorgt fuer die Umset-" if n == 3 else "Das gilt immer.")
+                self.turned(c, 30, 300, 90, "Bereich " + ("Lager", "Tor", "Halle", "Hof")[n])
+                c.drawString(60, 30, "Hausordnung")
+                c.drawString(500, 30, str(n + 1))
+            return draw
+
+        def last(c) -> None:
+            c.drawString(60, 700, "Ende.")
+
+        text = self.text(self.read(*(page(n) for n in range(4)), last))
+        self.assertEqual(text.count("Hausordnung"), 1)
+        for part in ("Bereich Lager", "Bereich Tor", "Bereich Halle", "Bereich Hof"):
+            self.assertEqual(text.count(part), 1, part)
+        self.assertNotIn("Umset- Bereich", text)
+
+    def test_a_form_with_a_shifted_box_is_read(self) -> None:
+        def draw(c) -> None:
+            c.beginForm("foot", -60, -30, 300, 50)
+            c.setFont("Helvetica", 11)
+            c.drawString(200, 20, "Stand: April 2031")
+            c.endForm()
+            c.doForm("foot")
+
+        self.assertIn("Stand: April 2031", self.text(self.read(draw)))
+
+    def test_a_turned_margin_tab_is_no_heading(self) -> None:
+        def draw(c) -> None:
+            for k in range(6):
+                c.drawString(60, 700 - 40 * k, f"Regel {'ABCDEF'[k]} gilt im ganzen Haus.")
+            self.turned(c, 30, 300, 90, "7 Entsorgung")
+
+        split = self.read(draw)
+        self.assertEqual({c["section"] for c in split.chunks}, {"\u00a71 Zutritt"})
+        self.assertIn("7 Entsorgung", self.text(split))
+
+    def test_a_turned_stamp_on_two_pages_stays_on_both(self) -> None:
+        def page(stamp: bool):
+            def draw(c) -> None:
+                c.drawString(60, 700, "Diese Regel gilt im ganzen Haus.")
+                if stamp:
+                    self.turned(c, 30, 300, 90, "Aufgehoben")
+            return draw
+
+        self.assertEqual(self.text(self.read(*(page(n in (1, 3)) for n in range(5)))).count("Aufgehoben"), 2)
+
+    def test_spaced_letters_stay_a_word(self) -> None:
+        """One line needs small gaps between its words, another has wide gaps between its letters."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            x = 60.0
+            for word in "Private Kameras sind im Lager nicht erlaubt.".split():
+                c.drawString(x, 700, word)
+                x += stringWidth(word, "Helvetica", 8) + 2.2
+            c.setFont("Helvetica", 11)
+            c.drawString(60, 660, "Frist 24 Stunden", charSpace=2)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Private Kameras sind im Lager nicht erlaubt.", text)
+        self.assertIn("Frist 24 Stunden", text)
+
+    @staticmethod
+    def packed(c, x: float, y: float, line: str, size: float = 8, gap: float = 0.28) -> None:
+        """Text as LaTeX writes it: gaps between the words (gap × font size), no blank characters. "~" is a thin space."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        c.setFont("Helvetica", size)
+        for word in line.split():
+            for n, part in enumerate(word.split("~")):
+                x += 0.167 * size if n else 0
+                c.drawString(x, y, part)
+                x += stringWidth(part, "Helvetica", size)
+            x += gap * size
+        c.setFont("Helvetica", 11)
+
+    def test_small_print_without_blanks(self) -> None:
+        lines = ("Private Kameras sind im Lager nicht erlaubt.", "Die Meldung nach ISO27001 erfolgt binnen 24 Stunden an Stufe 3.",
+                 "Der Betrag von 10~000 Euro gilt bei 30 % Verzug.", "Endgeraeteverschluesselung ist Pflicht.")
+
+        def prose(c) -> None:
+            for n, line in enumerate(lines):
+                self.packed(c, 60, 700 - 10 * n, line)
+
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Art der Meldung"), (210, 600, "Frist der Meldung"), (60, 570, "Verlust eines Ausweises"), (210, 570, "24 Stunden am Tag")):
+                self.packed(c, x, y, t)
+            self.packed(c, 60, 500, "Unter der Tabelle steht noch ein Satz.")
+
+        def columns(c) -> None:
+            for n in range(8):
+                self.packed(c, 60, 700 - 10 * n, f"Regel {'ABCDEFGH'[n]} gilt im Lager und am Tor")
+                self.packed(c, 320, 700 - 10 * n, f"Punkt {'ABCDEFGH'[n]} gilt im Hof und am Zaun")
+
+        text = self.text(self.read(prose))
+        for part in (lines[0], lines[1], "Euro gilt bei 30 % Verzug.", lines[3]):
+            self.assertIn(part, text)
+        self.assertIn("10000 Euro", text.replace("10 000", "10000"))
+        text = self.text(self.read(table))
+        self.assertIn("Verlust eines Ausweises: 24 Stunden am Tag.", text)
+        self.assertIn("Unter der Tabelle steht noch ein Satz.", text)
+        text = self.text(self.read(columns))
+        self.assertIn("Regel C gilt im Lager und am Tor Regel D", text)
+        self.assertIn("Punkt C gilt im Hof und am Zaun", text)
+
+    def test_whole_words_stay_whole(self) -> None:
+        def draw(c) -> None:
+            c.setFont("Helvetica", 8)
+            for n, (line, space) in enumerate((("RAUCHEN VERBOTEN", 1.6), ("Frist 24 Stunden", 1.6), ("ISO27001 und A.8.12", 0.8), ("Betrag 1.250.000 Euro", 1.2))):
+                c.drawString(60, 700 - 14 * n, line, charSpace=space)
+            self.packed(c, 60, 620, "Private Kameras sind im Lager nicht erlaubt.")
+
+        text = self.text(self.read(draw))
+        for part in ("RAUCHEN VERBOTEN", "Frist 24 Stunden", "ISO27001 und A.8.12", "Betrag 1.250.000 Euro", "Private Kameras sind im Lager nicht erlaubt."):
+            self.assertIn(part, text)
+
+    def test_numbers_side_by_side_stay_apart(self) -> None:
+        def draw(c) -> None:
+            self.packed(c, 60, 700, "Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", gap=0.18)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("Stufe 3 24 Stunden, sonst AES-256 24 Stunden lang.", text)
+
+    def test_spaced_print_beside_packed_print(self) -> None:
+        def draw(c) -> None:
+            x = 60.0
+            for word, space in (("binnen", 0), ("24", 1.6), ("Stunden", 0), ("an", 0), ("Stufe", 1.6), ("drei", 0)):  # 8 pt, no blanks
+                c.setFont("Helvetica", 8)
+                c.drawString(x, 700, word, charSpace=space)
+                x += c.stringWidth(word, "Helvetica", 8) + space * len(word) + 2.8 - space
+            c.setFont("Helvetica", 28)
+            c.drawString(60, 640, "RAUCHEN VERBOTEN", charSpace=3.4)
+            self.form(c, "plan", (60, 600, "Lageplan"))
+            c.doForm("plan")
+
+        text = self.text(self.read(draw))
+        self.assertIn("RAUCHEN VERBOTEN", text)
+        self.assertNotIn("S t u", text)
+        self.assertNotIn("2 4", text)
+
+    def test_a_damaged_page_does_not_stop_the_import(self) -> None:
+        def table(c) -> None:
+            c.grid([50, 200, 400], [560, 590, 620])
+            for x, y, t in ((60, 600, "Ort"), (210, 600, "Frist"), (60, 570, "Lager"), (210, 570, "24 Stunden")):
+                c.drawString(x, y, t)
+
+        files: list[bytes] = []
+        self.read(table, fix=lambda data: files.append(data) or data)
+        with mock.patch("pypdf._page.PageObject.extract_text", side_effect=ValueError("damaged")):
+            self.assertIn("| Lager | 24 Stunden |", parse_document("Haus.pdf", files[0]))

@@ -413,6 +413,119 @@ class ProductionStart(unittest.TestCase):
             self.assertNotIn(ciso["id"], tickets["L2"])
             self.assertIn(ciso["id"], tickets["L3"])
 
+    @contextmanager
+    def with_answers(self):
+        """Gateway with documents for each role; yields post, the data dir, tokens, live(doc) and approve(...) for an approved answer."""
+        with self.gateway(ev.PASSWORDS, engine=True) as (post, data):
+            tok = {"L1": None, **{r: post({"action": "authenticate", "role": r, "password": ev.PASSWORDS[r]})[1]["token"] for r in ("L2", "L3")}}
+            path = data / "pocket-ciso-db.json"
+
+            def release(doc: str, role: str, text: str) -> None:
+                diff = post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": role}, tok["L3"])[1]["diff"]
+                status, body = post({"action": "approve", "diffId": diff["id"]}, tok["L3"])
+                self.assertEqual(status, 200, body)
+
+            def live(doc: str) -> dict:
+                return next(c for c in json.loads(path.read_text(encoding="utf-8"))["live_chunks"] if c["docName"].startswith(doc))  # an update of "Kantine" is named Kantine_v2
+
+            def approve(question: str, answer: str, doc: str, role: str = "L1", token: str | None = tok["L3"], **more) -> tuple[int, dict]:
+                c = live(doc)
+                return post({"action": "approve_answer", "questions": [question], "answer": answer, "minRole": role, "sources": [{"id": c["id"], "sha256": c["sha256"]}], **more}, token)
+
+            release("Kantine.md", "L1", "## §1 Zeiten\nSuppe gibt es ab elf Uhr.\n\n## §2 Ort\nDie Kantine liegt im Erdgeschoss.")
+            release("Tresor.md", "L3", "## §1 Code\nDer Code liegt beim Vorstand.")
+            yield post, path, tok, release, approve
+
+    def test_an_approved_answer_is_given_for_exactly_its_question_and_role(self) -> None:
+        with self.with_answers() as (post, path, tok, _, approve):
+            ask = lambda q, r="L1": post({"action": "query", "question": q}, tok[r])[1]["result"]  # noqa: E731
+            answer = "Ja, täglich.\nAusnahme: Feiertage."
+            self.assertEqual([approve("Gibt es Suppe?", answer, "Kantine", token=tok[r])[0] for r in ("L1", "L2")], [403, 403])
+            status, body = approve("Gibt es Suppe?", answer, "Kantine")
+            self.assertEqual((status, body.get("id")), (200, "ANT-0001"))
+            for q in ("Gibt es Suppe?", "  gibt es\u00a0SUPPE ", "Gibt es Sup\u00adpe?!"):
+                got = ask(q)
+                self.assertEqual((got["kind"], got["segments"][0]["text"], got["approved"]["by"]), ("answer", answer, "ciso@company.at"), q)
+                self.assertEqual([c["docName"] for c in got["citations"].values()], ["Kantine.md"])
+                self.assertIsNone(post({"action": "query_fast", "question": q})[1]["fast"])
+            for q in ("Gibt es keine Suppe?", "Gibt es Suppe am Sonntag?", "Suppe", "Gibt es Suppe? Und Brot?", "Gibt es Suppe²?"):
+                self.assertNotIn("approved", ask(q), q)
+
+            # nobody below its role learns of an answer: not the text, not the question, not that there is one
+            self.assertEqual(approve("Wo liegt der Tresorcode?", "Beim Vorstand, Raum GAMMA.", "Tresor.md")[1]["code"], "ROLE_TOO_LOW")
+            before = {r: ask("Wo liegt der Tresorcode?", r) for r in ("L1", "L2")}
+            self.assertEqual(approve("Wo liegt der Tresorcode?", "Beim Vorstand, Raum GAMMA.", "Tresor.md", "L3")[0], 200)
+            self.assertEqual(approve("Wer kocht?", "Die Köchin DELTA.", "Kantine", "L2")[0], 200)  # a role above that of its source
+            for r in ("L1", "L2"):
+                after = ask("Wo liegt der Tresorcode?", r)
+                self.assertEqual([after[k] for k in ("kind", "segments")], [before[r][k] for k in ("kind", "segments")])
+            self.assertIn("approved", ask("Wo liegt der Tresorcode?", "L3"))
+            self.assertEqual(["approved" in ask("Wer kocht?", r) for r in tok], [False, True, True])
+
+            def snap(role: str) -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[role]}"} if tok[role] else {})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())
+            shown = {r: snap(r) for r in tok}
+            self.assertEqual([len(shown[r]["answeredQuestions"]) for r in tok], [1, 2, 3])
+            self.assertEqual([shown[r]["approvedAnswers"] is None for r in tok], [True, True, False])
+            self.assertEqual([a["state"] for a in shown["L3"]["approvedAnswers"]], ["valid"] * 3)
+            self.assertFalse({"seal", "base"} & set(shown["L3"]["approvedAnswers"][0]))
+            for hidden in ("GAMMA", "Tresorcode"):
+                self.assertNotIn(hidden, json.dumps([shown["L1"], shown["L2"], post({"action": "export_report"}, tok["L2"])[1]], ensure_ascii=False))
+            self.assertNotIn("DELTA", json.dumps(shown["L1"], ensure_ascii=False))
+
+            # wrong input changes nothing
+            before_text = path.read_text(encoding="utf-8")
+            for code, args, more in (("QUESTION_TAKEN", ("gibt es suppe", "Nein.", "Kantine"), {}), ("BAD_QUESTION", ("?!", "Nein.", "Kantine"), {}), ("BAD_ANSWER", ("Neu?!", " ", "Kantine"), {}),
+                                     ("BAD_ANSWER", ("Neue Frage", "x" * 2001, "Kantine"), {}), ("BAD_ROLE", ("Neue Frage", "Nein.", "Kantine", "toString"), {}), ("NO_SOURCE", ("Neue Frage", "Nein.", "Kantine"), {"sources": []}),
+                                     ("SOURCE_CHANGED", ("Neue Frage", "Nein.", "Kantine"), {"sources": [{"id": "x", "sha256": "x"}]}), ("SOURCE_CHANGED", ("Neue Frage", "Nein.", "Kantine"), {"sources": [None]}),
+                                     ("ANSWER_ENDED", ("Neue Frage", "Nein.", "Kantine"), {"replaces": "ANT-9999"}), ("ALREADY_RESOLVED", ("Neue Frage", "Nein.", "Kantine"), {"ticketId": "CISO-1"})):
+                self.assertEqual(approve(*args, **more)[1]["code"], code)
+            self.assertEqual(path.read_text(encoding="utf-8"), before_text)
+
+    def test_an_approved_answer_ends_with_its_source(self) -> None:
+        with self.with_answers() as (post, path, tok, release, approve):
+            approved = lambda q="Gibt es Suppe?": post({"action": "query", "question": q})[1]["result"].get("approved") is not None  # noqa: E731
+            chain = lambda: post({"action": "export_report"}, tok["L3"])[1]["report"]["chain"]["valid"]  # noqa: E731
+            asked = post({"action": "create_ticket", "question": "Gibt es Suppe?", "reason": "LOW_CONFIDENCE"})[1]
+            mine = lambda: post({"action": "ticket_replies", "receipts": [asked["receipt"]]})[1]["replies"][0]  # noqa: E731
+            self.assertEqual(approve("Gibt es Suppe?", "Ja.", "Kantine", ticketId=asked["ticket"]["id"])[0], 200)
+            self.assertEqual((mine()["status"], mine()["reply"], mine()["ask"], approved()), ("resolved", None, "Gibt es Suppe?", True))
+
+            release("Garage.md", "L1", "## §1 Garage\nDie Garage schließt am Abend.")
+            self.assertTrue(approved())  # another document
+            release("Kantine.md", "L1", "## §2 Ort\nDie Kantine liegt im Keller.")  # not the section that is cited
+            self.assertFalse(approved())
+            self.assertNotIn("ask", mine())
+            self.assertTrue(chain())
+            self.assertEqual(approve("Gibt es Suppe?", "Ja, im Keller.", "Kantine")[1]["code"], "QUESTION_TAKEN")  # the old one is to be renewed
+            self.assertEqual(approve("Gibt es heute Suppe?", "Ja, im Keller.", "Kantine", replaces="ANT-0001")[1]["id"], "ANT-0002")
+            self.assertEqual((approved(), approved("Gibt es heute Suppe?"), mine()["ask"]), (False, True, "Gibt es heute Suppe?"))
+
+            good = path.read_text(encoding="utf-8")
+
+            def edited(change) -> tuple[bool, bool]:
+                db = json.loads(good)
+                change(db["approved_answers"])
+                path.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+                return approved("Gibt es heute Suppe?") or approved(), chain()
+            self.assertEqual(edited(lambda a: None), (True, True))  # control
+            self.assertEqual(edited(lambda a: a[1].update(answer="Nein.")), (False, False))  # someone with access to the file
+            self.assertEqual(edited(lambda a: a[1].update(minRole="L2")), (False, False))
+            self.assertEqual(edited(lambda a: a.pop()), (False, False))
+            self.assertEqual(edited(lambda a: a[0].pop("endedAt")), (True, False))
+            path.write_text(good, encoding="utf-8")
+
+            self.assertEqual(post({"action": "end_answer", "id": "ANT-0002", "reason": "Veraltet"}, tok["L2"])[0], 403)
+            self.assertEqual(post({"action": "end_answer", "id": "ANT-0002", "reason": "Veraltet"}, tok["L3"])[0], 200)
+            self.assertEqual((approved("Gibt es heute Suppe?"), chain()), (False, True))
+
+            self.assertEqual(approve("Gibt es Suppe?", "Ja.", "Kantine")[0], 200)
+            self.assertTrue(approved())
+            self.assertEqual(post({"action": "withdraw", "docName": next(iter(post({"action": "query", "question": "Gibt es Suppe?"})[1]["result"]["citations"].values()))["docName"], "reason": "Kantine geschlossen"}, tok["L3"])[0], 200)
+            self.assertFalse(approved())
+
     def test_who_asked_reads_the_reply_but_not_the_note(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, _):
             l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]

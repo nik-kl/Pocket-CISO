@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 import engine as rag
 from engine.config import AUTO_SYNC, AUTO_SYNC_SECONDS, INBOX_DIR, OLLAMA_BASE_URL
 from engine.model_queue import QUEUE
-from engine.store import actor_for, locked_db
+from engine.store import actor_for, locked_db, start_vector_build, windows_missing
 
 
 @asynccontextmanager
@@ -29,6 +29,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if "WATCHED_INBOX_DIR" not in os.environ:  # the folder the screen tells people to use
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
     stop = rag.start_inbox_watcher()  # only runs with AUTO_SYNC=1
+    start_vector_build()  # section windows a newer version needs, and after a restart during a build
     yield
     if stop:
         stop.set()
@@ -155,7 +156,10 @@ def query(body: QueryBody, authorization: str | None = Header(default=None)) -> 
 @app.post("/query-fast")
 def query_fast(body: QueryBody, authorization: str | None = Header(default=None)) -> dict:
     """Two-stage answers, stage 1: verbatim search hits with a key sentence, no LLM, no audit entry (stage 2 = /query)."""
-    return rag.run_fast(bearer(authorization), body.question)
+    out = rag.run_fast(bearer(authorization), body.question)
+    if windows_missing():  # the search model was off when the windows were due: build them now, beside the reply
+        start_vector_build()
+    return out
 
 
 def _parse_upload(token: str | None, name: str, data: bytes) -> rag.Split:
@@ -218,7 +222,9 @@ def sync_inbox(authorization: str | None = Header(default=None)) -> dict:
 
 @app.post("/approve/{diff_id}")
 def approve(diff_id: str, body: ApproveBody | None = None, authorization: str | None = Header(default=None)) -> dict:
-    return rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
+    out = rag.approve_diff(bearer(authorization), diff_id, bool(body and body.override), body.overrideReason if body else "", body.minRole if body else "")
+    start_vector_build()  # the windows of the changed sections, beside the reply
+    return out
 
 
 @app.post("/decide-replacement/{diff_id}")

@@ -112,7 +112,8 @@ Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env;
    Oder als L2 bzw. L3 unter „Dokument einreichen“ mehrere Dateien auf einmal auswählen; die gewählte Leserolle gilt für alle.
 3. Als CISO jedes Dokument prüfen, die Leserolle wählen und freigeben. Der Eingangsordner schlägt L2 vor; was alle lesen sollen, auf L1 stellen.
 4. Als L1 (ohne Anmeldung) eine Frage stellen. Gibt man sie an das CISO-Office weiter, erscheint die Rückmeldung in demselben Browser unter „Fragen“; auf gemeinsam genutzten
-   Geräten „Nicht merken“ wählen. Danach die tägliche Sicherung einrichten (Abschnitt 8).
+   Geräten „Nicht merken“ wählen. Als CISO kann man die Aufgabe mit „Antwort für alle freigeben“ beantworten: Wer danach genau diese Frage stellt, bekommt die Antwort sofort. Ändert sich ein
+   Quelldokument, steht sie unter „Freigegebene Antworten“ zum Prüfen und wird bis dahin nicht gezeigt. Nach einem Wechsel von `POCKET_CISO_SECRET` müssen alle neu freigegeben werden. Danach die tägliche Sicherung einrichten (Abschnitt 8).
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
 
@@ -298,13 +299,13 @@ Alte Fassungen liest nur L3, auch wenn der Text früher für L1 galt. Zurückzie
 Das Dokument ist danach sofort in keiner Antwort mehr. Wieder in Kraft setzen: neu einreichen und freigeben. Liegt die Datei
 unverändert im Eingangsordner, wird sie nicht erneut eingereicht; eine geänderte Datei schon, dann als neues Dokument.
 
-Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ersetzt …“ oder „Eigenes Dokument“.
+Automatisch ersetzt nur derselbe Dateiname die alte Fassung. Ist ein ähnlich benanntes oder weitgehend textgleiches Dokument in Kraft, entscheidet L3 vor der Freigabe: „Ja, es ist die neue Fassung“ oder „Nein, es ist ein eigenes Dokument“.
 
 Ein Dokument mit gleichem oder ähnlichem Namen behält die letzte Leserolle als Untergrenze: Darunter gibt L3 es nur mit Begründung frei.
 
-**Regelmäßige Prüfung:** Ein Dokument, das seit 12 Monaten weder neu freigegeben noch bestätigt wurde, trägt unter „Bestand & Audit“ den Hinweis „Prüfung fällig“ (sichtbar ab L2). L3 öffnet es und wählt „Geprüft, gilt weiter“, zieht es zurück oder gibt eine neue Fassung frei. Die Bestätigung steht mit Name und Zeit im Audit-Log. Das Dokument gilt auch mit dem Hinweis weiter.
+**Regelmäßige Prüfung:** Ein Dokument, das seit 12 Monaten weder neu freigegeben noch bestätigt wurde, steht unter „Bestand“ oben bei „Bitte prüfen“ (sichtbar ab L2). L3 öffnet es und wählt „Geprüft, gilt weiter“, zieht es zurück oder gibt eine neue Fassung frei. Die Bestätigung steht mit Name und Zeit im Audit-Log. Das Dokument gilt auch mit dem Hinweis weiter.
 
-In der Oberfläche unter „Bestand & Audit“. Über die Schnittstelle, mit dem Token aus `authenticate`:
+In der Oberfläche unter „Bestand“ im geöffneten Dokument, zurückgezogene unter der Liste. Über die Schnittstelle, mit dem Token aus `authenticate`:
 
 ```bash
 api() { curl -s http://127.0.0.1:3000/api/v1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$1"; }
@@ -325,14 +326,16 @@ Freigabeliste, erneutes Auslösen ist sicher. Stand prüfen mit dem Health-Check
 Nachgemessen am 14.12.2026 mit dem echten Gateway und der echten Engine, deren Import künstlich 320 s dauert (länger als
 die 301 s, nach denen `fetch` früher abbrach): Mit dem Standard von 900 s kommt nach 320 s eine Antwort 200, ein Diff,
 ein Import. Mit `POCKET_CISO_IMPORT_TIMEOUT_S=60` antwortet jedes erneute Auslösen mit 202, bis die Engine fertig ist,
-danach 200 („unverändert seit dem letzten Lesen“); auch dann genau ein Diff und ein Import. Wie die Oberfläche auf 202 reagiert, steht in [UI_NOTES.md](UI_NOTES.md).
+danach 200 („unverändert seit dem letzten Lesen“); auch dann genau ein Diff und ein Import. Die Oberfläche zeigt 202 als Hinweis und lädt die Freigabeliste alle 15 s nach.
 Überschriften werden seit Runde 2 ebenfalls geprüft (ein Urteil je neuer Überschrift). Nachgemessen am 14.12.2026 mit
 comp_2 (14 Dokumente, 248 Textstellen, 210 Abschnitte, 30B, MacBook M3 Pro): Erstimport 431 s, erneuter Import mit
 vorhandener `injection-cache.json` 180 s. Der Standard von 900 s liegt damit knapp über dem Doppelten des Erstimports;
-bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben.
+bei größeren Beständen `POCKET_CISO_IMPORT_TIMEOUT_S` anheben. Seit dem 26.12.2026 fragt der Import das Modell seltener nach Widersprüchen;
+mit echtem Modell sind diese Zeiten seither nicht neu gemessen.
 
 Eingescannte Seiten kann das System nicht lesen. Sind nur einzelne Seiten eines PDFs Bilder, nennt der Entwurf ihre Nummern vor der
 Freigabe und im Audit-Log; ein ganz eingescanntes PDF wird abgelehnt. Abhilfe: das PDF vorher mit einer Texterkennung (OCR) behandeln.
+Manche PDFs verraten nicht, welche Buchstaben ihre Schrift zeigt. Dafür steht im Text „�“, und der Entwurf nennt die Seiten ebenso.
 Bilder in Word-Dateien meldet das System nicht.
 
 Eine Datei im Inbox-Ordner, die sich nicht lesen lässt (defektes oder verschlüsseltes PDF, zu viele Seiten, zu groß), wird einmal
@@ -363,7 +366,9 @@ während der Analyse geändert) zählen nicht dazu und werden beim nächsten Dur
   Frage (Export bei Kündigung statt Löschung nach der Migration).
 - **Umformulierte Fragen** finden die Stelle seltener als Fragen in der Sprache der Richtlinie; die Engine lehnt dann
   eher ab („Keine belegbare Antwort“), als zu raten.
-- **Widersprüche** zwischen Dokumenten werden nur bei abweichenden Zahlenwerten erkannt.
+- **Echte Dokumente:** Auf ihnen beantwortet das System bisher deutlich weniger Fragen richtig als auf den mitgelieferten Beispielen
+  ([Faktenblatt](./FACT_SHEET.md)). Fragen, die oft kommen, kann der CISO einmal für alle beantworten (Abschnitt 6).
+- **Widersprüche** zwischen Dokumenten werden zuverlässig nur bei abweichenden Zahlenwerten erkannt. Beim Import von comp_2 meldet das System einen von vier eingebauten.
 - **Homoglyphen** (ähnlich aussehende Zeichen anderer Schriften) werden nicht normalisiert; unsichtbare
   Unicode-Formatzeichen werden beim Import und in Fragen entfernt.
 
@@ -421,5 +426,5 @@ beantwortet, nachher 15 von 15; längste Antwort 24,6 s vorher, 24,0 s nachher.
 Für die Größe des Mac Mini heißt das: Mehr Speicher oder Kerne ändern daran nichts, solange ein Modell eine Anfrage
 gleichzeitig bearbeitet; es zählt die Zeit je Antwort. Bei 4,7 s je Antwort trägt ein Gerät etwa 12 Fragen pro Minute
 ohne Verlust – das reicht für ein Team, das gelegentlich fragt, nicht für mehrere Personen, die gleichzeitig Listen
-abarbeiten. Offen (nicht gebaut): die Oberfläche zeigt weder den Platz in der Warteschlange noch den Hinweis auf Überlast, wenn
-Fundstellen da sind (UI_NOTES.md, Abschnitt 6).
+abarbeiten. Bei Überlast zeigt die Oberfläche „System ausgelastet“; den Platz in
+der Warteschlange zeigt sie nicht.

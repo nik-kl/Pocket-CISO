@@ -126,6 +126,8 @@ export interface StagedDiff {
   conflicts: Conflict[];
   removedLines?: number; // see StageStats
   scannedPages?: number[]; // PDF pages that are pictures: what they say is not in this draft
+  unreadablePages?: number[]; // PDF pages with letters the file does not tell: "�" stands for them in this draft
+  unsureTablePages?: number[]; // PDF pages with a table in which some values have no label because it is not clear which one is theirs
   struckText?: string[]; // struck-out text that was left out, shown to its author and L3
   crossedText?: string[]; // text with a line through it that may be no strike: it is part of the draft
 }
@@ -166,7 +168,28 @@ export interface Ticket {
   resolutionNote?: string | null; // internal, also in the audit log
   receipts?: string[]; // SHA-256 of the receipts handed out with this ticket: who holds one may read status and reply
   reply?: string | null; // for the person who asked, written on purpose; readable without login
+  answerId?: string; // the approved answer this question got, the current one after a change
 }
+
+/** Written and released by the CISO for exactly these questions. Shown while its source documents are unchanged; an entry is never edited, only ended. */
+export interface ApprovedAnswer {
+  id: string;
+  questions: string[];
+  answer: string;
+  minRole: Role; // at least the role of every source; protects the questions too
+  sources: { chunkId: string; docName: string; section: string }[];
+  base: string; // hash of the source documents, all sections, as they were at release
+  approvedAt: string;
+  approvedBy: string;
+  endedAt?: string;
+  endedBy?: string;
+  seal: string; // HMAC over the entry, also in the audit log
+}
+
+export type ApprovedAnswerView = Omit<ApprovedAnswer, "base" | "seal"> & { state: "valid" | "stale" | "ended" };
+
+/** Two questions are the same only if they are equal but for case, spacing, invisible characters and the mark at the end. */
+export const questionKey = (q: string) => q.normalize("NFC").replace(/\p{Cf}/gu, "").toLowerCase().replace(/\s+/g, " ").replace(/[\s?!.]+$/, "").trim();
 
 /** What the holder of a receipt sees. Never the internal note, the sources or who worked on it. */
 export interface TicketReply {
@@ -175,6 +198,7 @@ export interface TicketReply {
   title: string;
   status: Ticket["status"];
   reply: string | null;
+  ask?: string; // question with an approved answer everybody may read
 }
 
 /* ───────────────────────── API payloads ───────────────────────── */
@@ -193,6 +217,8 @@ export interface Snapshot {
   audit: AuditLog[] | null;
   auditTotal?: number | null;
   tickets: Ticket[] | null;
+  approvedAnswers: ApprovedAnswerView[] | null; // L3 only
+  answeredQuestions: string[]; // with an approved answer this role gets
   integrity: { valid: boolean; entries: number; brokenAt: string | null } | null;
   backend: BackendStatus;
 }
@@ -215,6 +241,8 @@ export interface QueryResult {
   segments: AnswerSegment[];
   hits?: { chunkId: string; docName: string; section: string; content: string }[]; // kind "search": no answer, RBAC-filtered spans
   citations: Record<string, LiveChunk>;
+  passages?: Passage[]; // up to three sections shown word for word beside any reply, not confirmed (Python engine)
+  approved?: { by: string; at: string }; // released by the CISO, no search and no model
   scores?: Record<string, number>;
   trace: {
     original: string;
@@ -243,6 +271,14 @@ export interface QueryResult {
 
 // Two-stage answers, stage 1 (query_fast): verbatim source sentences with a highlighted key sentence, no LLM. null = no stage 1
 // (local engine: stage 2 answers directly).
+/** A section the reader may open in full: `chunks` in the order of the document (only what the role may read), `shown` = ids of the best ones. */
+export interface Passage {
+  docName: string;
+  section: string;
+  chunks: LiveChunk[];
+  shown: string[];
+}
+
 export interface FastHit {
   chunkId: string;
   docName: string;
@@ -259,6 +295,7 @@ export interface FastHit {
 export interface FastResult {
   hits: FastHit[];
   citations: Record<string, LiveChunk>;
+  passages?: Passage[];
   trace: {
     rbacFilter: string;
     searched: number;
@@ -344,27 +381,6 @@ export const citationLabel = (c: Pick<LiveChunk, "docName" | "section">) => `${c
 
 export const formatTime = (iso: string) =>
   new Date(iso).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
-
-// Enterprise webhook body that the Jira / ServiceNow connector would send for a ticket (shown in demo mode only: there is no such connector yet).
-export function buildTicketPayload(t: Ticket): Record<string, unknown> {
-  const sla = t.slaDue ?? new Date(new Date(t.createdAt).getTime() + (t.type === "POLICY_SYNC" ? 5 : 2) * 86_400_000).toISOString();
-  return {
-    endpoint: t.system === "ServiceNow" ? "POST /api/now/table/incident" : "POST /rest/api/3/issue",
-    system: t.system === "ServiceNow" ? "ServiceNow" : "Jira",
-    projectKey: "SEC",
-    issueType: t.type === "POLICY_SYNC" ? "Policy-Conflict" : "Knowledge-Gap",
-    summary: t.title,
-    description: t.description,
-    queue: t.queue,
-    reporter: t.createdBy,
-    sha256: t.sha256 ?? null,
-    conflictingDoc: t.targetDoc,
-    stagingRef: t.ref,
-    priority: t.type === "POLICY_SYNC" ? "High" : "Medium",
-    slaDue: sla,
-    status: t.status,
-  };
-}
 
 export const shortHash = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
 

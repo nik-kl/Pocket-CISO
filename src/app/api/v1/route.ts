@@ -310,10 +310,14 @@ export async function POST(req: NextRequest) {
       case "withdraw": return reply(await db.withdrawDocument(token, s("docName"), s("reason")));
       case "review": return reply(await db.reviewDocument(token, s("docName")));
       case "history": return reply(await db.history(token, s("id")));
+      case "approve_answer": return reply(await db.approveAnswer(token, body));
+      case "end_answer": return reply(await db.endAnswer(token, s("id"), s("reason")));
       case "reset_demo": return reply(await db.resetDemo(token));
       case "export_report": return reply(await db.exportReport(token));
 
       case "query": {
+        const approved = await db.approvedAnswer(token, s("question"));
+        if (approved) return reply({ ok: true, result: approved } as { ok: true });
         // Python composes every answer (with or without Ollama); the local engine only returns search hits when Python is down.
         const st = await backendStatus();
         const viaPy = st.mode === "python" ? await viaPython("/query", jsonInit(token, { question: s("question") }), QUERY_TIMEOUT_MS, true) : null;
@@ -321,6 +325,7 @@ export async function POST(req: NextRequest) {
       }
 
       case "query_fast": {
+        if (await db.approvedAnswer(token, s("question"))) return NextResponse.json({ ok: true, fast: null, served: "local" }, { headers: NO_STORE }); // "query" has it at once
         // stage 1 (no LLM, no audit entry); without Python there is no stage 1 — the local engine answers stage 2 directly
         const st = await backendStatus();
         const viaPy = st.mode === "python" ? await viaPython("/query-fast", jsonInit(token, { question: s("question") }), FAST_TIMEOUT_MS, true) : null;

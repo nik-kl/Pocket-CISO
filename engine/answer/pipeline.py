@@ -20,10 +20,10 @@ from .keysentence import key_sentence, question_kind
 from .structured import ask, checked
 from ..config import ANSWER_DIAG, ApiError, ROLE_RANK
 from ..llm import OLLAMA, engine_label, require_models
-from ..search.dense import dense_scores, diversify, fuse
+from ..search.dense import dense_scores, diversify, fuse, section_ranking
 from ..search.facts import values_in
 from ..search.lexical import coverage, doc_title, key_terms, lexical_index
-from ..search.normalize import GENERIC_WORDS, INVISIBLE, fold
+from ..search.normalize import GENERIC_WORDS, INSTRUCTION_RE, INVISIBLE, fold
 from ..store import actor_for, append_denial, cached_db, locked_db
 
 
@@ -58,6 +58,7 @@ class Retrieval:
     ms: int
     cached: bool = False
     left_out: list[str] = field(default_factory=list)  # question parts beyond MAX_PARTS
+    passages: list[tuple[list[int], list[int]]] = field(default_factory=list)  # sections shown word for word beside any reply (_passages), never part of the answer path
 
 
 # retrieval of stage 1 reused by stage 2 of the same question: key = (corpus signature, role, question, embedding model),
@@ -110,7 +111,10 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
     parts: list[Part] = []
     best_dense = 0.0
     candidate_docs: list[str] = []
+    shown: list[list[int]] = []
     for ptext in texts:
+        if view.n:
+            shown.append(_passage_ranking(db, view, " ".join([*context, ptext]), dense_all is not None))
         qt = key_terms(ptext, view)
         f = fix_function_words(ptext, view)
         part = Part(ptext, qt, bool(VALUE_Q.search(f) or qt.unit_cues), bool(WHO_Q.search(f)), [], flag_text=f)
@@ -158,7 +162,54 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
                 part.dense_ok, part.windows = True, [dw[0]]
                 part.features["densePath"] = round(dw[1], 4)
         parts.append(part)
-    return Retrieval(texts, context, injection, parts, dense_all is not None, best_dense, candidate_docs, int((time.perf_counter() - t) * 1000), left_out=left_out)
+    return Retrieval(texts, context, injection, parts, dense_all is not None, best_dense, candidate_docs, int((time.perf_counter() - t) * 1000), left_out=left_out,
+                     passages=_passages(idx, view, shown))
+
+
+PASSAGES = 3
+
+
+def _passage_ranking(db: dict[str, Any], view: "RoleView", text: str, dense_on: bool) -> list[int]:
+    """All chunks the role may read, best first, for the question with the situation described before it. With the embedding
+    model: meaning of the chunk and of its section window plus word share; without: words only."""
+    weights = key_terms(text, view).weights
+    bm = view.bm25(weights)
+    dense = dense_scores(db, view, [text]) if dense_on else None
+    return section_ranking(db, view, text, weights, bm, dense) if dense else fuse(view, bm)
+
+
+def _passages(idx: "LexIndex", view: "RoleView", rankings: list[list[int]]) -> list[tuple[list[int], list[int]]]:
+    """Per section shown: (its chunks the role may read, in the order of the document; the ones shown at once). Shown at
+    once are the best chunk of each of the three best sections and the three best chunks overall, the parts of the question
+    in turn. A chunk with a sentence or heading flagged as an instruction to the assistant is never one of them."""
+    best: dict[tuple[str, str], list[int]] = {}
+    seen: list[int] = []
+    for n in range(max((len(r) for r in rankings), default=0)):
+        for r in rankings:
+            if n >= len(r) or r[n] in seen:
+                continue
+            i, c = r[n], idx.chunks[r[n]]
+            if any(idx.span_instr[i]) or c["section"] in (c.get("instr") or ()) or INSTRUCTION_RE.search(fold(c["section"])):
+                continue
+            seen.append(i)
+            key = idx.section_key[i]
+            if key not in best and len(best) < PASSAGES:
+                best[key] = [i]
+            elif key in best and len(seen) <= PASSAGES:
+                best[key].append(i)
+        if len(best) >= PASSAGES and len(seen) >= PASSAGES:
+            break
+    allowed = set(view.allowed)
+    return [(list(dict.fromkeys(i for i, _ in idx.section_seq[key] if i in allowed)), shown) for key, shown in best.items()]
+
+
+def _shown(idx: "LexIndex", ret: Retrieval) -> list[dict[str, Any]]:
+    """The passages as sent: flagged sentences are left out, a chunk that is nothing else is left out whole."""
+    out = []
+    for chunks, shown in ret.passages:
+        texts = [c for c in (idx.quotable(idx.chunks[i]) for i in chunks) if c["content"].strip()]
+        out.append({"docName": texts[0]["docName"], "section": idx.section_key[chunks[0]][1], "chunks": texts, "shown": [idx.chunks[i]["id"] for i in shown]})
+    return out
 
 
 def run_query(token: str | None, question: str) -> dict[str, Any]:
@@ -202,6 +253,7 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
         telemetry = {"rewrittenQuery": trace["rewrite"], "rbacFilter": trace["rbacFilter"], "topScore": trace["topScore"], "nliVerified": trace["nliVerified"],
                      "latencyMs": lat, "engineMode": label, "rbacDenied": False, "requiredRole": None}
         result = {"kind": kind, "requiredRole": None, "segments": segments, "citations": citations,
+                  "passages": _shown(idx, ret),
                   "scores": {cid: round(best_cov, 3) for cid in citations} if kind == "answer" else {}, "spans": spans or {}, "trace": trace}
         if hits is not None:
             result["hits"] = hits
@@ -365,6 +417,7 @@ def run_fast(token: str | None, question: str) -> dict[str, Any]:
     by_id = {c["id"]: c for c in idx.chunks}
     return {"ok": True, "fast": {
         "hits": hits, "citations": {h["chunkId"]: idx.quotable(by_id[h["chunkId"]]) for h in hits},
+        "passages": _shown(idx, ret),
         "trace": {"original": q, "rewrite": " | ".join(ret.texts) if ret.texts else q, "rbacFilter": f"min_role <= {role}", "searched": view.n,
                   "total": len(idx.chunks), "injectionRemoved": ret.injection, "engineMode": engine_label(), "latencyMs": lat,
                   "retrievalScore": round(ret.best_dense if ret.dense_on else best_cov, 3), "lexicalSupport": round(best_cov, 2),
