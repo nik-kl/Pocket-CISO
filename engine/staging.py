@@ -955,4 +955,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
                       else f"{len(diff['hunks'])} Abschnitt(e) live, {superseded} ersetzt, {moved} Vektor(en) übernommen; {resolution}{role_note}"
                       + (f"; {len(removed_ids)} entfallen: {', '.join(sorted(removed_ids)[:10])}" if removed_ids else "")) + old_version
                      + (f"; Bestand {live_hash(db['live_chunks'])}" if unchanged_live else ""))
+    try:  # the vectors of the changed sections with their neighbours: now, not at the next question
+        ensure_vectors(read_db())
+    except ApiError:
+        pass  # the approval stands; the next question builds them
     return {"ok": True, "merged": len(diff["hunks"]), "superseded": superseded, "docName": diff["docName"]}

@@ -254,15 +254,23 @@ VECTORS = VectorStore()
 EMBED_PORTION = 256  # texts per embed() call when the index is built: what is done survives an outage
 
 
+def window_key(text: str) -> str:
+    return f"win:{sha256(text)[:32]}"  # by content: a changed neighbour makes a new window
+
+
 def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
     """Make vectors.json match the DB (live chunks + pending staged hunks). Returns (engine_id, vectors)."""
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
     for d in db["staged_diffs"]:
         if d["status"] == "pending":
             needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}
+    from .search.dense import section_windows  # dense imports this module
+    windows = dict(section_windows(db["live_chunks"]).values())
+    chunks = needed
     with VECTORS.lock:
         for attempt in range(2):
             eid = HASH_ID if (force_hash or attempt == 1) else EMBEDDER.engine_id()
+            needed = chunks | windows if eid.startswith("ollama:") else chunks  # the passages shown need the model's vectors
             VECTORS.reload()
             changed = False
             if VECTORS.engine != eid:

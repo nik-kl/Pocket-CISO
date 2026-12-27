@@ -241,6 +241,7 @@ export interface QueryResult {
   segments: AnswerSegment[];
   hits?: { chunkId: string; docName: string; section: string; content: string }[]; // kind "search": no answer, RBAC-filtered spans
   citations: Record<string, LiveChunk>;
+  passages?: LiveChunk[]; // up to three sections shown word for word beside any reply, not confirmed (Python engine)
   approved?: { by: string; at: string }; // released by the CISO, no search and no model
   scores?: Record<string, number>;
   trace: {
@@ -286,6 +287,7 @@ export interface FastHit {
 export interface FastResult {
   hits: FastHit[];
   citations: Record<string, LiveChunk>;
+  passages?: LiveChunk[];
   trace: {
     rbacFilter: string;
     searched: number;

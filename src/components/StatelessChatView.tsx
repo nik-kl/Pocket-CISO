@@ -295,6 +295,9 @@ function ResultView(p: ResultProps) {
     ...hits.filter((h) => !cited.includes(h.chunkId)).map((h) => ({ chunkId: h.chunkId, docName: h.docName, section: h.section, hit: h })),
   ];
   const source = sources.find((x) => x.chunkId === p.openChunkId) ?? sources[0];
+  // up to three sections word for word, whatever the reply; without an answer they stand in place of the single hit
+  const passages = (fast?.passages?.length ? fast.passages : result?.passages ?? []).filter((c) => !(answer && cited.includes(c.id))); // search hits are cited too
+  const showSource = source && (answer || !passages.length);
   const others = sources.filter((x) => x !== source);
   const behind = [...new Set(others.map((x) => x.docName))].filter((n) => n !== source?.docName).slice(0, 2);
 
@@ -336,9 +339,10 @@ function ResultView(p: ResultProps) {
           </p>
         ) : (
           <p className="mt-3.5 text-xl leading-relaxed">
-            {waiting ? (hits.length ? "Diese Stelle passt zu Ihrer Frage. Die Antwort folgt gleich." : fast === undefined ? "Passende Stellen werden gesucht." : "Noch keine passende Stelle gefunden. Die Prüfung läuft.")
+            {waiting ? (passages.length ? "Diese Stellen könnten zu Ihrer Frage passen. Die Prüfung läuft noch." : hits.length ? "Diese Stelle passt zu Ihrer Frage. Die Antwort folgt gleich." : fast === undefined ? "Passende Stellen werden gesucht." : "Noch keine passende Stelle gefunden. Die Prüfung läuft.")
               : status === "overloaded" ? "Gerade laufen zu viele Anfragen, deshalb wurde keine Antwort geprüft. Bitte in einer Minute noch einmal fragen."
               : status === "failed" ? "Es liegt kein Ergebnis vor. Bitte noch einmal fragen."
+              : passages.length ? "Es gibt keine bestätigte Antwort. Daneben stehen Stellen im Wortlaut der Dokumente. Niemand hat geprüft, ob sie zur Frage passen."
               : hits.length ? "Das System konnte keine Antwort bestätigen. Im Original stehen Stellen, die zur Frage passen könnten."
               : fallback || "In den freigegebenen Dokumenten steht nichts dazu."}
           </p>
@@ -352,7 +356,9 @@ function ResultView(p: ResultProps) {
         )}
       </section>
 
-      {source && (
+      {(showSource || passages.length > 0) && (
+      <div className="min-w-0 space-y-8">
+      {showSource && (
         <section aria-label="Originalstelle" className="min-w-0">
           <h2 className="mb-2.5 font-semibold text-muted">Das steht im Original</h2>
           <Folder testId="hit" name={source.docName} behind={behind} onOpen={(n) => p.onCite(others.find((x) => x.docName === n)!.chunkId)}>
@@ -372,6 +378,26 @@ function ResultView(p: ResultProps) {
             </div>
           )}
         </section>
+      )}
+      {passages.length > 0 && (
+        <section aria-label="Stellen im Wortlaut, nicht bestätigt" data-testid="passages" className="min-w-0">
+          <h2 className="font-semibold text-muted">{answer ? "Weitere Stellen im Wortlaut" : "Stellen im Wortlaut"}</h2>
+          <p className="mb-2.5 text-muted">Nicht bestätigt. Niemand hat geprüft, ob diese Stellen zur Frage passen.</p>
+          <div className="space-y-6">
+            {passages.map((c) => (
+              <Folder key={c.id} testId="passage" name={c.docName}>
+                <h3 className="text-xl font-semibold leading-snug tracking-tight">{sectionLabel(c.section)}</h3>
+                <Original chunk={c} hit={hits.find((h) => h.chunkId === c.id)} />
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-x-5 border-t border-line pt-2 text-base text-muted">
+                  <span>In Kraft seit {formatTime(c.updatedAt).split(",")[0]}</span>
+                  <LinkButton onClick={() => p.onOpenDoc(c.docName)}>Ganzes Dokument</LinkButton>
+                </div>
+              </Folder>
+            ))}
+          </div>
+        </section>
+      )}
+      </div>
       )}
 
       {details && !result?.approved && <div className="min-w-0 lg:col-span-2"><Details {...p} chunk={source && citations[source.chunkId]} hit={source?.hit} /></div>}
