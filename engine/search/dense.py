@@ -37,7 +37,7 @@ def dense_scores(db: dict[str, Any], view: RoleView, texts: list[str]) -> dict[i
     """Cosine of each allowed chunk (max over the query texts); None when no Ollama embedding model is available."""
     if not OLLAMA.embed_model():
         return None
-    eid, vecs = ensure_vectors(db)
+    eid, vecs = ensure_vectors(db, staged=False)
     if not eid.startswith("ollama:"):
         return None
     qm = query_vectors(texts, eid)
@@ -78,7 +78,7 @@ def section_windows(chunks: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
 def section_ranking(db: dict[str, Any], view: RoleView, text: str, weights: dict[str, float], bm: dict[int, float], dense: dict[int, float]) -> list[int]:
     """Order for the passages shown: 0.7 × meaning (mean cosine of the chunk and of its window, stretched to 0..1) + 0.3 × words. The word
     score is a share of what a full match would score, so the best of only weak word hits no longer counts as a full one."""
-    eid, vecs = ensure_vectors(db)
+    eid, vecs = ensure_vectors(db, staged=False)
     windows = section_windows(db["live_chunks"])
     qv = query_vectors([text], eid) if eid.startswith("ollama:") else None
     ids = [i for i in view.allowed if i in dense]

@@ -133,6 +133,15 @@ class Passages(unittest.TestCase):
             build_window_vectors()
             self.assertFalse(windows_missing())
 
+    def test_a_question_computes_no_vector_of_a_draft(self) -> None:
+        with self.model():
+            rag.stage_document(token("L3"), doc_name="Neu.md", text="## §1 Teich\nDer Teich wird im Herbst geleert.\n", min_role="L1")
+            with rag.VECTORS.lock:  # as an approval leaves them until the database is written
+                rag.VECTORS.vecs = {k: v for k, v in rag.VECTORS.vecs.items() if not k.startswith("stg:")}
+                rag.VECTORS.save()
+            rag.run_fast(token("L1"), "Wer darf die Pflanzen gießen?")
+            self.assertFalse([k for k in rag.VECTORS.vecs if k.startswith("stg:")])
+
     def test_a_question_with_an_older_view_removes_no_vector(self) -> None:
         with self.model():
             before = rag.read_db()  # read by a question, then an approval adds a section

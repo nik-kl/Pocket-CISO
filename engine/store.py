@@ -258,9 +258,9 @@ def window_key(text: str) -> str:
     return f"win:{sha256(text)[:32]}"  # by content: a changed neighbour makes a new window
 
 
-def _needed(db: dict[str, Any]) -> dict[str, str]:
+def _needed(db: dict[str, Any], staged: bool = True) -> dict[str, str]:
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
-    for d in db["staged_diffs"]:
+    for d in db["staged_diffs"] if staged else ():
         if d["status"] == "pending":
             needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}
     return needed
@@ -280,7 +280,7 @@ def build_window_vectors() -> None:
     are ranked without it. Afterwards vectors nothing needs any more are removed."""
     with _BUILD:
         db = read_db()
-        eid, _ = ensure_vectors(db)  # the chunks themselves, as the first question would
+        eid, _ = ensure_vectors(db, staged=False)  # the chunks themselves, as the first question would
         while eid.startswith("ollama:"):
             windows = _windows(db)
             with VECTORS.lock:
@@ -332,10 +332,12 @@ def start_vector_build() -> None:
     threading.Thread(target=run, name="vectors", daemon=True).start()
 
 
-def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, dict[str, np.ndarray]]:
+def ensure_vectors(db: dict[str, Any], force_hash: bool = False, staged: bool = True) -> tuple[str, dict[str, np.ndarray]]:
     """Give every live chunk and pending staged hunk of the DB a vector. Returns (engine_id, vectors). Never removes one:
-    the DB a question read may be older than the last approval, and its vectors would be the ones removed."""
-    needed = _needed(db)
+    the DB a question read may be older than the last approval, and its vectors would be the ones removed. A question
+    passes staged=False: it reads live chunks only, and an approval takes the staged vectors away before the DB says so,
+    which made a question in between compute them again while every other question waited."""
+    needed = _needed(db, staged)
     with VECTORS.lock:
         for attempt in range(2):
             eid = HASH_ID if (force_hash or attempt == 1) else EMBEDDER.engine_id()
