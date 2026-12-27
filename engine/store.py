@@ -264,7 +264,7 @@ def ensure_vectors(db: dict[str, Any], force_hash: bool = False) -> tuple[str, d
     needed: dict[str, str] = {c["id"]: c["content"] for c in db["live_chunks"]}
     if config.SECTION_SEARCH:  # shortcut: after an approval the first question embeds the new windows, embed them there once this is on by default
         from .search.dense import section_windows  # dense imports this module
-        needed |= {window_key(t): t for t in section_windows(db["live_chunks"]).values()}
+        needed |= dict(section_windows(db["live_chunks"]).values())
     for d in db["staged_diffs"]:
         if d["status"] == "pending":
             needed |= {f"stg:{h['id']}": h["newContent"] for h in d["hunks"]} | {f"stg:{s['id']}": s["content"] for s in d.get("submitted", {}).get("sections", [])}

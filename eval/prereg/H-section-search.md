@@ -51,3 +51,9 @@ false answer. p95 total at most today + 0.3 s, `ollama ps` at most 22 GB.
 
 Only a fresh sealed set decides on switching it on; the current one is reserved for other candidates. If a stage fails, the
 code goes and the result is appended here. No second configuration, no other threshold on the same questions.
+
+## Result (2026-12-27): failed at stage a
+
+bge-m3, no answering model. Real documents: the right passage arrives for 28 instead of 15 of 90 questions. Paraphrased
+questions on the invented documents: 14 instead of 18 of 32 (check 4 allows 2 fewer). The search was slower than check 5
+allows. The pull request was closed. A new candidate with its own rule: `I-section-search-2.md`.

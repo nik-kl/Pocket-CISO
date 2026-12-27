@@ -51,19 +51,27 @@ def dense_scores(db: dict[str, Any], view: RoleView, texts: list[str]) -> dict[i
     return out
 
 
-def section_windows(chunks: list[dict[str, Any]]) -> dict[str, str]:
-    """Chunk id → its title path, the previous chunk of the section, the chunk, the next one. A neighbour above the chunk's
+_WINDOWS: tuple[list[dict[str, Any]], dict[str, tuple[str, str]]] | None = None
+
+
+def section_windows(chunks: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+    """Chunk id → (vector key, text) of its window: the title path, the previous chunk of the section, the chunk, the next one. A neighbour above the chunk's
     own clearance stays out: its words must not steer what a lower role finds."""
+    global _WINDOWS
+    if _WINDOWS is not None and _WINDOWS[0] is chunks:  # the list of the cached database: built once per corpus, not per question
+        return _WINDOWS[1]
     sections: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     for c in sorted(chunks, key=chunk_order_key):
         part = re.search(r" *\(Teil (\d+)\)$", c["section"])
         sections[c["docName"], c["section"][: part.start()] if part else c["section"]].append((int(part[1]) if part else 1, c))
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str]] = {}
     for rows in sections.values():
         seq = [c for _, c in sorted(rows, key=lambda r: r[0])]
         for n, c in enumerate(seq):
             near = [x["content"] for x in seq[max(0, n - 1) : n + 2] if ROLE_RANK[x["minRole"]] <= ROLE_RANK[c["minRole"]]]
-            out[c["id"]] = f"{doc_title(c['docName'])} › {section_title(c['section'])}\n" + " ".join(near)
+            text = f"{doc_title(c['docName'])} › {section_title(c['section'])}\n" + " ".join(near)
+            out[c["id"]] = (window_key(text), text)
+    _WINDOWS = (chunks, out)
     return out
 
 
@@ -76,7 +84,7 @@ def section_ranking(db: dict[str, Any], view: RoleView, text: str, weights: dict
     ids = [i for i in view.allowed if i in dense]
     if qv is None or not ids:
         return fuse(view, bm, dense)
-    win = [vecs.get(window_key(windows[view.idx.chunks[i]["id"]])) for i in ids]
+    win = [vecs.get(windows[view.idx.chunks[i]["id"]][0]) for i in ids]
     mean = np.array([(dense[i] + float(qv[0] @ w)) / 2 if w is not None else dense[i] for i, w in zip(ids, win)])
     mean = (mean - mean.min()) / max(float(mean.max() - mean.min()), 1e-9)
     full = sum(w * view.idf(t) for t, w in weights.items()) * (BM25_K1 + 1)

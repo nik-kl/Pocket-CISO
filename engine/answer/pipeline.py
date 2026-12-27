@@ -131,17 +131,24 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
         bm = view.bm25(weights)
         dense = dense_scores(db, view, [text]) if dense_all is not None else None
         if sect and dense:
+            # today's candidates stay behind the new ones: the chunks with the best word hits are what the lexical floor judges
+            base = diversify(idx, fuse(view, bm, dense))
             ranked = diversify(idx, section_ranking(db, view, text, weights, bm, dense), per_doc=6)
+            part.lead = len(ranked)
+            ranked += [i for i in base if i not in ranked]
         else:
-            ranked = diversify(idx, fuse(view, bm, dense))
+            base = ranked = diversify(idx, fuse(view, bm, dense))
         if part.value:  # exact facts first: chunks with a matching fact join the candidates even outside the fused top-k
-            ranked += [i for i in fact_chunks(idx, view, part) if i not in ranked]
+            facts = fact_chunks(idx, view, part)
+            ranked += [i for i in facts if i not in ranked]
+            base = base + [i for i in facts if i not in base]
         candidate_docs += [idx.chunks[i]["docName"] for i in ranked]
         select_windows(idx, view, part, ranked)
         if sect and context and part.coverage < GATE_COVERAGE:  # the question alone names too little: again with its situation
             other = Part(ptext, full, part.value, part.who, [], flag_text=f)
             select_windows(idx, view, other, ranked)
             if other.windows:
+                other.lead = part.lead
                 part, qt = other, full
         dense_top = max((dense.get(i, 0.0) for w in part.windows for i, _ in w), default=0.0) if dense else None
         best_dense = max(best_dense, dense_top or 0.0)
@@ -164,7 +171,7 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
         part.capped_only = part.lexical_ok and raw_total > total_w and (total_w - sum(unmatched)) < GATE_COVERAGE * raw_total
         if part.lexical_ok:
             # deterministic contradiction rule (step 4, same with and without LLM): never an answer, shown as search hits
-            part.contradiction = find_contradiction(idx, view, part, diversify(idx, ranked, len(ranked)) if sect else ranked) or None
+            part.contradiction = find_contradiction(idx, view, part, base) or None
         # dense path only below the lexical floor: a second judge call after a NEIN on the lexical window gave the 7B judge a
         # second chance to say JA and produced 2 false answers on the dev set (I-1, R-10) → never retried
         if dense and not part.lexical_ok:

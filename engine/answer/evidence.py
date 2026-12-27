@@ -20,11 +20,19 @@ class Entry:
     hi: int
 
 
-def _anchors(idx: "LexIndex", part: Part) -> list[tuple[int, int]]:
+def _anchors(idx: "LexIndex", part: Part, share: int = 0) -> list[tuple[int, int]]:
     """Spans of one part by priority: its selected windows (answering span first), then per further ranked chunk the span
     with the highest key-term coverage."""
-    out = [] if config.SECTION_SEARCH else [s for w in part.windows for s in reversed(w)]
-    for i in part.ranked:
+    out = [s for w in part.windows for s in reversed(w)]
+    ranked = part.ranked
+    if config.SECTION_SEARCH and part.lead:
+        # the ranking's order, but what opened the door is always among the chunks the model reads
+        judged = list(dict.fromkeys(i for i, _ in out))
+        top = ranked[: max(share, len(judged))]
+        top = top[: len(top) - len([i for i in judged if i not in top])]
+        ranked = top + [i for i in judged if i not in top] + [i for i in ranked[: part.lead] if i not in top]
+        out = []
+    for i in ranked:
         ok = [k for k in range(len(idx.span_text[i])) if not idx.span_instr[i][k]]
         if ok:
             out.append((i, max(ok, key=lambda k: (coverage(part.qt, idx.span_terms[i][k], idx.ctx_terms[i]), -k))))
@@ -56,7 +64,7 @@ def evidence_pack(idx: "LexIndex", parts: list[Part], max_spans: int = PACK_SPAN
     touch an entry of the same chunk extend it; at most `max_spans` entries and about `max_tokens` tokens."""
     if config.SECTION_SEARCH:  # chunks in the order of the ranking, each as a whole
         max_spans = min(max_spans, SECTION_SPANS)
-    lists = [_anchors(idx, p) for p in parts]
+    lists = [_anchors(idx, p, max_spans // max(1, sum(bool(x.ranked) for x in parts))) for p in parts]
     pack: list[Entry] = []
     used = 0
     for n in range(max((len(a) for a in lists), default=0)):

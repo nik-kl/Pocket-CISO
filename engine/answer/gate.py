@@ -83,6 +83,7 @@ class Part:
     coverage: float = 0.0
     flag_text: str = ""  # folded question with function-word typos fixed (question-type rules)
     reason: str = ""
+    lead: int = 0  # SECTION_SEARCH: so many of `ranked` come from the section ranking, the rest are today's candidates
 
 
 def question_parts(question: str, most: int = MAX_PARTS) -> tuple[list[str], list[str], bool]:
