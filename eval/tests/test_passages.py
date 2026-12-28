@@ -133,6 +133,51 @@ class Passages(unittest.TestCase):
             build_window_vectors()
             self.assertFalse(windows_missing())
 
+    def test_a_draft_from_a_time_without_the_model_is_compared_as_with_it(self) -> None:
+        live = [("Vorstand.md", "§1 Archiv", "L3", "Postfächer werden 10 Jahre archiviert."),
+                ("Vorstand.md", "§2 Hof", "L3", "Postfächer zu Garten, Beet und Pflanzen werden 7 Jahre archiviert.")]  # far from the draft
+        found = []
+        for model_at_submission in (True, False):
+            fresh_db(live)
+            rag.VECTORS.__init__()
+            self.reset()
+            with self.model() if model_at_submission else mock.MagicMock():
+                diff = rag.stage_document(token("L2"), doc_name="Mail.md", text="## §1 Archiv\nPostfächer werden 5 Jahre archiviert.\n")["diff"]
+            with self.model():
+                rag.run_fast(token("L3"), "Wie lange werden Postfächer archiviert?")
+                locked = []
+                with mock.patch.object(rag.OLLAMA, "embed", side_effect=lambda t: (locked.append(rag.VECTORS.lock._is_owned()), embed(t))[1]):
+                    with self.assertRaises(rag.ApiError) as ctx:
+                        rag.approve_diff(token("L3"), diff["id"])
+                self.assertEqual((ctx.exception.code, any(locked)), ("CONFLICTS_ADDED", False))
+            found.append([c["chunkId"][-1] for c in rag.read_db()["staged_diffs"][0]["conflicts"]])
+        self.assertEqual(found[1], found[0])
+        self.assertEqual(len(found[0]), 1)
+
+    def test_the_model_goes_away_during_an_approval(self) -> None:
+        """The draft's vectors cannot be computed any more: both sides are compared without the model, not the draft with every live chunk."""
+        fresh_db([("Vorstand.md", "§1 Archiv", "L3", "Postfächer werden 10 Jahre archiviert."),
+                  ("Vorstand.md", "§2 Hof", "L3", "Rund um Zaun, Teich, Schuppen, Wiese, Hecke, Pforte, Brunnen, Laube, Kompost, Regentonne, Gewächshaus, Terrasse, Spielplatz, Sandkasten, Rasenmäher, Werkbank, Leiter, Schubkarre, Gießkanne, Heckenschere, Vogelhaus, Bienenkorb, Kräuterspirale, Trockenmauer, Obstwiese und Zufahrt entstehen jeden Sommer Fotos; solche Postfächer bleiben 7 Jahre archiviert.")])
+        rag.VECTORS.__init__()
+        self.reset()
+        diff = rag.stage_document(token("L2"), doc_name="Mail.md", text="## §1 Archiv\nPostfächer werden 5 Jahre archiviert.\n")["diff"]
+        with self.model():
+            rag.run_fast(token("L3"), "Wie lange werden Postfächer archiviert?")
+            with mock.patch.object(rag.OLLAMA, "embed", return_value=None):
+                with self.assertRaises(rag.ApiError) as ctx:
+                    rag.approve_diff(token("L3"), diff["id"])
+        self.assertEqual(ctx.exception.code, "CONFLICTS_ADDED")
+        self.assertEqual([c["chunkId"][-1] for c in rag.read_db()["staged_diffs"][0]["conflicts"]], ["0"])
+
+    def test_a_question_computes_no_vector_of_a_draft(self) -> None:
+        with self.model():
+            rag.stage_document(token("L3"), doc_name="Neu.md", text="## §1 Teich\nDer Teich wird im Herbst geleert.\n", min_role="L1")
+            with rag.VECTORS.lock:  # as an approval leaves them until the database is written
+                rag.VECTORS.vecs = {k: v for k, v in rag.VECTORS.vecs.items() if not k.startswith("stg:")}
+                rag.VECTORS.save()
+            rag.run_fast(token("L1"), "Wer darf die Pflanzen gießen?")
+            self.assertFalse([k for k in rag.VECTORS.vecs if k.startswith("stg:")])
+
     def test_a_question_with_an_older_view_removes_no_vector(self) -> None:
         with self.model():
             before = rag.read_db()  # read by a question, then an approval adds a section
