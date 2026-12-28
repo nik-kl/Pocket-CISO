@@ -266,23 +266,24 @@ def _needed(db: dict[str, Any], staged: bool = True) -> dict[str, str]:
     return needed
 
 
-def embed_missing(texts: dict[str, str]) -> None:
+def embed_missing(texts: dict[str, str]) -> bool:
     """Vectors for the keys that have none, in the space in use. The model is called without the lock questions wait on,
-    only saving a portion takes it. Without a model nothing happens."""
+    only saving a portion takes it. False: the model went away before all were there."""
     while True:
         with VECTORS.lock:
             VECTORS.reload()
             eid = VECTORS.engine
             missing = [k for k in texts if k not in VECTORS.vecs][:EMBED_PORTION]
-        arr = EMBEDDER.embed([texts[k] for k in missing], "document", eid) if missing and eid else None
+        if not missing or not eid:
+            return True
+        arr = EMBEDDER.embed([texts[k] for k in missing], "document", eid)
         if arr is None:
-            return
+            return False
         with VECTORS.lock:
             VECTORS.reload()
-            if VECTORS.engine != eid:  # the model came or went meanwhile: the caller goes on as without these vectors
-                return
-            VECTORS.vecs |= zip(missing, arr)
-            VECTORS.save()
+            if VECTORS.engine == eid:  # else a question changed the space meanwhile: again in that one
+                VECTORS.vecs |= zip(missing, arr)
+                VECTORS.save()
 
 
 def _windows(db: dict[str, Any]) -> dict[str, str]:

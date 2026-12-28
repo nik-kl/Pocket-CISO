@@ -833,7 +833,8 @@ def approve_diff(token: str | None, diff_id: str, override: bool = False, overri
         # a draft submitted while the search model was off has no vector in the model's space once it is back. Questions no
         # longer compute them, so here, before the lock every request waits on: else the check below compares with every
         # live chunk instead of the nearest, and the first question afterwards computes the new chunks' vectors.
-        embed_missing({f"stg:{h['id']}": h["newContent"] for d in db["staged_diffs"] if d["id"] == diff_id and d["status"] == "pending" for h in d["hunks"]})
+        if not embed_missing({f"stg:{h['id']}": h["newContent"] for d in db["staged_diffs"] if d["id"] == diff_id and d["status"] == "pending" for h in d["hunks"]}):
+            ensure_vectors(db, force_hash=True)  # the model went away: both sides without it, as at a submission
     with locked_db() as db:
         actor = authorize(db, token, "L3", "approve", diff_id)
         if min_role and min_role not in ROLE_RANK:
