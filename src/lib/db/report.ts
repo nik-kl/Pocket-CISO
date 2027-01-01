@@ -24,8 +24,9 @@ function asSubmitted(d: StagedDiff, hunks: DiffHunk[]): Partial<StagedDiff> {
   // the text of an L3 author may stay hidden since it replaces a hidden one: then nothing of it is shown
   const own = byL2(d);
   const sections = canRead("L2", d.submitted.minRole) && (own || (d.author !== CONNECTOR_AUTHOR && hunks.length === d.hunks.length)) ? d.submitted.sections : [];
+  const first = d.submitted.sections.some((s) => /^§1(?!\S)/.test(s.section)) ? 0 : 1; // as in engine/staging.py
   return {
-    hunks: sections.map((s) => ({ id: s.id, section: s.section.startsWith("§0 Vorbemerkung") ? `§1 ${d.title.slice(0, 40)}` : s.section, minRole: d.submitted!.minRole, oldMinRole: null, oldChunkId: null, oldDocName: null, oldSection: null, oldContent: null, newContent: s.content })),
+    hunks: sections.map((s) => ({ id: s.id, section: s.section.startsWith("§0 Vorbemerkung") ? `§${first} ${d.title.slice(0, 40)}` : s.section, minRole: d.submitted!.minRole, oldMinRole: null, oldChunkId: null, oldDocName: null, oldSection: null, oldContent: null, newContent: s.content })),
     removedChunkIds: [], replacesDoc: null, summary: `${sections.length} Abschnitt(e) eingereicht`,
   };
 }

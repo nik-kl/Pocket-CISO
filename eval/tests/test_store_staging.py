@@ -87,6 +87,12 @@ class Approval(unittest.TestCase):
         self.assertEqual(self.sections(), ["§1 Zweck", "§2 Fristen", "§3 Aufbewahrung"])
         self.assertTrue(any("stündlich" in c["content"] for c in rag.read_db()["live_chunks"]))
 
+    def test_text_before_the_first_heading_is_no_second_paragraph_1(self) -> None:
+        intro = "Diese Regelung gilt für alle Standorte.\n\n"
+        for name, text, want in (("Besuch.md", intro + "## §1 Anmeldung\nBesucher melden sich am Empfang.\n", ["§0 Besuch.md", "§1 Anmeldung"]), ("Notiz.md", intro, ["§1 Notiz.md"])):
+            diff = rag.stage_document(token("L2"), doc_name=name, text=text, min_role="L2")["diff"]
+            self.assertEqual([h["section"] for h in diff["hunks"]], want)
+
     def test_full_upload_lists_and_removes_dropped_clauses(self) -> None:
         text = "## §1 Zweck\nDiese Richtlinie regelt Backups.\n\n## §2 Fristen\nBackups werden stündlich erstellt.\n"
         out = rag.stage_document(token("L2"), doc_name="Backup_Richtlinie_v2.md", text=text, min_role="L2")
