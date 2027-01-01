@@ -93,6 +93,24 @@ class OllamaClient:
         return list(dict.fromkeys(f"{var}={model}" for var, model, names in wanted
                                   if names is not None and not self._match(names, model) and (var != "JUDGE_MODEL" or model != LLM_MODEL)))
 
+    def warm_up(self) -> None:
+        """Loads both models, so the first question after a start does not spend its timeout on that. Beside the queue: a question
+        asked meanwhile is served as without it. Servers of the OpenAI API have their model loaded."""
+        if OPENAI:
+            return
+        for _ in range(30):  # after a reboot the model server may come up later than the engine: 5 minutes
+            if self.tags() is not None:
+                break
+            time.sleep(10)
+        self.embed(["Start"])
+        model = self.llm_model()
+        if model:
+            try:  # no messages = load only; another num_ctx than in _chat_ollama would load the model twice
+                httpx.post(f"{OLLAMA_BASE_URL}/api/chat", json={"model": model, "messages": [], "options": {"num_ctx": LLM_NUM_CTX}, "keep_alive": LLM_KEEP_ALIVE},
+                           timeout=300, verify=TLS).raise_for_status()
+            except httpx.HTTPError as e:
+                log.warning("model not loaded at the start: %s", e)
+
     def embed(self, texts: list[str]) -> np.ndarray | None:
         model = self.embed_model()
         if not model or not texts:
