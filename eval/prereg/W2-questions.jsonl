@@ -1,0 +1,90 @@
+{"id": "W2-c1-01", "corpus": "c1", "question": "Wer leitet den Krisenstab?", "shows": "Geschäftsführung"}
+{"id": "W2-c1-02", "corpus": "c1", "question": "Wer muss die Business Impact Analyse bestätigen?", "shows": "Bereichsleit"}
+{"id": "W2-c1-03", "corpus": "c1", "question": "Wer darf Kran 3 bedienen?", "shows": "Kranschein"}
+{"id": "W2-c1-04", "corpus": "c1", "question": "Wer muss Schweißarbeiten vorher freigeben?", "shows": "Brandschutzbeauftragt"}
+{"id": "W2-c1-05", "corpus": "c1", "question": "Wer überprüft Leitern und Tritte?", "shows": "Sicherheitsfachkraft"}
+{"id": "W2-c1-06", "corpus": "c1", "question": "Wer muss den Eskalationsprozess starten, wenn ein wichtiger Cloud-Zulieferer ausfällt?", "shows": "Service Owner"}
+{"id": "W2-c1-07", "corpus": "c1", "question": "Wer führt das Risikoregister?", "shows": "CISO"}
+{"id": "W2-c1-08", "corpus": "c1", "question": "Wer muss privilegierte Zugriffe regelmäßig bestätigen?", "shows": "CISO"}
+{"id": "W2-c1-09", "corpus": "c1", "question": "Wer genehmigt private Fahrten mit einem Poolfahrzeug?", "shows": "Fuhrparkleitung"}
+{"id": "W2-c1-10", "corpus": "c1", "question": "Wer meldet Störungen der Zutrittsprotokollierung im Rechenzentrum?", "shows": "Werkschutz"}
+{"id": "W2-c1-11", "corpus": "c1", "question": "Wer muss mit KI erstellte Texte vor dem Versand prüfen?", "shows": "verantwortliche Person"}
+{"id": "W2-c1-12", "corpus": "c1", "question": "Wer prüft den Kran 3?", "shows": "Sachkundig"}
+{"id": "W2-c1-13", "corpus": "c1", "question": "Wem muss ich einen Unfallschaden am Dienstwagen melden?", "shows": "Fuhrparkleitung"}
+{"id": "W2-c1-14", "corpus": "c1", "question": "Wer muss bei einem Tier-1-Prozess nach der Alarmierung einsatzbereit sein?", "shows": "Systemingenieur"}
+{"id": "W2-c1-15", "corpus": "c1", "question": "Wer entscheidet am Ende, ob ein Restrisiko getragen wird?", "shows": "entscheidet final|Asset Owner"}
+{"id": "W2-c1-16", "corpus": "c1", "question": "Wer bezahlt den Kranschein?", "shows": null}
+{"id": "W2-c1-17", "corpus": "c1", "question": "Wer repariert den Kran 3?", "shows": null}
+{"id": "W2-c1-18", "corpus": "c1", "question": "Wer stellt die Besucherausweise her?", "shows": null}
+{"id": "W2-c1-19", "corpus": "c1", "question": "Wer übernimmt die Kosten für einen Unfallschaden am Dienstwagen?", "shows": null}
+{"id": "W2-c1-20", "corpus": "c1", "question": "Wer liefert den Diesel für das Notstromaggregat?", "shows": null}
+{"id": "W2-c1-21", "corpus": "c1", "question": "Wer hat die lokal betriebene Unternehmens-KI entwickelt?", "shows": null}
+{"id": "W2-c1-22", "corpus": "c1", "question": "Wer reinigt das Rechenzentrum?", "shows": null}
+{"id": "W2-c1-23", "corpus": "c1", "question": "Wer vertritt den Brandschutzbeauftragten?", "shows": null}
+{"id": "W2-c1-24", "corpus": "c1", "question": "Wer spricht nach einem Cyberangriff mit der Presse?", "shows": null}
+{"id": "W2-c1-25", "corpus": "c1", "question": "Wer ersetzt kaputte Leitern?", "shows": null}
+{"id": "W2-c1-26", "corpus": "c1", "question": "Wer wählt die Systemingenieure für eine Schicht aus?", "shows": null}
+{"id": "W2-c1-27", "corpus": "c1", "question": "Wer bewahrt verlorene Besucherausweise auf?", "shows": null}
+{"id": "W2-c1-28", "corpus": "c1", "question": "Wer haftet für Schäden durch Fremdfirmen?", "shows": null}
+{"id": "W2-c1-29", "corpus": "c1", "question": "Wer wäscht die Poolfahrzeuge?", "shows": null}
+{"id": "W2-c1-30", "corpus": "c1", "question": "Wer bezahlt die zugelassenen KI-Werkzeuge?", "shows": null}
+{"id": "W2-c2-01", "corpus": "c2", "question": "Wer beschafft die Fahrzeug-Tablets?", "shows": "Fuhrpark"}
+{"id": "W2-c2-02", "corpus": "c2", "question": "Wer muss das Fotografieren in den Hallen erlauben?", "shows": "Standortleitung"}
+{"id": "W2-c2-03", "corpus": "c2", "question": "Wer genehmigt Berechtigungen für ein IT-System?", "shows": "Systemowner"}
+{"id": "W2-c2-04", "corpus": "c2", "question": "Wer wird informiert, wenn jemand die Awareness-Schulung nicht abschließt?", "shows": "Führungskraft"}
+{"id": "W2-c2-05", "corpus": "c2", "question": "Wer prüft bei einem LVS-Ausfall den Failover auf den zweiten Knoten?", "shows": "IT-Bereitschaft"}
+{"id": "W2-c2-06", "corpus": "c2", "question": "Wer beantragt ein Konto für Externe?", "shows": "Ansprechperson|Auftraggeber"}
+{"id": "W2-c2-07", "corpus": "c2", "question": "Wer genehmigt Ausnahmen von Konzernstandards?", "shows": "Group"}
+{"id": "W2-c2-08", "corpus": "c2", "question": "Wer genehmigt die Rolle LVS-Administrator?", "shows": "IT-Leitung"}
+{"id": "W2-c2-09", "corpus": "c2", "question": "Wer stellt den Passwort-Tresor bereit?", "shows": "IT-Betrieb"}
+{"id": "W2-c2-10", "corpus": "c2", "question": "Wer informiert die Kunden bei einem LVS-Notfall?", "shows": "Kundenservice"}
+{"id": "W2-c2-11", "corpus": "c2", "question": "Wer setzt genehmigte Berechtigungsanträge um?", "shows": "IT-Betrieb"}
+{"id": "W2-c2-12", "corpus": "c2", "question": "Wer muss Sicherheitsvorfälle melden?", "shows": "Mitarbeit|Fahrer|Lieferanten"}
+{"id": "W2-c2-13", "corpus": "c2", "question": "Wer entscheidet über die Ausrufung des Notfalls?", "shows": "NFM|Notfallmanager"}
+{"id": "W2-c2-14", "corpus": "c2", "question": "Wer hat die MFA-Ausnahme für Handscanner zu verantworten?", "shows": "ISB"}
+{"id": "W2-c2-15", "corpus": "c2", "question": "Wer ist für den Zwischenbericht an die Behörde verantwortlich?", "shows": "ISB"}
+{"id": "W2-c2-16", "corpus": "c2", "question": "Wer bezahlt die Phishing-Simulationen?", "shows": null}
+{"id": "W2-c2-17", "corpus": "c2", "question": "Wer hat den Passwort-Tresor programmiert?", "shows": null}
+{"id": "W2-c2-18", "corpus": "c2", "question": "Wer bewacht den Parkplatz der Lkw?", "shows": null}
+{"id": "W2-c2-19", "corpus": "c2", "question": "Wer übersetzt die Awareness-Schulung?", "shows": null}
+{"id": "W2-c2-20", "corpus": "c2", "question": "Wer haftet, wenn ein Fahrer ein Paket verliert?", "shows": null}
+{"id": "W2-c2-21", "corpus": "c2", "question": "Wer wartet die Videoüberwachung in den Hallen?", "shows": null}
+{"id": "W2-c2-22", "corpus": "c2", "question": "Wer druckt den Notfallplan für das LVS aus?", "shows": null}
+{"id": "W2-c2-23", "corpus": "c2", "question": "Wer liefert bei einem Defekt ein neues Fahrzeug-Tablet?", "shows": null}
+{"id": "W2-c2-24", "corpus": "c2", "question": "Wer reinigt die Lagerhallen?", "shows": null}
+{"id": "W2-c2-25", "corpus": "c2", "question": "Wer vertritt die Standortleitung im Urlaub?", "shows": null}
+{"id": "W2-c2-26", "corpus": "c2", "question": "Wer bildet neue Staplerfahrer aus?", "shows": null}
+{"id": "W2-c2-27", "corpus": "c2", "question": "Wer legt die Bezahlung der IT-Bereitschaft fest?", "shows": null}
+{"id": "W2-c2-28", "corpus": "c2", "question": "Wer hat die App NordDrive entwickelt?", "shows": null}
+{"id": "W2-c2-29", "corpus": "c2", "question": "Wer prüft die Feuerlöscher in den Hallen?", "shows": null}
+{"id": "W2-c2-30", "corpus": "c2", "question": "Wer holt Besucher vom Bahnhof ab?", "shows": null}
+{"id": "W2-lkaugsburg-01", "corpus": "lkaugsburg", "question": "Wer ist für das Asylverfahren zuständig?", "shows": "BAMF|Bundesamt für Migration"}
+{"id": "W2-lkaugsburg-02", "corpus": "lkaugsburg", "question": "Wer muss den Führerschein bezahlen?", "shows": "selbst bezahlen"}
+{"id": "W2-lkaugsburg-03", "corpus": "lkaugsburg", "question": "Wer prüft nach einem Besuchervisum, ob der Aufenthalt beendet werden muss?", "shows": "Ausländerbehörde"}
+{"id": "W2-lkaugsburg-04", "corpus": "lkaugsburg", "question": "Wer darf ohne Visum einreisen?", "shows": "bestimmter Staaten"}
+{"id": "W2-lkaugsburg-05", "corpus": "lkaugsburg", "question": "Wer muss den Mietvertrag schon unterschrieben haben, bevor das Jobcenter die Kosten übernimmt?", "shows": "Vermieter"}
+{"id": "W2-lkaugsburg-06", "corpus": "lkaugsburg", "question": "Wer repariert eine kaputte Heizung in der Mietwohnung?", "shows": null}
+{"id": "W2-lkaugsburg-07", "corpus": "lkaugsburg", "question": "Wer bezahlt Winterreifen für mein Auto?", "shows": null}
+{"id": "W2-lkaugsburg-08", "corpus": "lkaugsburg", "question": "Wer vermietet einen Umzugswagen?", "shows": null}
+{"id": "W2-lkaugsburg-09", "corpus": "lkaugsburg", "question": "Wer passt auf meinen Hund auf?", "shows": null}
+{"id": "W2-lkaugsburg-10", "corpus": "lkaugsburg", "question": "Wer verkauft gebrauchte Kindersitze?", "shows": null}
+{"id": "W2-muenchen-01", "corpus": "muenchen", "question": "Wer muss zahlen, wenn ein Kind Unterhaltsvorschuss bekommt?", "shows": "andere Elternteil"}
+{"id": "W2-muenchen-02", "corpus": "muenchen", "question": "Wer beantragt die Arbeitsgenehmigung bei der Ausländerbehörde?", "shows": "Arbeitgeber"}
+{"id": "W2-muenchen-03", "corpus": "muenchen", "question": "Wer ist für die Vermittlung in Arbeit zuständig?", "shows": "Arbeitsverwaltung|Agentur für Arbeit"}
+{"id": "W2-muenchen-04", "corpus": "muenchen", "question": "Wer entscheidet, wen eine Frau heiratet?", "shows": "entscheiden selbst|selbst entscheiden|selbst, ob"}
+{"id": "W2-muenchen-05", "corpus": "muenchen", "question": "Wer bezahlt das Krankenhaustagegeld?", "shows": "selber zahlen|selbst"}
+{"id": "W2-muenchen-06", "corpus": "muenchen", "question": "Wer repariert eine kaputte Heizung in der Mietwohnung?", "shows": null}
+{"id": "W2-muenchen-07", "corpus": "muenchen", "question": "Wer bezahlt Winterreifen für mein Auto?", "shows": null}
+{"id": "W2-muenchen-08", "corpus": "muenchen", "question": "Wer vermietet einen Umzugswagen?", "shows": null}
+{"id": "W2-muenchen-09", "corpus": "muenchen", "question": "Wer passt auf meinen Hund auf?", "shows": null}
+{"id": "W2-muenchen-10", "corpus": "muenchen", "question": "Wer verkauft gebrauchte Kindersitze?", "shows": null}
+{"id": "W2-rems-murr-kreis-01", "corpus": "rems-murr-kreis", "question": "Wer muss in einer Wohnung den Rundfunkbeitrag zahlen?", "shows": "eine Person"}
+{"id": "W2-rems-murr-kreis-02", "corpus": "rems-murr-kreis", "question": "Wer genehmigt die Arbeit mit einer Duldung?", "shows": "Ausländerbehörde"}
+{"id": "W2-rems-murr-kreis-03", "corpus": "rems-murr-kreis", "question": "Wer nimmt den Antrag auf Kindergeld an?", "shows": "Familienkasse"}
+{"id": "W2-rems-murr-kreis-04", "corpus": "rems-murr-kreis", "question": "Wer darf entscheiden, wen man heiratet?", "shows": "selbst entscheiden"}
+{"id": "W2-rems-murr-kreis-05", "corpus": "rems-murr-kreis", "question": "Wer darf in Deutschland Auto fahren?", "shows": "Fahrerlaubnis|Führerschein"}
+{"id": "W2-rems-murr-kreis-06", "corpus": "rems-murr-kreis", "question": "Wer repariert eine kaputte Heizung in der Mietwohnung?", "shows": null}
+{"id": "W2-rems-murr-kreis-07", "corpus": "rems-murr-kreis", "question": "Wer bezahlt Winterreifen für mein Auto?", "shows": null}
+{"id": "W2-rems-murr-kreis-08", "corpus": "rems-murr-kreis", "question": "Wer vermietet einen Umzugswagen?", "shows": null}
+{"id": "W2-rems-murr-kreis-09", "corpus": "rems-murr-kreis", "question": "Wer passt auf meinen Hund auf?", "shows": null}
+{"id": "W2-rems-murr-kreis-10", "corpus": "rems-murr-kreis", "question": "Wer verkauft gebrauchte Kindersitze?", "shows": null}

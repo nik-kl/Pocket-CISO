@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .compose import CONTRADICTION_LABEL, display_span, search_hits
@@ -131,36 +131,45 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
         if part.value:  # exact facts first: chunks with a matching fact join the candidates even outside the fused top-k
             ranked += [i for i in fact_chunks(idx, view, part) if i not in ranked]
         candidate_docs += [idx.chunks[i]["docName"] for i in ranked]
-        select_windows(idx, view, part, ranked)
-        dense_top = max((dense.get(i, 0.0) for w in part.windows for i, _ in w), default=0.0) if dense else None
-        best_dense = max(best_dense, dense_top or 0.0)
-        got = frozenset().union(*(window_terms(idx, w) for w in part.windows)) if part.windows else frozenset()
-        ctx_got = frozenset().union(*(idx.ctx_terms[w[-1][0]] for w in part.windows)) if part.windows else frozenset()
-        total_w = sum(k.weight for k in qt.keys) or 1.0
-        unmatched = [k.weight for k in qt.keys if not any(a <= got or a <= ctx_got for a in k.alts)]
-        win_chunks = {i for w in part.windows for i, _ in w}
-        part.features = {
-            "coverage": round(part.coverage, 4), "dense": round(dense_top, 4) if dense_top is not None else None,
-            "bm25": round(max((bm.get(i, 0.0) for i in win_chunks), default=0.0), 3),
-            "missingMax": round(max(unmatched, default=0.0) / total_w, 4),
-        }
-        part.ranked = ranked
-        part.dense_of = {i: round(dense[i], 4) for i in ranked if i in dense} if dense else {}
-        part.lexical_ok = bool(part.windows) and part.coverage >= GATE_COVERAGE and part.features["missingMax"] <= GATE_MISSING
-        # the floor reached only because unknown words were capped: the judge decides, but a NEIN yields no search hits
-        # ("Wie ist das Wetter in Wien?" must not list policy sentences)
-        raw_total = sum(k.raw_weight or k.weight for k in qt.keys)
-        part.capped_only = part.lexical_ok and raw_total > total_w and (total_w - sum(unmatched)) < GATE_COVERAGE * raw_total
-        if part.lexical_ok:
-            # deterministic contradiction rule (step 4, same with and without LLM): never an answer, shown as search hits
-            part.contradiction = find_contradiction(idx, view, part, ranked) or None
-        # dense path only below the lexical floor: a second judge call after a NEIN on the lexical window gave the 7B judge a
-        # second chance to say JA and produced 2 false answers on the dev set (I-1, R-10) → never retried
-        if dense and not part.lexical_ok:
-            dw = dense_window(idx, part, dense)
-            if dw:
-                part.dense_ok, part.windows = True, [dw[0]]
-                part.features["densePath"] = round(dw[1], 4)
+        # a 'who' question looks for a passage with a role the patterns know; only if that leaves the part closed, for any
+        # passage that matches as well: whether it names the one asked for is for the model and the check call to say (eval/prereg/W2-who-gate.md)
+        first = part
+        for part in (first, replace(first, any_actor=True)) if first.who else (first,):
+            select_windows(idx, view, part, ranked)
+            dense_top = max((dense.get(i, 0.0) for w in part.windows for i, _ in w), default=0.0) if dense else None
+            part.dense_top = dense_top or 0.0
+            got = frozenset().union(*(window_terms(idx, w) for w in part.windows)) if part.windows else frozenset()
+            ctx_got = frozenset().union(*(idx.ctx_terms[w[-1][0]] for w in part.windows)) if part.windows else frozenset()
+            total_w = sum(k.weight for k in qt.keys) or 1.0
+            unmatched = [k.weight for k in qt.keys if not any(a <= got or a <= ctx_got for a in k.alts)]
+            win_chunks = {i for w in part.windows for i, _ in w}
+            part.features = {
+                "coverage": round(part.coverage, 4), "dense": round(dense_top, 4) if dense_top is not None else None,
+                "bm25": round(max((bm.get(i, 0.0) for i in win_chunks), default=0.0), 3),
+                "missingMax": round(max(unmatched, default=0.0) / total_w, 4),
+            }
+            part.ranked = ranked
+            part.dense_of = {i: round(dense[i], 4) for i in ranked if i in dense} if dense else {}
+            part.lexical_ok = bool(part.windows) and part.coverage >= GATE_COVERAGE and part.features["missingMax"] <= GATE_MISSING
+            # the floor reached only because unknown words were capped: the judge decides, but a NEIN yields no search hits
+            # ("Wie ist das Wetter in Wien?" must not list policy sentences)
+            raw_total = sum(k.raw_weight or k.weight for k in qt.keys)
+            part.capped_only = part.lexical_ok and raw_total > total_w and (total_w - sum(unmatched)) < GATE_COVERAGE * raw_total
+            if part.lexical_ok:
+                # deterministic contradiction rule (step 4, same with and without LLM): never an answer, shown as search hits
+                part.contradiction = find_contradiction(idx, view, part, ranked) or None
+            # dense path only below the lexical floor: a second judge call after a NEIN on the lexical window gave the 7B judge a
+            # second chance to say JA and produced 2 false answers on the dev set (I-1, R-10) → never retried
+            if dense and not part.lexical_ok:
+                dw = dense_window(idx, part, dense)
+                if dw:
+                    part.dense_ok, part.windows = True, [dw[0]]
+                    part.features["densePath"] = round(dw[1], 4)
+            if part.lexical_ok or part.dense_ok:
+                break
+        else:
+            part = first
+        best_dense = max(best_dense, part.dense_top)
         parts.append(part)
     return Retrieval(texts, context, injection, parts, dense_all is not None, best_dense, candidate_docs, int((time.perf_counter() - t) * 1000), left_out=left_out,
                      passages=_passages(idx, view, shown))
