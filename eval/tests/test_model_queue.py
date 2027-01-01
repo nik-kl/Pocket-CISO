@@ -1,12 +1,14 @@
 """Queue in front of the model."""
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 import unittest
 from unittest import mock
 
 import httpx
+from fastapi.testclient import TestClient
 
 from helpers import fresh_db, rag, same_subject, stub_llm
 from engine import api, llm
@@ -84,6 +86,26 @@ class Queue(unittest.TestCase):
             for t in threads:
                 t.join(5)
         self.assertEqual((sorted(map(str, out)), most[0]), (["JA", "JA", "None"], 1))
+
+    def test_warm_up_loads_the_model_once_the_server_is_there(self) -> None:
+        for names, loads in ((["stub"], 1), ([], 0), (None, 0)):  # None: the server never comes up
+            client = llm.OllamaClient()
+            with mock.patch.object(client, "tags", side_effect=itertools.chain([None], itertools.repeat(names))), mock.patch.object(llm, "LLM_MODEL", "stub"), \
+                    mock.patch.object(llm, "OPENAI", False), mock.patch("engine.llm.time.sleep"), \
+                    mock.patch("engine.llm.httpx.post", side_effect=httpx.ReadTimeout("x")) as post:  # a failed load ends quietly
+                client.warm_up()
+            self.assertEqual(post.call_count, loads, names)
+            if loads:
+                sent = post.call_args.kwargs["json"]
+                self.assertEqual((sent["messages"], sent["options"]["num_ctx"]), ([], llm.LLM_NUM_CTX))
+
+    def test_start_does_not_wait_for_the_model(self) -> None:
+        loading, done = threading.Event(), threading.Event()
+        with mock.patch.object(rag.OLLAMA, "warm_up", side_effect=lambda: (loading.set(), done.wait(10))), TestClient(api.app) as server:
+            self.assertTrue(loading.wait(5))
+            self.assertEqual(server.get("/health").status_code, 200)
+            self.assertFalse(done.is_set())
+            done.set()
 
     def test_overload_is_named(self) -> None:
         fresh_db([PASSWORD])

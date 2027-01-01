@@ -98,6 +98,9 @@ npm run serve    # Engine und Gateway zusammen, Werte aus .env, Produktionsmodus
 ```
 
 Danach steht im Terminal, unter welcher Adresse das System läuft und ob das Sprachmodell da ist. Strg-C beendet beide Prozesse.
+Mit Ollama lädt die Engine das Sprachmodell nach dem Start im Hintergrund, damit nicht die erste Frage darauf wartet. Bis es geladen ist, kann
+eine Frage nur Fundstellen zeigen. Der Speicher ist dadurch schon ab dem Start belegt; nach 30 Minuten ohne Frage (`LLM_KEEP_ALIVE`) gibt
+Ollama ihn frei, und die nächste Frage lädt das Modell neu.
 Endet einer von selbst, wird auch der andere gestoppt. Ist ein Port belegt, startet nichts; andere Ports setzen `PORT` (Gateway,
 Standard 3000) und `ENGINE_PORT` (Engine, Standard 8000) in der `.env`. Eine andere Datei als `.env`: `POCKET_CISO_ENV_FILE`.
 

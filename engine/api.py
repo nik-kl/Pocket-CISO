@@ -7,6 +7,7 @@ Env:  OLLAMA_BASE_URL, LLM_MODEL, EMBED_MODEL, CORS_ORIGINS, POCKET_CISO_DATA_DI
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -29,6 +30,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if "WATCHED_INBOX_DIR" not in os.environ:  # the folder the screen tells people to use
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
     stop = rag.start_inbox_watcher()  # only runs with AUTO_SYNC=1
+    threading.Thread(target=rag.OLLAMA.warm_up, daemon=True).start()  # the start does not wait for it
     start_vector_build()  # section windows a newer version needs, and after a restart during a build
     yield
     if stop:
