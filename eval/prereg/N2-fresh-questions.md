@@ -17,3 +17,7 @@ unanswerable question. Some *bad* ones are in fact fine, because people do not m
 
 **Passed if, over all 220 questions,** bad answers fall by at least 5 and by at least 30 %, and the net loss of right answers is at most a
 third of the bad ones removed. One attempt. If passed, the choice replaces today's call without a switch; else nothing is merged.
+
+**Result (2027-01-01, one run, no failed model call): not passed.** Bad answers 34 -> 24 (-29 %, needed 30 %), right answers 82 -> 73 (-9, allowed 3).
+Own policy questions: right 29 -> 29 of 40, bad 3 -> 2 (unanswerable ones answered 2 -> 1 of 40). OMoS-QA: right 53 -> 44 of 120, bad 31 -> 22.
+The questions are used up. Not merged; do not repeat N unchanged.
