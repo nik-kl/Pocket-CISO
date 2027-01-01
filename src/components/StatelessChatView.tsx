@@ -269,7 +269,7 @@ type Status = "approved" | "checking" | "slow" | "failed" | "confirmed" | "uncon
 const STATUS: Record<Status, { label: string; tone: BadgeTone }> = {
   checking: { label: "Antwort wird geprüft …", tone: "neutral" },
   approved: { label: "Vom CISO freigegeben", tone: "ok" },
-  confirmed: { label: "KI-Antwort, automatisch geprüft", tone: "neutral" },
+  confirmed: { label: "Originaltext, von der KI ausgewählt und geprüft", tone: "neutral" },
   unconfirmed: { label: "Keine Antwort gefunden", tone: "warn" },
   slow: { label: "Prüfung läuft noch …", tone: "neutral" }, // may wait for the model behind others
   failed: { label: "Prüfung fehlgeschlagen", tone: "bad" },

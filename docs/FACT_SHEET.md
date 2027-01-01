@@ -14,7 +14,7 @@ Beispieldokumente. Auf echten, fremden Dokumenten beantwortet das System deutlic
 1. Next.js-Gateway (Login, Rollen, Rate-Limits) vor einer Python-Engine (FastAPI); fällt Python aus, bleiben Lesen, Stichwortsuche, Tickets und Export; Importe und Freigaben warten.
 2. Import: PDF/DOCX/MD/TXT → Abschnitte → Staging mit Diff, Konflikt- und Injection-Prüfung → Freigabe durch L3 (CISO). Alte Fassungen bleiben für L3 lesbar.
 3. Suche: BM25 und Einbettungen (bge-m3), zusammengeführt, je Rolle vorgefiltert; Stufe 1 zeigt Fundstellen in < 0,1 s. Fragen, die der CISO schon beantwortet hat, brauchen weder Suche noch Modell.
-4. Antwort: ein Modellaufruf auf höchstens 8 Textstellen, danach Prüfungen im Code (Zitat wörtlich, Zahlen, Verneinung, Rollen) und ein Prüfaufruf.
+4. Antwort: ein Modellaufruf auf höchstens 8 Textstellen, danach Prüfungen im Code (Zitat wörtlich, Zahlen, Verneinung, Rollen) und ein Prüfaufruf. Gezeigt wird nur der Originaltext in der Sprache des Dokuments, nie die Formulierung des Modells (die Messwerte unten stammen aus der Zeit davor).
 5. Speicher: eine JSON-Datei mit Hash-verkettetem Audit-Log; Modelle über Ollama (`qwen3:30b` oder `qwen2.5:7b`).
 
 **Sicherheitsmerkmale.**

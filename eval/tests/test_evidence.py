@@ -98,6 +98,13 @@ class StructuredAnswer(unittest.TestCase):
                          "erlaubt.")  # whole source sentences; an answer they already say is not repeated; no verdict "Nein,"
         self.assertEqual(res["sent"].kwargs["schema"]["required"], ["parts"])  # Ollama structured output with the schema
 
+    def test_model_phrasing_that_passes_the_checks_is_not_shown(self) -> None:
+        q = "Wie werden Dienstwagen reserviert?"  # claims more than the quote, nothing the word checks could catch
+        res = ask_v2([part(q, "Dienstwagen werden immer über das Portal reserviert, mit Genehmigung.", "Dienstwagen werden über das Buchungsportal reserviert")], question=q)
+        r = res["result"]
+        self.assertEqual((r["kind"], res["answer"]), ("answer", "Dienstwagen werden über das Buchungsportal reserviert."))
+        self.assertEqual([s["source"] for s in r["trace"]["sentences"]], ["verbatim"])
+
     def test_invalid_json_or_no_reply_answers_nothing(self) -> None:
         for reply in ("{\"parts\": [", None, json.dumps({"parts": []})):
             self.assertNotEqual(ask_v2(reply)["result"]["kind"], "answer")
@@ -174,7 +181,7 @@ class StructuredAnswer(unittest.TestCase):
         r = ask_v2([self.RESERVE, where], question=q)["result"]
         self.assertEqual([s["text"] for s in r["segments"] if s["type"] == "text"].count("Dienstwagen werden über das Buchungsportal reserviert. "), 1)
         self.assertEqual(len({s["spanId"] for s in r["segments"] if s["type"] == "cite"}), 1)  # cited twice, one span
-        self.assertEqual([(s["source"], s["verified"]) for s in r["trace"]["sentences"]], [("verbatim", True), ("llm", True)])
+        self.assertEqual([(s["source"], s["verified"]) for s in r["trace"]["sentences"]], [("verbatim", True)])
 
     def test_quote_about_another_subject_is_not_found(self) -> None:
         q = "Wie werden Ladesäulen für Dienstwagen reserviert?"  # quote is about the cars, not the charging posts
