@@ -112,7 +112,7 @@ Einzeln, z. B. zur Fehlersuche, in beiden Terminals zuerst `set -a; source .env;
    Oder als L2 bzw. L3 unter „Dokument einreichen“ mehrere Dateien auf einmal auswählen; die gewählte Leserolle gilt für alle.
 3. Als CISO jedes Dokument prüfen, die Leserolle wählen und freigeben. Der Eingangsordner schlägt L2 vor; was alle lesen sollen, auf L1 stellen.
 4. Als L1 (ohne Anmeldung) eine Frage stellen. Gibt man sie an das CISO-Office weiter, erscheint die Rückmeldung in demselben Browser unter „Fragen“; auf gemeinsam genutzten
-   Geräten „Nicht merken“ wählen. Als CISO kann man die Aufgabe mit „Antwort für alle freigeben“ beantworten: Wer danach genau diese Frage stellt, bekommt die Antwort sofort. Ändert sich ein
+   Geräten „Nicht merken“ wählen. Als CISO die Aufgabe unter „Bestand“, „Aufgaben“ mit „Frage beantworten“ öffnen: Die Suche schlägt passende Abschnitte als Quelle vor, deren Text sich übernehmen und ändern lässt. Erst „Freigeben“ macht daraus eine Antwort: Wer danach genau diese Frage stellt, bekommt die Antwort sofort. Ändert sich ein
    Quelldokument, steht sie unter „Freigegebene Antworten“ zum Prüfen und wird bis dahin nicht gezeigt. Nach einem Wechsel von `POCKET_CISO_SECRET` müssen alle neu freigegeben werden. Danach die tägliche Sicherung einrichten (Abschnitt 8).
 
 Im Produktionsmodus werden Demo-Passwörter abgelehnt (503 `AUTH_CONFIG_MISSING`), die Datenbank startet leer.
