@@ -123,7 +123,7 @@ In demo mode (`POCKET_CISO_DEMO=1`) a local `data/.auth-secret` is generated wit
 ### Ask a policy question
 
 1. Ask a question in **Fragen**. Without a login you ask as an employee (L1); **Anmelden** at the top right signs you in as IT administration (L2) or CISO (L3).
-2. Read the answer on the left and the passage of the original on the right, with the key sentence marked. Numbers in the answer switch between its sources; **Ganzes Dokument** opens the whole document.
+2. Read the answer on the left (the original sentences of the document, in its language, never a phrasing by the model) and the passage of the original on the right, with the key sentence marked. Numbers in the answer switch between its sources; **Ganzes Dokument** opens the whole document.
 3. Review the question parts, RBAC filter, retrieval score, lexical support, verification (span verifier, or "Nicht geprüft, keine Antwort" for search hits), chunk hash, engine mode, and latency under **Details zur Prüfung** (L2 and L3). The retrieval score is a raw similarity, not a probability.
 4. Results are one of three kinds: a verified **answer**, labelled **search hits** (sources found but not confirmed as an answer, including "Mögliche Widersprüche" between documents), or a **fallback** ("Keine belegbare Antwort im freigegebenen Bestand.") with a CISO-office ticket.
 

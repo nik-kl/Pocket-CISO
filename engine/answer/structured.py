@@ -1,5 +1,5 @@
-"""v2 answer core: ONE structured LLM call (JSON schema) understands and phrases; code guarantees verbatim quotes and the
-answer's numbers, negation, modality and roles against them."""
+"""v2 answer core: ONE structured LLM call (JSON schema) understands and quotes; the answer shown is the verbatim quote.
+The model's own phrasing is never shown: code checks its numbers, negation, modality and roles to see whether it read the quote right."""
 from __future__ import annotations
 
 import json
@@ -112,27 +112,27 @@ def quote_answers(asked: str, question: str, passages: list[str]) -> bool:
 
 
 def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], asked: str, view: RoleView | None = None,
-            allowed: set[int] | None = None, diag: dict[str, Any] | None = None) -> tuple[str, list[tuple[int, str]], str, str]:
-    """Deterministic guarantees on one model part → (status, passages [(pack index, source sentences)], answer, problem).
+            allowed: set[int] | None = None, diag: dict[str, Any] | None = None) -> tuple[str, list[tuple[int, str]], str]:
+    """Deterministic guarantees on one model part → (status, passages [(pack index, source sentences)], problem).
     The sub-question must be copied from the asked text (`locate`), else the part is "unasked" (dropped: the user did not
     ask it). Only "answered" answers: "partial" is an open part like "not_found". A sub-question that explicitly asks
     for a frequency, count, duration or deadline (value_dim) needs a value of that kind in its passages (has_value),
     else it is not_found: the passages then answer another question. A quote counts only as the complete
     source sentences it points into, within the span it names (one of `allowed`: the document the question names); an
-    answered part needs one. The answer must pass answer_problems against them: what it adds — a number, a role, a
-    negation they lack — makes the part not_found; what it drops or distorts — their negation, their modality — makes the
-    whole cited spans the answer instead of the phrasing, but only when they cover the sub-question's key terms
-    (coverage ≥ GATE_COVERAGE, as the retrieval floor): without the phrasing, an off-topic span would answer another
-    question. A leading Ja/Nein/Yes/No is a verdict drawn by the model, never shown. Last, the passages shown must pass
+    answered part needs one. The passages are the answer; the model's phrasing
+    must still pass answer_problems against them: what it adds — a number, a role, a negation they lack — makes the part not_found; what it drops or distorts — their negation, their modality — shows
+    the whole cited spans instead of the quoted sentences, but only when they cover the sub-question's key terms
+    (coverage ≥ GATE_COVERAGE, as the retrieval floor): an off-topic span would answer another question. A leading
+    Ja/Nein/Yes/No is a verdict drawn by the model and not checked. Last, the passages shown must pass
     quote_answers: a verbatim quote that answers a related question must not answer for the asked one."""
     status = part.get("status") if part.get("status") in STATUSES else "not_found"
     question = str(part.get("question") or "")
     if diag is not None:
         diag["raw"] = part
     if not locate(question, asked):
-        return "unasked", [], "", "Teilfrage nicht aus der Frage"
+        return "unasked", [], "Teilfrage nicht aus der Frage"
     if status != "answered":
-        return "not_found", [], "", "nur teilweise belegt" if status == "partial" else ""
+        return "not_found", [], "nur teilweise belegt" if status == "partial" else ""
     entries = [[norm_text(t) for t in e] for e in entries]
     found: list[tuple[int, str]] = []
     for q in part.get("quotes") or []:
@@ -144,13 +144,13 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         if text and (n, text) not in found:
             found.append((n, text))
 
-    def rejected(why: str) -> tuple[str, list[tuple[int, str]], str, str]:
+    def rejected(why: str) -> tuple[str, list[tuple[int, str]], str]:
         if diag is not None and ANSWER_DIAG >= 2 and found:  # would the check call have let it through?
             diag["check"] = quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found])
-        return "not_found", [], "", why
+        return "not_found", [], why
 
     if not found:
-        return "not_found", [], "", "kein wörtliches Zitat"
+        return "not_found", [], "kein wörtliches Zitat"
     dim = value_dim(question)  # a sub-question asking how often / how many / how long / by when
     if dim != "value" and not has_value(dim, " ".join(t for _, t in found)):
         return rejected(f"kein Wert der gefragten Art ({dim})")
@@ -161,6 +161,7 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         diag["problems"] = problems
     if any(p.startswith(("Zahl", "Rolle", "Verneinung ohne")) for p in problems):
         return rejected("; ".join(problems))
+    why = ""
     if problems:
         whole = [(n, " ".join(entries[n])) for n in dict.fromkeys(n for n, _ in found)]
         # word check kept on purpose: the check call alone let a whole off-topic span through (v3 step A: D2-30, PP-K-10)
@@ -170,12 +171,10 @@ def checked(part: dict[str, Any], entries: list[list[str]], paths: list[str], as
         if cov is not None and cov < GATE_COVERAGE:
             found = whole
             return rejected("Formulierung verworfen, Stelle ohne die Begriffe der Teilfrage")
-        found, answer, why = whole, "", "Formulierung verworfen: " + "; ".join(problems)
-    else:
-        answer, why = answer[:1].upper() + answer[1:], ""
+        found, why = whole, "Formulierung verworfen: " + "; ".join(problems)
     ok = quote_answers(asked, question, [f"{paths[n]}\n{t}" for n, t in found])
     if diag is not None:
         diag["check"] = ok
     if not ok:
-        return "not_found", [], "", "Zitat beantwortet eine andere Frage"
-    return status, found, answer, why
+        return "not_found", [], "Zitat beantwortet eine andere Frage"
+    return status, found, why
