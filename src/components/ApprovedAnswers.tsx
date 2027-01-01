@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { ROLE_RANK, callApi, formatTime, questionKey, type ApprovedAnswerView, type LiveChunk, type Role, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
+import { ROLE_RANK, callApi, formatTime, questionKey, type ApprovedAnswerView, type FastResult, type LiveChunk, type Role, type Session, type Snapshot, type Ticket } from "@/lib/mock-store";
 import { Badge, Button, LinkButton, Modal, Note, READERS, inputCls, sectionLabel, type BadgeTone } from "./ui-primitives";
 import { readableChunk } from "@/lib/plain-text";
 
@@ -99,8 +99,21 @@ export function AnswerEditor({ draft: { ticket, old }, session, snap, refresh, n
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
 
+  // what the search finds for an open question: a starting point for the CISO, who picks the source and releases the text
+  const [hints, setHints] = useState<string[]>([]);
+  const asked = ticket && !old ? askedIn(ticket) : "";
+  useEffect(() => {
+    if (!asked) return;
+    let off = false;
+    void callApi<{ fast: FastResult | null }>("query_fast", { question: asked }, session.token).then((r) => {
+      if (!off && r.ok) setHints((r.fast?.passages ?? []).flatMap((p) => p.shown.slice(0, 1)));
+    });
+    return () => { off = true; };
+  }, [asked, session.token]);
+
   const words = find.toLowerCase().split(/\s+/).filter(Boolean);
   const found = words.length ? (snap?.chunks ?? []).filter((c) => !sources.some((s) => s.id === c.id) && words.every((w) => `${c.docName} ${c.section} ${c.content}`.toLowerCase().includes(w))) : [];
+  const listed = words.length ? found.slice(0, 20) : hints.flatMap((id) => snap?.chunks.find((c) => c.id === id && !sources.some((s) => s.id === id)) ?? []);
   const needed = sources.reduce<Role>((r, c) => (ROLE_RANK[c.minRole] > ROLE_RANK[r] ? c.minRole : r), "L1");
   const minRole = ROLE_RANK[role] < ROLE_RANK[needed] ? needed : role;
   const lines = questions.split("\n").map((q) => q.trim()).filter(Boolean);
@@ -137,10 +150,6 @@ export function AnswerEditor({ draft: { ticket, old }, session, snap, refresh, n
           <textarea id="aa-questions" value={questions} onChange={(e) => setQuestions(e.target.value)} rows={3} className={inputCls} />
           <p className="mt-1.5 text-base text-muted">Die Antwort erscheint nur bei genau diesem Wortlaut. Bitte keine Namen oder persönlichen Angaben stehen lassen.</p>
         </div>
-        <div>
-          <label htmlFor="aa-answer" className="mb-1.5 block font-semibold">Ihre Antwort</label>
-          <textarea id="aa-answer" value={answer} onChange={(e) => setAnswer(e.target.value)} rows={5} maxLength={2000} className={inputCls} />
-        </div>
         <div className="space-y-2">
           <label htmlFor="aa-find" className="mb-1.5 block font-semibold">Quellen, ein bis fünf Abschnitte</label>
           {sources.map((c) => (
@@ -150,23 +159,29 @@ export function AnswerEditor({ draft: { ticket, old }, session, snap, refresh, n
                 <button aria-label={`${c.docName} ${c.section} entfernen`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-canvas" onClick={() => { setTouched(true); setSources((s) => s.filter((x) => x !== c)); }}><X size={20} aria-hidden /></button>
               </div>
               <p className="max-h-36 overflow-y-auto whitespace-pre-line pr-3 font-serif">{readableChunk(c.content)}</p>
+              {!answer.trim() && readableChunk(c.content).length <= 2000 && <LinkButton onClick={() => { setTouched(true); setAnswer(readableChunk(c.content)); }}>Text als Antwort übernehmen</LinkButton>}
             </div>
           ))}
           <input id="aa-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Dokument oder Wörter daraus suchen" className={inputCls} />
-          {words.length > 0 && (
+          {!words.length && listed.length > 0 && <p className="text-base text-muted">Vorschläge der Suche zu dieser Frage, nicht geprüft:</p>}
+          {(words.length > 0 || listed.length > 0) && (
             <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded-lg border border-line">
-              {found.slice(0, 20).map((c) => (
+              {listed.map((c) => (
                 <li key={c.id}>
                   <button className="w-full px-4 py-2.5 text-left [overflow-wrap:anywhere] hover:bg-raised" onClick={() => { setTouched(true); setSources((s) => [...s, c]); setFind(""); }}>
-                    <span className="font-semibold">{c.docName}, {sectionLabel(c.section)}</span>
+                    <span className="font-semibold">{c.docName}, {sectionLabel(c.section)} <span className="font-normal text-muted">(Lesen: {READERS[c.minRole]})</span></span>
                     <span className="line-clamp-2 text-base text-muted">{readableChunk(c.content)}</span>
                   </button>
                 </li>
               ))}
               {found.length > 20 && <li className="px-4 py-2.5 text-muted">{found.length - 20} weitere, bitte genauer suchen.</li>}
-              {!found.length && <li className="px-4 py-2.5 text-muted">Kein weiterer Abschnitt mit diesen Wörtern.</li>}
+              {!listed.length && <li className="px-4 py-2.5 text-muted">Kein weiterer Abschnitt mit diesen Wörtern.</li>}
             </ul>
           )}
+        </div>
+        <div>
+          <label htmlFor="aa-answer" className="mb-1.5 block font-semibold">Ihre Antwort</label>
+          <textarea id="aa-answer" value={answer} onChange={(e) => setAnswer(e.target.value)} rows={5} maxLength={2000} className={inputCls} />
         </div>
         <div>
           <label htmlFor="aa-role" className="mb-1.5 block font-semibold">Wer darf Frage und Antwort lesen?</label>
