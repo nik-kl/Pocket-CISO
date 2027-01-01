@@ -3,7 +3,7 @@
 import { ROLE_RANK, questionKey, type ApprovedAnswer, type ApprovedAnswerView, type LiveChunk, type QueryResult, type Role } from "../mock-store";
 import { answerSeal, appendAudit, recordedSeals } from "./audit";
 import { actorFor, authorize } from "./auth";
-import { withoutInjection } from "./search";
+import { approver, withoutInjection } from "./search";
 import { ensureDb, transact } from "./store";
 import { canRead, closeTicket } from "./tickets";
 import { Actor, Db, R, fail, isFail, nowIso, sha256 } from "./types";
@@ -43,9 +43,9 @@ export async function approvedAnswer(token: string | null, question: string): Pr
   if (!hit) return null; // like any other question: the reply does not tell that there is an answer for a higher role
   const cited = hit.sources.map((s) => db.live_chunks.find((c) => c.id === s.chunkId)!); // there, as the hash of their documents is unchanged
   return {
-    kind: "answer", requiredRole: null, approved: { by: hit.approvedBy, at: hit.approvedAt },
+    kind: "answer", requiredRole: null, approved: { by: approver(role, hit.approvedBy), at: hit.approvedAt },
     segments: [{ type: "text", text: hit.answer }, ...cited.map((c) => ({ type: "cite" as const, chunkId: c.id }))],
-    citations: Object.fromEntries(cited.map((c) => [c.id, { ...c, content: withoutInjection(c.content, c.instr), instr: undefined }])),
+    citations: Object.fromEntries(cited.map((c) => [c.id, { ...c, content: withoutInjection(c.content, c.instr), instr: undefined, approvedBy: approver(role, c.approvedBy) }])),
     trace: { original: question, rewrite: "", rbacFilter: `min_role <= ${role}`, searched: 0, total: db.live_chunks.length, nliVerified: false, verification: "none", temperature: 0, confidence: 0, engineMode: "Freigegebene Antwort", answerBy: "ciso" },
   };
 }

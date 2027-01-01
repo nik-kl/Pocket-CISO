@@ -212,11 +212,11 @@ def _passages(idx: "LexIndex", view: "RoleView", rankings: list[list[int]]) -> l
     return [(list(dict.fromkeys(i for i, _ in idx.section_seq[key] if i in allowed)), shown) for key, shown in best.items()]
 
 
-def _shown(idx: "LexIndex", ret: Retrieval) -> list[dict[str, Any]]:
+def _shown(idx: "LexIndex", ret: Retrieval, role: str) -> list[dict[str, Any]]:
     """The passages as sent: flagged sentences are left out, a chunk that is nothing else is left out whole."""
     out = []
     for chunks, shown in ret.passages:
-        texts = [c for c in (idx.quotable(idx.chunks[i]) for i in chunks) if c["content"].strip()]
+        texts = [c for c in (idx.quotable(idx.chunks[i], role) for i in chunks) if c["content"].strip()]
         out.append({"docName": texts[0]["docName"], "section": idx.section_key[chunks[0]][1], "chunks": texts, "shown": [idx.chunks[i]["id"] for i in shown]})
     return out
 
@@ -258,11 +258,11 @@ def run_query(token: str | None, question: str) -> dict[str, Any]:
         if ret.left_out:
             segments = [*segments, {"type": "note", "text": f"Nur die ersten {MAX_PARTS} Teilfragen wurden bearbeitet. Bitte einzeln fragen: „{' '.join(ret.left_out)}“"}]
         plain = " ".join(s["text"].strip() for s in segments if s["type"] in ("text", "note"))
-        citations = {cid: idx.quotable(by_id[cid]) for cid in dict.fromkeys(cited)}
+        citations = {cid: idx.quotable(by_id[cid], role) for cid in dict.fromkeys(cited)}
         telemetry = {"rewrittenQuery": trace["rewrite"], "rbacFilter": trace["rbacFilter"], "topScore": trace["topScore"], "nliVerified": trace["nliVerified"],
                      "latencyMs": lat, "engineMode": label, "rbacDenied": False, "requiredRole": None}
         result = {"kind": kind, "requiredRole": None, "segments": segments, "citations": citations,
-                  "passages": _shown(idx, ret),
+                  "passages": _shown(idx, ret, role),
                   "scores": {cid: round(best_cov, 3) for cid in citations} if kind == "answer" else {}, "spans": spans or {}, "trace": trace}
         if hits is not None:
             result["hits"] = hits
@@ -423,8 +423,8 @@ def run_fast(token: str | None, question: str) -> dict[str, Any]:
     best_cov = max((p.coverage for p in ret.parts), default=0.0)
     by_id = {c["id"]: c for c in idx.chunks}
     return {"ok": True, "fast": {
-        "hits": hits, "citations": {h["chunkId"]: idx.quotable(by_id[h["chunkId"]]) for h in hits},
-        "passages": _shown(idx, ret),
+        "hits": hits, "citations": {h["chunkId"]: idx.quotable(by_id[h["chunkId"]], role) for h in hits},
+        "passages": _shown(idx, ret, role),
         "trace": {"original": q, "rewrite": " | ".join(ret.texts) if ret.texts else q, "rbacFilter": f"min_role <= {role}", "searched": view.n,
                   "total": len(idx.chunks), "injectionRemoved": ret.injection, "engineMode": engine_label(), "latencyMs": lat,
                   "retrievalScore": round(ret.best_dense if ret.dense_on else best_cov, 3), "lexicalSupport": round(best_cov, 2),
