@@ -275,7 +275,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             )}
 
             {canApprove && selected.status === "pending" && isNewDoc && !undecided && (
-              <Step title="Wer darf es lesen?" open={needsReason && roleReason.trim().length < 10}>
+              <Step title="Wer darf es lesen?" open={(needsReason && roleReason.trim().length < 10) || undefined}>
                 <fieldset className="grid gap-2.5">
                   <legend className="sr-only">Wer darf es lesen?</legend>
                   {(["L1", "L2", "L3"] as Role[]).map((x) => (
@@ -300,7 +300,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
           {selected.status === "pending" && (
             <div className="sticky bottom-[var(--nav)] -mx-5 mt-4 flex flex-col gap-2.5 border-t border-line bg-surface px-5 py-3 md:mx-0 md:flex-row md:items-center md:justify-between md:gap-5 md:px-0" data-testid="decide">
               <p role="status" className="font-semibold">
-                {!canApprove ? "Nur lesen: Freigeben und ablehnen darf der CISO." : todo || (openConflicts.length ? "Wird trotzdem freigegeben, mit Begründung." : "Alles geklärt.")}
+                {!canApprove ? "Nur lesen: Freigeben und ablehnen darf der CISO." : todo || (openConflicts.length ? "Wird trotzdem freigegeben, mit Begründung." : isNewDoc ? `Alles geklärt. Lesen dürfen es: ${READERS[readRole]}.` : "Alles geklärt.")}
               </p>
               {canApprove && (
                 <div className="flex gap-2.5">

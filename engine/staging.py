@@ -444,6 +444,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
     doc_name, title, chunks = diff["docName"], diff["title"], diff["submitted"]["sections"]
     min_role, partial, by_inbox = diff["submitted"]["minRole"], diff["submitted"]["partial"], diff["author"] == CONNECTOR_AUTHOR
     number = lambda section: (re.match(r"§(\d\S*)", section) or [None, None])[1]  # noqa: E731
+    first = 0 if any(number(ch["section"]) == "1" for ch in chunks) else 1  # of the text before the first heading: one § 1 per document
     series = [c for c in visible if c["docName"] in base_docs]
 
     # Red/Green diff: align each new chunk to at most one old chunk of the same document series.
@@ -477,7 +478,7 @@ def compare(diff: dict[str, Any], old_doc: str | None, visible: list[dict[str, A
             role = source or series_roles[-1]
         section = ch["section"]
         if section.startswith("§0 Vorbemerkung"):  # headingless text inherits the replaced chunk's section (or the title)
-            section = old["section"] if old else f"§1 {title[:40]}"
+            section = old["section"] if old else f"§{first} {title[:40]}"
         if old and old["content"].strip() == ch["content"].strip():
             if old["minRole"] == role and old["section"] == section:
                 unchanged += 1

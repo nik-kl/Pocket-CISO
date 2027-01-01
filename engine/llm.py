@@ -102,7 +102,6 @@ class OllamaClient:
             if self.tags() is not None:
                 break
             time.sleep(10)
-        self.embed(["Start"])
         model = self.llm_model()
         if model:
             try:  # no messages = load only; another num_ctx than in _chat_ollama would load the model twice
@@ -110,6 +109,7 @@ class OllamaClient:
                            timeout=300, verify=TLS).raise_for_status()
             except httpx.HTTPError as e:
                 log.warning("model not loaded at the start: %s", e)
+        self.embed(["Start"])  # last: with little free memory, loading the chat model pushes this one out again
 
     def embed(self, texts: list[str]) -> np.ndarray | None:
         model = self.embed_model()
