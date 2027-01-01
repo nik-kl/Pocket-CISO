@@ -171,6 +171,14 @@ class AnswerGate(unittest.TestCase):
         with self._dense(rag.DENSE_GATE + 0.05), stub_llm("JA"):
             self.assertEqual(rag.run_query(token("L1"), q)["result"]["kind"], "fallback")  # RBAC: L1 sees no L2 chunk
 
+    def test_a_who_question_needs_no_role_the_patterns_know(self) -> None:
+        fresh_db([("Kran.md", "§2 Bedienung", "L1", "Kran 3 darf nur von unterwiesenen Personen mit Kranschein bedient werden.")])
+        ask = lambda: rag.run_query(None, "Wer darf Kran 3 bedienen?")["result"]  # noqa: E731
+        with stub_llm("JA"):
+            self.assertIn("mit Kranschein", " ".join(s.get("text", "") for s in ask()["segments"]))
+        with stub_llm("NEIN"):
+            self.assertNotEqual(ask()["kind"], "answer")
+
     def test_confirmed_part_answers_with_the_source_sentence(self) -> None:
         with stub_llm("JA"):
             res = rag.run_query(token("L2"), "Wie lange dürfen Bücher ausgeliehen werden?")

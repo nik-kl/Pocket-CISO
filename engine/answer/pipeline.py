@@ -132,9 +132,9 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
             ranked += [i for i in fact_chunks(idx, view, part) if i not in ranked]
         candidate_docs += [idx.chunks[i]["docName"] for i in ranked]
         # a 'who' question looks for a passage with a role the patterns know; only if that leaves the part closed, for any
-        # passage that matches as well: whether it names the one asked for is for the model and the check call to say
+        # passage that matches as well: whether it names the one asked for is for the model and the check call to say (eval/prereg/W2-who-gate.md)
         first = part
-        for part in (first, replace(first, any_actor=True)) if first.who and WHO_ANY else (first,):
+        for part in (first, replace(first, any_actor=True)) if first.who else (first,):
             select_windows(idx, view, part, ranked)
             dense_top = max((dense.get(i, 0.0) for w in part.windows for i, _ in w), default=0.0) if dense else None
             part.dense_top = dense_top or 0.0
@@ -175,7 +175,6 @@ def _retrieve(db: dict[str, Any], idx: "LexIndex", view: "RoleView", q: str) -> 
                      passages=_passages(idx, view, shown))
 
 
-WHO_ANY = False  # eval/prereg/W2-who-gate.md
 PASSAGES = 3
 
 
