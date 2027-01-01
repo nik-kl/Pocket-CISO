@@ -40,6 +40,8 @@ LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "30m")
 # earlier check had already rejected (one more model call each: latencies of such a run do not count). It copies document
 # text into the trace, so the HTTP layer never returns it (api.query drops it for every caller)
 ANSWER_DIAG = int(os.getenv("ANSWER_DIAG", "0") or 0)
+# candidate N (eval/prereg/N2-fresh-questions.md), off: the check call chooses between two statements, the rejecting one first
+CHECK_CHOICE = os.getenv("CHECK_CHOICE", "0") == "1"
 EMBED_TIMEOUT = float(os.getenv("EMBED_TIMEOUT", "20"))
 CONFLICT_LLM_TIMEOUT = float(os.getenv("CONFLICT_LLM_TIMEOUT", "20"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024

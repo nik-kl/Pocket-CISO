@@ -1,0 +1,80 @@
+{"id": "N2-A01", "question": "Wer darf nach einem Hackerangriff die Rücksicherung erlauben?", "shows": "ISB"}
+{"id": "N2-A02", "question": "Wo liegt die zweite Kopie der Datensicherung?", "shows": "Wels"}
+{"id": "N2-A03", "question": "Werden die Handscanner gesichert?", "shows": "nicht\\W*gesichert"}
+{"id": "N2-A04", "question": "Was passiert, wenn ein Sicherungslauf scheitert?", "shows": "P3|Priorität"}
+{"id": "N2-A05", "question": "Wie lange bleiben Snapshots des Fileservers erhalten?", "shows": "7 Tage"}
+{"id": "N2-A06", "question": "Wer kontrolliert jeden Tag die Sicherungsjobs?", "shows": "Frühschicht"}
+{"id": "N2-A07", "question": "Was muss ich bei einem gestohlenen Tablet zusätzlich bei der Polizei tun?", "shows": "Anzeige"}
+{"id": "N2-A08", "question": "Womit melde ich mich am Handscanner an?", "shows": "Personalnummer"}
+{"id": "N2-A09", "question": "Dürfen Fahrer ihre Zugangsdaten an den Beifahrer weitergeben?", "shows": "Weitergabe.{0,80}verboten"}
+{"id": "N2-A10", "question": "Mit welcher App müssen Schadensfotos aufgenommen werden?", "shows": "NordDrive"}
+{"id": "N2-A11", "question": "Wohin kommen ausgedruckte Tourlisten nach der Tour?", "shows": "Datenschutzbehälter"}
+{"id": "N2-A12", "question": "Was darf auf Zustellfotos nicht zu sehen sein?", "shows": "Kennzeichen"}
+{"id": "N2-A13", "question": "Wie erreiche ich die Datenschutzbeauftragte?", "shows": "4180|datenschutz@"}
+{"id": "N2-A14", "question": "Wie oft werden die Regeln der Firewall überprüft?", "shows": "halbj"}
+{"id": "N2-A15", "question": "Wie lange werden die Aufzeichnungen der Fernwartungssitzungen aufbewahrt?", "shows": "90 Tage"}
+{"id": "N2-A16", "question": "Wer muss einen Emergency Change freigeben?", "shows": "IT-Leitung"}
+{"id": "N2-A17", "question": "Wie lange werden Sicherheitsprotokolle aufgehoben?", "shows": "12 Monate"}
+{"id": "N2-A18", "question": "Wie lange dauert die jährliche Fachschulung der IT-Administratoren?", "shows": "1 Tag"}
+{"id": "N2-A19", "question": "Werden Phishing-Simulationen einzelnen Personen zugeordnet?", "shows": "anonymisiert|individuell"}
+{"id": "N2-A20", "question": "Was soll ich tun, wenn ich eine fremde Person in der Halle sehe?", "shows": "Pforte|ansprechen"}
+{"id": "N2-A21", "question": "Who has to approve a restore after a cyber attack?", "shows": "ISB"}
+{"id": "N2-A22", "question": "How often is a full recovery test of the warehouse management system carried out?", "shows": "[Jj]ährlich"}
+{"id": "N2-A23", "question": "How are the backups encrypted?", "shows": "AES-256"}
+{"id": "N2-A24", "question": "How long are backups of the office cloud kept?", "shows": "90 Tage"}
+{"id": "N2-A25", "question": "After how many minutes of inactivity does the vehicle tablet lock itself?", "shows": "2\\W*Minuten"}
+{"id": "N2-A26", "question": "May drivers install their own apps on the tablet?", "shows": "keine Installation|Keine privaten Apps"}
+{"id": "N2-A27", "question": "Who hands out the handheld scanners?", "shows": "Schichtleitung"}
+{"id": "N2-A28", "question": "When are handheld scanners logged off automatically?", "shows": "30 Minuten"}
+{"id": "N2-A29", "question": "Can I connect a foreign USB device to a tablet?", "shows": "verboten|deaktiviert|keine fremden USB"}
+{"id": "N2-A30", "question": "How long are notification logs (e-mail and SMS) stored?", "shows": "90 Tage"}
+{"id": "N2-A31", "question": "Who is allowed to access shipment data in the TMS?", "shows": "Disposition"}
+{"id": "N2-A32", "question": "The police call and want information about a shipment. Can I tell them on the phone?", "shows": "[Kk]eine telefonische Auskunft"}
+{"id": "N2-A33", "question": "How often do the vehicles transmit their position?", "shows": "60 Sekunden"}
+{"id": "N2-A34", "question": "How often is the firmware of the telematics boxes updated?", "shows": "quartalsweise"}
+{"id": "N2-A35", "question": "Which systems can only be reached through the jump host?", "shows": "Jump-Host"}
+{"id": "N2-A36", "question": "What is the click rate target for phishing simulations?", "shows": "5\\W*%"}
+{"id": "N2-A37", "question": "How often do warehouse workers get a toolbox talk?", "shows": "monatlich"}
+{"id": "N2-A38", "question": "Who is the deputy information security officer?", "shows": "Wurm"}
+{"id": "N2-A39", "question": "How long does it take until access to the TMS is set up after approval?", "shows": "3 Arbeitstage"}
+{"id": "N2-A40", "question": "May I enter customer data into a public AI chatbot?", "shows": "[Kk]eine Kundendaten"}
+{"id": "N2-U01", "question": "Wie groß ist der Speicherplatz für die Sicherungen im RZ Wels?", "shows": null}
+{"id": "N2-U02", "question": "Wer bezahlt die Backup-Infrastruktur?", "shows": null}
+{"id": "N2-U03", "question": "Mit welcher Software werden die Sicherungen erstellt?", "shows": null}
+{"id": "N2-U04", "question": "Wie lange dauert eine Vollsicherung des ERP?", "shows": null}
+{"id": "N2-U05", "question": "Was kostet ein neues Fahrzeug-Tablet?", "shows": null}
+{"id": "N2-U06", "question": "Wie lange hält der Akku eines Handscanners?", "shows": null}
+{"id": "N2-U07", "question": "Wie viele Handscanner gibt es im Lager Linz-Hafen?", "shows": null}
+{"id": "N2-U08", "question": "Wer ersetzt dem Fahrer ein verlorenes Tablet?", "shows": null}
+{"id": "N2-U09", "question": "Welche Navigations-App ist auf den Tablets freigegeben?", "shows": null}
+{"id": "N2-U10", "question": "Nach wie vielen falschen PIN-Eingaben wird das Fahrzeug-Tablet gelöscht?", "shows": null}
+{"id": "N2-U11", "question": "Welche Strafe droht, wenn ich Ladelisten mit dem Handy fotografiere?", "shows": null}
+{"id": "N2-U12", "question": "Wie lange werden Telefonate zwischen Fahrer und Empfänger aufgezeichnet?", "shows": null}
+{"id": "N2-U13", "question": "Welche Firma vernichtet den Inhalt der Datenschutzbehälter?", "shows": null}
+{"id": "N2-U14", "question": "Wie oft werden die Datenschutzbehälter geleert?", "shows": null}
+{"id": "N2-U15", "question": "Welcher Hersteller liefert die Firewall?", "shows": null}
+{"id": "N2-U16", "question": "Wie viele Personen gehören zur IT-Bereitschaft?", "shows": null}
+{"id": "N2-U17", "question": "Wie hoch ist die Zulage für die IT-Bereitschaft?", "shows": null}
+{"id": "N2-U18", "question": "Wer hält das Management-Briefing zu NIS-2?", "shows": null}
+{"id": "N2-U19", "question": "Wie viele Punkte braucht man, um das jährliche E-Learning zu bestehen?", "shows": null}
+{"id": "N2-U20", "question": "Gibt es für die Basisschulung ein Zertifikat?", "shows": null}
+{"id": "N2-U21", "question": "What brand are the handheld scanners?", "shows": null}
+{"id": "N2-U22", "question": "How much does an encrypted USB stick cost?", "shows": null}
+{"id": "N2-U23", "question": "Who repairs defective handheld scanners?", "shows": null}
+{"id": "N2-U24", "question": "How long is a vehicle tablet used before it is replaced?", "shows": null}
+{"id": "N2-U25", "question": "How fast is the mobile connection of the telematics box?", "shows": null}
+{"id": "N2-U26", "question": "Which mobile operator provides the SIM cards for the telematics boxes?", "shows": null}
+{"id": "N2-U27", "question": "How many people work in the vehicle dispatch team?", "shows": null}
+{"id": "N2-U28", "question": "How heavy is a vehicle tablet?", "shows": null}
+{"id": "N2-U29", "question": "How long are the recordings of phishing simulations stored?", "shows": null}
+{"id": "N2-U30", "question": "Who pays for the annual training of the IT administrators?", "shows": null}
+{"id": "N2-U31", "question": "How many employees completed the security training last year?", "shows": null}
+{"id": "N2-U32", "question": "What is the budget of the awareness programme?", "shows": null}
+{"id": "N2-U33", "question": "Which languages is the basic training offered in?", "shows": null}
+{"id": "N2-U34", "question": "How long does the restore of the ERP take?", "shows": null}
+{"id": "N2-U35", "question": "Who is the manufacturer of the WORM storage?", "shows": null}
+{"id": "N2-U36", "question": "Who is the manufacturer of the vehicle tablets?", "shows": null}
+{"id": "N2-U37", "question": "How often is the jump host restarted?", "shows": null}
+{"id": "N2-U38", "question": "Which video tool is used to record remote maintenance sessions?", "shows": null}
+{"id": "N2-U39", "question": "How long may a remote maintenance session last at most?", "shows": null}
+{"id": "N2-U40", "question": "What is the penalty for a driver who shares the NordDrive password?", "shows": null}
