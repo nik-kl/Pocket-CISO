@@ -445,9 +445,21 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual((status, body.get("id")), (200, "ANT-0001"))
             for q in ("Gibt es Suppe?", "  gibt es\u00a0SUPPE ", "Gibt es Sup\u00adpe?!"):
                 got = ask(q)
-                self.assertEqual((got["kind"], got["segments"][0]["text"], got["approved"]["by"]), ("answer", answer, "ciso@company.at"), q)
+                self.assertEqual((got["kind"], got["segments"][0]["text"], got["approved"].get("by")), ("answer", answer, None), q)
                 self.assertEqual([c["docName"] for c in got["citations"].values()], ["Kantine.md"])
                 self.assertIsNone(post({"action": "query_fast", "question": q})[1]["fast"])
+            def snapshot(token: str | None) -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {token}"} if token else {})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read())
+
+            # the account that approved is for L2 and L3: in the document list, search hits, answers and approved answers
+            time.sleep(1.1)  # the gateway may still remember that the engine was not up yet
+            self.assertEqual(post({"action": "health"})[1]["backend"]["mode"], "python")
+            for r, named in (("L1", False), ("L2", True)):
+                for sent in (snapshot(tok[r])["chunks"], ask("Gibt es Suppe?", r), ask("Wo liegt die Kantine?", r), post({"action": "query_fast", "question": "Wo liegt die Kantine?"}, tok[r])[1]["fast"]):
+                    self.assertIn("Kantine", json.dumps(sent))
+                    self.assertEqual("ciso@company.at" in json.dumps(sent), named, (r, sent))
             for q in ("Gibt es keine Suppe?", "Gibt es Suppe am Sonntag?", "Suppe", "Gibt es Suppe? Und Brot?", "Gibt es Suppe²?"):
                 self.assertNotIn("approved", ask(q), q)
 

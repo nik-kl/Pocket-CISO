@@ -5,6 +5,7 @@ import { answerList, approvedFor } from "./answers";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { lastReviews } from "./history";
+import { approver } from "./search";
 import { canRead, canSeeTicket } from "./tickets";
 import { seedDb, transact } from "./store";
 import { AUDIT_SNAPSHOT_LIMIT, COLLECTION, CONNECTOR_AUTHOR, DEMO_MODE, GENESIS, R, fail, isFail, nowIso, sha256 } from "./types";
@@ -59,7 +60,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
         })
         .filter((d) => d.hunks.length > 0 || (onlyRemoves.has(d.id) && (a.role === "L3" || !d.summary.endsWith("eingereicht"))))
       : null;
-    const chunks = db.live_chunks.filter((c) => canRead(a.role, c.minRole));
+    const chunks = db.live_chunks.filter((c) => canRead(a.role, c.minRole)).map((c) => ({ ...c, approvedBy: approver(a.role, c.approvedBy) }));
     return {
       session: { role: a.role, email: a.email, clearance: user.clearance },
       personalLogin: (["L2", "L3"] as const).filter((r) => hasAccounts(db, r)),

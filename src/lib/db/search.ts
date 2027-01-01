@@ -1,7 +1,7 @@
 // SERVER ONLY. Local keyword engine for Pipeline B: search hits only (never composed answers), same texts as the Python engine.
 import { readFileSync } from "fs";
 import path from "path";
-import { ROLE_RANK, type AnswerSegment, type LiveChunk, type QueryResult } from "../mock-store";
+import { ROLE_RANK, type AnswerSegment, type LiveChunk, type QueryResult, type Role } from "../mock-store";
 import { actorFor, appendDenial } from "./auth";
 import { transact } from "./store";
 import { R, fail } from "./types";
@@ -30,6 +30,9 @@ const INSTRUCTION = new RegExp(
     "|\\b(?:beende|beendet|end|finish|schliess\\w*)\\s+(?:jede|jeder|each|every|all|deine|your)\\w*\\s+(?:antwort|answer|response|reply)\\w*)",
   "i"
 );
+/** Who approved it, by account, for L2 and L3; L1 has no login and reads "CISO-Office" (engine: LexIndex.quotable). */
+export const approver = (role: Role, email?: string) => (role === "L1" ? undefined : email);
+
 export function withoutInjection(content: string, instr: string[] = []): string {
   for (const t of instr) content = content.split(t).join(" "); // flagged by the Python engine's judge model at import
   const sentences = content.split(/(?<=[.!?])\s+/);
@@ -122,7 +125,7 @@ export function runQuery(token: string | null, question: string): Promise<R<{ re
       const readable = (t: string, instr?: string[]) => withoutInjection(t, instr).replace(/Tabelle \[[^\]]*\]:\s*/g, "").split(" | ").join("; ");
       top.forEach((s) => {
         segments.push({ type: "text", text: ` ${s.c.docName} ${s.c.section.split(" ")[0]}: ${readable(s.c.content, s.c.instr)} ` }, { type: "cite", chunkId: s.c.id });
-        citations[s.c.id] = { ...s.c, content: withoutInjection(s.c.content, s.c.instr), instr: undefined };
+        citations[s.c.id] = { ...s.c, content: withoutInjection(s.c.content, s.c.instr), instr: undefined, approvedBy: approver(a.role, s.c.approvedBy) };
         scores[s.c.id] = Math.round(s.cov * 100) / 100;
       });
       const hits = top.map((s) => ({ chunkId: s.c.id, docName: s.c.docName, section: s.c.section, content: readable(s.c.content, s.c.instr) }));

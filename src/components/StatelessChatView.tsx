@@ -349,7 +349,7 @@ function ResultView(p: ResultProps) {
         )}
 
         {status === "confirmed" && <p className="mt-3 text-muted">Von einer KI zusammengestellt, nicht von einem Menschen geprüft. Vor wichtigen Entscheidungen bitte das Original lesen.</p>}
-        {result?.approved && <p className="mt-3 text-muted">Von {result.approved.by} geschrieben, nicht von der KI. Freigegeben am {formatTime(result.approved.at)}. Gilt, solange sich die Quelle nicht ändert.</p>}
+        {result?.approved && <p className="mt-3 text-muted">{result.approved.by ? `Von ${result.approved.by}` : "Vom CISO-Office"} geschrieben, nicht von der KI. Freigegeben am {formatTime(result.approved.at)}. Gilt, solange sich die Quelle nicht ändert.</p>}
 
         {(answer || status === "unconfirmed" || status === "failed") && (
           <div className="mt-4"><TicketControl {...p} label={answer ? "Antwort stimmt nicht? Melden" : "Frage an das CISO-Office weitergeben"} link={!!answer} /></div>
@@ -444,7 +444,7 @@ function Details({ result, fast, role, chunk, hit }: ResultProps & { chunk?: Liv
   const score = chunk && (result?.scores?.[chunk.id] ?? hit?.dense);
   const rows: [string, string][] = [
     ...(chunk ? [
-      ["Gezeigte Stelle", `Kennung ${chunk.id}\nFreigegeben von ${chunk.approvedBy ?? "unbekannt"}, ${formatTime(chunk.updatedAt)}\nSHA-256 ${chunk.sha256}${score != null ? `\nÜbereinstimmung ${score.toFixed(3)} (${tr?.engineMode?.startsWith("Local") ? "Anteil der Suchwörter" : "Kosinus-Ähnlichkeit"})` : ""}`],
+      ["Gezeigte Stelle", `Kennung ${chunk.id}\nFreigegeben von ${chunk.approvedBy ?? "CISO-Office"}, ${formatTime(chunk.updatedAt)}\nSHA-256 ${chunk.sha256}${score != null ? `\nÜbereinstimmung ${score.toFixed(3)} (${tr?.engineMode?.startsWith("Local") ? "Anteil der Suchwörter" : "Kosinus-Ähnlichkeit"})` : ""}`],
     ] as [string, string][] : []),
     ...(tr ? [
       ["Suche", `Als ${ROLE_META[role].label}: ${tr.searched} von ${tr.total} Abschnitten durchsucht\nSuchwert ${(tr.retrievalScore ?? tr.confidence).toFixed(2)}`],

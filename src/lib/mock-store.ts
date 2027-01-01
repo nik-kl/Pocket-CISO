@@ -242,7 +242,7 @@ export interface QueryResult {
   hits?: { chunkId: string; docName: string; section: string; content: string }[]; // kind "search": no answer, RBAC-filtered spans
   citations: Record<string, LiveChunk>;
   passages?: Passage[]; // up to three sections shown word for word beside any reply, not confirmed (Python engine)
-  approved?: { by: string; at: string }; // released by the CISO, no search and no model
+  approved?: { by?: string; at: string }; // released by the CISO, no search and no model
   scores?: Record<string, number>;
   trace: {
     original: string;

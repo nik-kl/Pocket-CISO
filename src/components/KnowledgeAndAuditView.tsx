@@ -247,7 +247,7 @@ export default function KnowledgeAndAuditView({ session, snap, refresh, notify, 
             <dl className="grid gap-x-8 gap-y-3.5 md:grid-cols-2">
               <Fact label="Wer darf lesen">{readers(opened.roles)}</Fact>
               <Fact label="In Kraft seit">{day(since(opened.sections))}</Fact>
-              <Fact label="Freigegeben von">{[...new Set(opened.sections.map((c) => c.approvedBy ?? "unbekannt"))].join(", ")}</Fact>
+              <Fact label="Freigegeben von">{[...new Set(opened.sections.map((c) => c.approvedBy ?? "CISO-Office"))].join(", ")}</Fact>
               {snap?.lastReviews?.[opened.name] && <Fact label="Nächste Prüfung" bad={isDue(opened.name)}>{isDue(opened.name) ? "Jetzt fällig" : nextReview(snap.lastReviews[opened.name])}</Fact>}
             </dl>
             {isDue(opened.name) && (
