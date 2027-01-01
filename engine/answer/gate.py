@@ -82,6 +82,8 @@ class Part:
     coverage: float = 0.0
     flag_text: str = ""  # folded question with function-word typos fixed (question-type rules)
     reason: str = ""
+    dense_top: float = 0.0  # best dense cosine among the chunks of its windows
+    any_actor: bool = False  # a 'who' question whose passages name no role the patterns know
 
 
 def question_parts(question: str, most: int = MAX_PARTS) -> tuple[list[str], list[str], bool]:
@@ -148,11 +150,11 @@ def window_terms(idx: "LexIndex", w: list[tuple[int, int]]) -> frozenset[str]:
 
 
 def window_ok(idx: "LexIndex", part: Part, w: list[tuple[int, int]]) -> bool:
-    """A value question needs a number/quantity in the window, a 'who' question a named role or body."""
+    """A value question needs a number/quantity in the window, a 'who' question a named role or body (unless any_actor)."""
     text = " ".join(idx.span_text[i][k] for i, k in w)
     if part.value and not numeric_terms(window_terms(idx, w)) and not any(x in FREQ_WORDS for x in _LEX.findall(fold(text))):
         return False
-    if part.who and not entities(text):
+    if part.who and not part.any_actor and not entities(text):
         return False
     return True
 
