@@ -1,7 +1,7 @@
 // SERVER ONLY. Snapshot for the UI, audit export (NIS-2 / ISO 27001 evidence) and the demo reset.
 import { ROLE_RANK, type AuditReport, type DiffHunk, type Snapshot, type StagedDiff } from "../mock-store";
 import { hasAccounts } from "./accounts";
-import { answerList, approvedFor } from "./answers";
+import { answerList, approvedFor, touchedAnswers } from "./answers";
 import { appendAudit, verifyAudit } from "./audit";
 import { actorFor, authorize } from "./auth";
 import { lastReviews } from "./history";
@@ -45,6 +45,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       d.removedChunkIds?.some(readable))).map((d) => d.id));
     const asked = a.role === "L3" ? db.denied_questions ?? [] : [];
     const names = new Set(db.live_chunks.map((c) => c.docName));
+    const answers = approvedFor(db, a.role);
     const visibleDiffs = priv
       ? db.staged_diffs
         .filter((d) => a.role === "L3" || d.status !== "rejected" || byL2(d)) // L2 keeps its own rejected drafts, the others are L3's
@@ -52,7 +53,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
           const hunks = d.hunks.filter((h) => canRead(a.role, h.minRole, undecided(d, h) || (h.oldChunkId && !inForce.has(h.oldChunkId)) ? "L3" : oldRole(h)));
           const conflicts = d.conflicts.filter((c) => (c.kind ? !c.minRole || canRead(a.role, c.minRole) : canRead(a.role, c.minRole, inForce.get(c.chunkId) ?? "L3")))
             .map((c) => (hunks.some((h) => h.id === c.hunkId) ? c : { ...c, hunkId: undefined })); // a hidden section is not named
-          if (a.role === "L3") return { ...d, hunks, conflicts, submitted: undefined, similarDocs: d.status === "pending" ? d.similarDocs?.filter((n) => names.has(n)) : undefined };
+          if (a.role === "L3") return { ...d, hunks, conflicts, submitted: undefined, similarDocs: d.status === "pending" ? d.similarDocs?.filter((n) => names.has(n)) : undefined, touchedAnswers: d.status === "pending" ? touchedAnswers(d, answers) : undefined };
           // the base, the similar documents and what L3 decided and compared may tell of sections above the reader's role
           const removedChunkIds = (d.removedChunkIds ?? []).filter(readable);
           const replacesDoc = db.live_chunks.some((c) => c.docName === d.replacesDoc && canRead(a.role, c.minRole)) ? d.replacesDoc : null;
@@ -76,7 +77,7 @@ export function getSnapshot(token: string | null): Promise<Omit<Snapshot, "backe
       auditTotal: priv ? db.audit_logs.length + asked.length : null,
       tickets: priv ? db.tickets.filter((t) => canSeeTicket(db, a.role, t)) : null,
       approvedAnswers: a.role === "L3" ? answerList(db) : null,
-      answeredQuestions: approvedFor(db, a.role).flatMap((x) => x.questions),
+      answeredQuestions: answers.flatMap((x) => x.questions),
       integrity: priv ? verifyAudit(db) : null,
     };
   });

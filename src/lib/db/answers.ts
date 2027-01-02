@@ -1,9 +1,9 @@
 // SERVER ONLY. Approved answers: the CISO answers an open question once, with its source; whoever asks exactly that question and may
 // read the answer gets it at once, without search or model. It stops being shown when anything in a source document changes.
-import { ROLE_RANK, questionKey, type ApprovedAnswer, type ApprovedAnswerView, type LiveChunk, type QueryResult, type Role } from "../mock-store";
+import { ROLE_RANK, questionKey, type ApprovedAnswer, type ApprovedAnswerView, type LiveChunk, type QueryResult, type Role, type StagedDiff } from "../mock-store";
 import { answerSeal, appendAudit, recordedSeals } from "./audit";
 import { actorFor, authorize } from "./auth";
-import { approver, withoutInjection } from "./search";
+import { approver, sameTopic, withoutInjection, wordKeys } from "./search";
 import { ensureDb, transact } from "./store";
 import { canRead, closeTicket } from "./tickets";
 import { Actor, Db, R, fail, isFail, nowIso, sha256 } from "./types";
@@ -31,6 +31,18 @@ export function approvedFor(db: Db, role: Role, among = db.approved_answers ?? [
 export function answerList(db: Db): ApprovedAnswerView[] {
   const seals = recordedSeals(db);
   return (db.approved_answers ?? []).map(({ base: _base, seal: _seal, ...a }, i) => ({ ...a, state: stateOf(db, db.approved_answers![i], seals) }));
+}
+
+/** The answers in force a waiting draft may contradict, with its sections that say so. Not those that end by themselves, as the draft replaces their source. */
+export function touchedAnswers(draft: StagedDiff, valid: ApprovedAnswer[]): NonNullable<StagedDiff["touchedAnswers"]> {
+  if (!valid.length) return [];
+  const sections = draft.hunks.map((h) => ({ id: h.id, keys: wordKeys(`${draft.docName} ${h.section} ${h.newContent}`) }));
+  return valid.filter((a) => !a.sources.some((s) => s.docName === draft.replacesDoc)).flatMap((a) => {
+    const topics = a.questions.map(sameTopic);
+    const conflicts = draft.conflicts.filter((c) => a.sources.some((s) => s.chunkId === c.chunkId));
+    const hunkIds = sections.filter((h) => conflicts.some((c) => c.hunkId === h.id) || topics.some((t) => t(h.keys))).map((h) => h.id);
+    return hunkIds.length || conflicts.length ? [{ id: a.id, hunkIds }] : [];
+  });
 }
 
 export async function approvedAnswer(token: string | null, question: string): Promise<QueryResult | null> {
