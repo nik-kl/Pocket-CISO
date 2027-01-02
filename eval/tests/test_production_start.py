@@ -288,6 +288,8 @@ class ProductionStart(unittest.TestCase):
             self.assertIn("Pocket CISO läuft auf", next(line for line in p.stdout if "Pocket CISO" in line or "nicht bereit" in line))
             with urllib.request.urlopen(f"http://127.0.0.1:{front}/api/v1") as r:
                 self.assertEqual(json.load(r)["backend"]["mode"], "python")
+            with urllib.request.urlopen(f"http://127.0.0.1:{front}/") as r:  # in the page itself, before any script runs
+                self.assertIn("Testversion mit KI.", r.read().decode())
             second = start()
             self.assertIn(f"Port {front} und {behind}", second.communicate(timeout=30)[0])
             self.assertEqual(second.returncode, 1)

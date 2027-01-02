@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Pocket CISO",
+  title: "Pocket CISO (Testversion)",
   description: "Antworten aus den freigegebenen Richtlinien",
 };
 
