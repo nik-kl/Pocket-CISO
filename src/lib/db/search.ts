@@ -79,6 +79,16 @@ function coverage(groups: string[][], c: LiveChunk): number {
   return groups.filter((grp) => grp.some((t) => toks.some((x) => tokMatch(t, x)))).length / groups.length;
 }
 
+const wordKey = (t: string) => (t.length >= 7 ? t.slice(0, 7) : t); // tokMatch(a, b) is wordKey(a) === wordKey(b)
+export const wordKeys = (text: string) => new Set(tokenize(text).map(wordKey));
+
+/** Whether a section may be about a question: a third of its words, two at least if it has as many. Words only, a hint for L3 and no proof. */
+export function sameTopic(question: string): (keys: Set<string>) => boolean {
+  const groups = queryGroups(question).map((g) => g.map(wordKey));
+  const needed = Math.max(Math.min(2, groups.length), Math.ceil(groups.length / 3));
+  return (keys) => groups.length > 0 && groups.filter((g) => g.some((t) => keys.has(t))).length >= needed;
+}
+
 const NO_ANSWER = "Keine belegbare Antwort im freigegebenen Bestand."; // same text as engine/answer/gate.py
 const SEARCH_LABEL = "Fundstellen, keine KI-Antwort";
 const LOCAL_ENGINE = "Local Fallback Engine (keyword)";

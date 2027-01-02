@@ -538,6 +538,39 @@ class ProductionStart(unittest.TestCase):
             self.assertEqual(post({"action": "withdraw", "docName": next(iter(post({"action": "query", "question": "Gibt es Suppe?"})[1]["result"]["citations"].values()))["docName"], "reason": "Kantine geschlossen"}, tok["L3"])[0], 200)
             self.assertFalse(approved())
 
+    def test_a_waiting_document_names_the_approved_answers_it_may_contradict(self) -> None:
+        with self.with_answers() as (post, path, tok, release, approve):
+            def touched(role: str = "L3") -> dict:
+                req = urllib.request.Request(f"{self.base}/api/v1", headers={"Authorization": f"Bearer {tok[role]}"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return {d["docName"]: d.get("touchedAnswers") for d in json.loads(r.read())["diffs"]}
+
+            def stage(doc: str, text: str) -> dict:
+                return post({"action": "stage_policy", "title": "Test", "targetDoc": doc, "newText": text, "minRole": "L1"}, tok["L3"])[1]["diff"]
+
+            self.assertEqual(approve("Ab wann gibt es Suppe?", "Ab elf Uhr.", "Kantine")[0], 200)
+            self.assertEqual(approve("Wo liegt der Tresorcode?", "Beim Vorstand.", "Tresor", "L3")[0], 200)
+            menu = stage("Speiseplan.md", "## §1 Wochenende\nAm Samstag ist geschlossen.\n\n## §2 Suppe\nSuppe wird erst am Nachmittag ausgegeben.")
+            stage("Garage.md", "## §1 Garage\nDie Garage schließt am Abend.")
+            update = stage("Kantine.md", "## §1 Zeiten\nSuppe gibt es ab zwölf Uhr.")
+            self.assertEqual(update["replacesDoc"] is not None, True)
+            hit = [{"id": "ANT-0001", "hunkIds": [next(h["id"] for h in menu["hunks"] if "Suppe" in h["section"])]}]
+            self.assertEqual(touched(), {menu["docName"]: hit, "Garage.md": [], update["docName"]: []})  # the update ends the answer anyway
+            self.assertEqual(set(touched("L2").values()), {None})
+
+            # a conflict with the cited section counts without a word in common
+            db = json.loads(path.read_text(encoding="utf-8"))
+            garage = next(d for d in db["staged_diffs"] if d["docName"] == "Garage.md")
+            source = next(c for c in db["live_chunks"] if c["docName"] == "Tresor.md")
+            garage["conflicts"] = [{"id": "c1", "chunkId": source["id"], "docName": "Tresor.md", "section": source["section"], "quote": "", "message": "", "similarity": 1, "severity": "high", "status": "open", "ticketId": None}]
+            path.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(touched()["Garage.md"], [{"id": "ANT-0002", "hunkIds": []}])
+
+            self.assertEqual(post({"action": "approve", "diffId": menu["id"]}, tok["L3"])[0], 200)
+            self.assertIn("approved", post({"action": "query", "question": "Ab wann gibt es Suppe?"})[1]["result"])  # only L3 ends it
+            self.assertEqual(post({"action": "end_answer", "id": "ANT-0001", "reason": "Neue Zeiten"}, tok["L3"])[0], 200)
+            self.assertEqual(touched()[update["docName"]], [])
+
     def test_who_asked_reads_the_reply_but_not_the_note(self) -> None:
         with self.gateway(ev.PASSWORDS) as (post, _):
             l2 = post({"action": "authenticate", "role": "L2", "password": ev.PASSWORDS["L2"]})[1]["token"]

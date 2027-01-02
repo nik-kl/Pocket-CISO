@@ -30,23 +30,74 @@ const STATE: Record<ApprovedAnswerView["state"], { text: string; tone: BadgeTone
   valid: { text: "Gilt", tone: "ok" },
   ended: { text: "Beendet", tone: "neutral" },
 };
+
+/** Ends an answer after a reason. `id` null: closed. */
+function EndAnswer({ id, session, refresh, notify, onClose }: Props & { id: string | null; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const close = () => { setReason(""); onClose(); };
+
+  const end = async () => {
+    setBusy(true);
+    const r = await callApi("end_answer", { id, reason }, session.token);
+    setBusy(false);
+    if (!r.ok) return notify(r.error, "bad");
+    close();
+    notify(`${id} wird nicht mehr gezeigt.`, "ok");
+    await refresh();
+  };
+
+  return (
+    <Modal open={id !== null} title="Antwort beenden" onClose={close}
+      footer={<>
+        <Button variant="outline" onClick={close}>Abbrechen</Button>
+        <Button variant="danger" onClick={end} disabled={busy || reason.trim().length < 3}>Beenden</Button>
+      </>}>
+      <p>Die Antwort wird sofort nicht mehr gezeigt. Die Frage läuft danach wieder durch die normale Suche.</p>
+      <label htmlFor="end-reason" className="block font-semibold">Begründung</label>
+      <textarea id="end-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} className={inputCls} />
+      <p className="text-base text-muted">Steht danach im Protokoll. IT und CISO können sie lesen.</p>
+    </Modal>
+  );
+}
+
+export interface Touched { answer: ApprovedAnswerView; sections: { section: string; content: string }[] }
+
+/** Approved answers a document may contradict, each beside the sections that say so. */
+export function TouchedAnswers({ items, ...props }: Props & { items: Touched[] }) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [ending, setEnding] = useState<string | null>(null);
+  return (
+    <>
+      <ul className="grid gap-3">
+        {items.map(({ answer: a, sections }) => (
+          <li key={a.id} data-testid="touched" className="rounded-lg border border-line bg-canvas px-4 py-3 [overflow-wrap:anywhere]">
+            <h4 className="font-semibold">{a.questions[0]}</h4>
+            <p className="mt-1 whitespace-pre-line">{a.answer}</p>
+            {sections.length > 0 && (
+              <details className="mt-1">
+                <summary className="min-h-11 py-2 text-base font-semibold text-brand">Im neuen Dokument: {sectionLabel(sections[0].section)}{sections.length > 1 && ` und ${sections.length - 1} weitere`}</summary>
+                {sections.map((s, i) => <p key={i} className="mb-2 whitespace-pre-line font-serif"><span className="font-sans font-semibold">{sectionLabel(s.section)}</span><br />{readableChunk(s.content)}</p>)}
+              </details>
+            )}
+            <div className="flex flex-wrap items-center gap-x-6">
+              <LinkButton onClick={() => setDraft({ old: a })}>Ändern</LinkButton>
+              <LinkButton onClick={() => setEnding(a.id)}>Beenden</LinkButton>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {draft && <AnswerEditor key={draft.old!.id} draft={draft} {...props} onClose={() => setDraft(null)} />}
+      <EndAnswer id={ending} {...props} onClose={() => setEnding(null)} />
+    </>
+  );
+}
+
 const ORDER = { stale: 0, valid: 1, ended: 2 };
 
 export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & { onEdit: (d: Draft) => void }) {
   const [ending, setEnding] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
   const list = [...(snap?.approvedAnswers ?? [])].reverse().sort((a, b) => ORDER[a.state] - ORDER[b.state]);
-
-  const end = async () => {
-    setBusy(true);
-    const r = await callApi("end_answer", { id: ending, reason }, session.token);
-    setBusy(false);
-    if (!r.ok) return notify(r.error, "bad");
-    setEnding(null);
-    notify(`${ending} wird nicht mehr gezeigt.`, "ok");
-    await refresh();
-  };
 
   return (
     <div className="max-w-4xl">
@@ -67,22 +118,13 @@ export function AnswerList({ session, snap, refresh, notify, onEdit }: Props & {
             {a.state !== "ended" && (
               <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1">
                 {a.state === "stale" ? <Button onClick={() => onEdit({ old: a })}>Prüfen und neu freigeben</Button> : <LinkButton onClick={() => onEdit({ old: a })}>Ändern</LinkButton>}
-                <LinkButton onClick={() => { setReason(""); setEnding(a.id); }}>Beenden</LinkButton>
+                <LinkButton onClick={() => setEnding(a.id)}>Beenden</LinkButton>
               </div>
             )}
           </li>
         ))}
       </ul>
-      <Modal open={ending !== null} title="Antwort beenden" onClose={() => setEnding(null)}
-        footer={<>
-          <Button variant="outline" onClick={() => setEnding(null)}>Abbrechen</Button>
-          <Button variant="danger" onClick={end} disabled={busy || reason.trim().length < 3}>Beenden</Button>
-        </>}>
-        <p>Die Antwort wird sofort nicht mehr gezeigt. Die Frage läuft danach wieder durch die normale Suche.</p>
-        <label htmlFor="end-reason" className="block font-semibold">Begründung</label>
-        <textarea id="end-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} className={inputCls} />
-        <p className="text-base text-muted">Steht danach im Protokoll. IT und CISO können sie lesen.</p>
-      </Modal>
+      <EndAnswer id={ending} session={session} snap={snap} refresh={refresh} notify={notify} onClose={() => setEnding(null)} />
     </div>
   );
 }

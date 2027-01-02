@@ -121,6 +121,7 @@ export interface StagedDiff {
   submitterRole?: Role; // sections of the document above this role were not visible when the draft was compared; L3 after a decision
   similarDocs?: string[]; // L3 only: live documents this draft may be a version of; L3 decides, or it is not released
   replacement?: "own" | "replaces"; // L3 only; missing: open
+  touchedAnswers?: { id: string; hunkIds: string[] }[]; // in the snapshot for L3 only: approved answers this draft may contradict
   ownBeside?: string[]; // L3 only: similar documents L3 leaves valid beside this one
   submitted?: Submitted; // in the store only, for a new comparison
   conflicts: Conflict[];

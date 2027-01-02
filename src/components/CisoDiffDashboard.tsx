@@ -6,6 +6,7 @@ import {
   ROLE_RANK, callApi, callApiForm, formatTime,
   type Conflict, type DiffHunk, type Role, type Session, type Snapshot, type StageStats, type StagedDiff, type SyncReport, type Ticket,
 } from "@/lib/mock-store";
+import { TouchedAnswers, type Touched } from "./ApprovedAnswers";
 import { BackButton, Badge, Button, Choice, Folder, LinkButton, Modal, Note, READERS, Tabs, inputCls, sectionLabel } from "./ui-primitives";
 
 interface Props {
@@ -43,6 +44,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
   const [stageOpen, setStageOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [toCheck, setToCheck] = useState<Touched[]>([]); // approved answers that released documents may contradict, until L3 has looked
   const [done, setDone] = useState(""); // what was just decided, stays until the next document is opened
 
   // Imports also run in the background and other people decide too: keep the list current while it is open.
@@ -102,6 +104,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
     setBusy("approve");
     const r = await callApi<{ merged: number; superseded: number; docName: string }>("approve", { diffId: selected.id, override, overrideReason: openConflicts.length ? overrideReason : roleReason, ...(isNewDoc ? { minRole: readRole } : {}) }, session.token);
     if (!r.ok && r.code === "ROLE_REASON_REQUIRED") setReasonAsked((x) => ({ ...x, [selected.id]: true }));
+    if (r.ok) setToCheck([...left.filter((t) => !touched.some((x) => x.answer.id === t.answer.id)), ...touched]);
     if (r.ok) setDone(`${r.docName} gilt ab sofort. Antworten beruhen jetzt auf diesem Text.`);
     else notify(r.error, "bad");
     await refresh(); // the next draft comes up; the button stays off until then, so a double click never approves it
@@ -143,6 +146,14 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
   };
   const picked = diffs.some((d) => d.id === selectedId); // a phone shows either the list or the document
 
+  // approved answers about the same thing as this draft: nothing ends them, so the CISO looks
+  const inForce = (id: string) => snap?.approvedAnswers?.find((a) => a.id === id && a.state === "valid");
+  const touched = (selected?.touchedAnswers ?? []).flatMap((t) => {
+    const answer = inForce(t.id);
+    return answer ? [{ answer, sections: selected!.hunks.filter((h) => t.hunkIds.includes(h.id)).map((h) => ({ section: h.section, content: h.newContent })) }] : [];
+  });
+  const left = toCheck.filter((t) => inForce(t.answer.id)); // a changed or ended one is done
+
   // the one thing that comes next, in the order of the page
   const todo = !selected ? "" : !engine ? "Freigeben geht erst wieder, wenn die KI-Engine läuft."
     : undecided ? "Offen: Ersetzt es ein bestehendes Dokument?"
@@ -161,6 +172,14 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
           {elsewhere > 0 && ` ${pending.length ? "Dazu " : ""}${elsewhere === 1 ? "1 Dokument, das" : `${elsewhere} Dokumente, die`} nur der CISO sieht, bis er entschieden hat, wer sie lesen darf.`}
         </p>
         {done && !picked && <Note tone="ok" role="status" className="mb-5">{done}</Note>}
+        {left.length > 0 && (
+          <div className="mb-6" data-testid="to-check">
+            <h2 className="text-lg font-semibold">{left.length === 1 ? "Passt diese Antwort noch?" : "Passen diese Antworten noch?"}</h2>
+            <p className="mb-3 text-base text-muted">{left.length === 1 ? "Sie gilt" : "Sie gelten"} weiter, auch neben dem neuen Dokument.</p>
+            <TouchedAnswers items={left} session={session} snap={snap} refresh={refresh} notify={notify} />
+            <Button variant="outline" className="mt-3 w-full" onClick={() => setToCheck([])}>{left.length === 1 ? "Ja, sie passt noch" : "Ja, alle passen noch"}</Button>
+          </div>
+        )}
         <Queue diffs={pending} selected={selected?.id} onOpen={open} />
         <div className="mt-6 grid gap-2.5">
           <Button variant="outline" disabled={!engine} onClick={() => setStageOpen(true)}>Dokument einreichen</Button>
@@ -274,6 +293,13 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
               </Step>
             )}
 
+            {touched.length > 0 && (
+              <Step title="Passen Ihre freigegebenen Antworten noch?" testId="touched-answers">
+                <p className="mb-3 text-base text-muted">{touched.length === 1 ? "Diese Antwort könnte" : `Diese ${touched.length} Antworten könnten`} dasselbe Thema betreffen. Gesucht wird nach Stichwörtern, es können welche fehlen. Die Freigabe ändert an den Antworten nichts. Danach erscheinen sie noch einmal, dann lässt sich auch das neue Dokument als Quelle wählen.</p>
+                <TouchedAnswers items={touched} session={session} snap={snap} refresh={refresh} notify={notify} />
+              </Step>
+            )}
+
             {canApprove && selected.status === "pending" && isNewDoc && !undecided && (
               <Step title="Wer darf es lesen?" open={(needsReason && roleReason.trim().length < 10) || undefined}>
                 <fieldset className="grid gap-2.5">
@@ -301,6 +327,7 @@ export default function CisoDiffDashboard({ session, snap, refresh, notify, engi
             <div className="sticky bottom-[var(--nav)] -mx-5 mt-4 flex flex-col gap-2.5 border-t border-line bg-surface px-5 py-3 md:mx-0 md:flex-row md:items-center md:justify-between md:gap-5 md:px-0" data-testid="decide">
               <p role="status" className="font-semibold">
                 {!canApprove ? "Nur lesen: Freigeben und ablehnen darf der CISO." : todo || (openConflicts.length ? "Wird trotzdem freigegeben, mit Begründung." : isNewDoc ? `Alles geklärt. Lesen dürfen es: ${READERS[readRole]}.` : "Alles geklärt.")}
+                {canApprove && !todo && touched.length > 0 && ` ${touched.length === 1 ? "1 freigegebene Antwort" : `${touched.length} freigegebene Antworten`} zum selben Thema, siehe oben.`}
               </p>
               {canApprove && (
                 <div className="flex gap-2.5">
