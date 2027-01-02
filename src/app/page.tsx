@@ -126,6 +126,8 @@ export default function Page() {
 
   return (
     <div className="flex min-h-dvh flex-col pb-[var(--nav)]">
+      {/* always there, without a switch and without waiting for the server: nobody uses it without having seen this */}
+      <p role="note" className="border-b border-line bg-warn-soft px-5 py-2 text-center text-base"><strong className="text-warn">Testversion mit KI.</strong> Antworten können falsch oder unvollständig sein. Es gilt das Originaldokument.</p>
       <header className="border-b border-line bg-canvas">
         <div className="mx-auto flex h-16 max-w-[78rem] items-center gap-8 px-5 md:px-6">
           <span className="text-[19px] font-semibold tracking-tight">Pocket CISO</span>

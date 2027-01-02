@@ -11,6 +11,7 @@ Stand 26.12.2026, am Code von `main` geprüft. Die Befunde vom 14.12.2026 (202 a
 - **Nichts bewegt sich:** keine Animationen, keine Übergänge.
 - **Klartext:** „Alle“, „IT und CISO“, „Nur CISO“ statt L1 bis L3; „Protokoll“ statt Audit-Log. Hashes, Kennungen und Messwerte stehen eingeklappt.
 - **Freigabe:** eine Seite von oben nach unten, unten steht immer, was noch offen ist.
+- **Testversion:** Der Hinweis steht fest über jeder Ansicht und im Fenstertitel, ohne Schalter. Er kommt erst weg, wenn das Produkt keine Testversion mehr ist.
 - **Farben** nur aus `globals.css`: Text mindestens 4,5:1. Knöpfe mindestens 44 px hoch.
 
 ## Offen

@@ -204,7 +204,7 @@ export function Toast({ toast, onDone }: { toast: ToastMsg | null; onDone: () =>
   if (!toast) return null;
   const Icon = toast.tone === "ok" ? CheckCircle2 : toast.tone === "bad" ? XCircle : Info;
   return (
-    <div role="status" className="pointer-events-none fixed right-4 top-20 z-[60] flex max-w-[min(26rem,calc(100vw-2rem))] items-start gap-3 rounded-lg bg-fg px-4 py-3 text-base text-surface shadow-pop">
+    <div role="status" className="pointer-events-none fixed right-4 top-40 md:top-28 z-[60] flex max-w-[min(26rem,calc(100vw-2rem))] items-start gap-3 rounded-lg bg-fg px-4 py-3 text-base text-surface shadow-pop">
       <Icon size={20} className="mt-0.5 shrink-0" aria-hidden />
       <span className="[overflow-wrap:anywhere]">{toast.text}</span>
     </div>
